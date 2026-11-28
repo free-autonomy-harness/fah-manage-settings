@@ -15,7 +15,7 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
-ALLOWED_TASK_AUTHORS = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
+ALLOWED_TASK_AUTHORS = frozenset({"OWNER", "MEMBER", "COLLABORATOR", "CONTRIBUTOR"})
 
 import yaml  # noqa: E402
 
