@@ -44,7 +44,7 @@ python3 bootstrap/manifest_url.py
 1. Скачайте private key (`Generate a private key`) — файл `.pem`.
 2. Запомните **App ID** (это число, не client ID).
 3. В `Settings → Install App` установите App на организацию с доступом к
-   `harness-core`, `harness-work`, `harness-sandbox`.
+   `harness-core`, `harness-work`, `harness-sandbox`, `harness-verify`.
 4. Добавьте **организационные** секреты (Organization settings → Secrets and
    variables → Actions → New organization secret), с видимостью
    **Selected repositories → `manage-settings`**:
