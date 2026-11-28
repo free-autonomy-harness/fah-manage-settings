@@ -34,7 +34,8 @@ jobs:
           app-id: ${{ secrets.MANAGE_APP_ID }}
           private-key: ${{ secrets.MANAGE_APP_PRIVATE_KEY }}
           owner: ${{ github.repository_owner }}
-          repositories: harness-core,harness-work,harness-sandbox
+          # owner без repositories = токен на все репо установки Admin App.
+          # Какие из них настраивать, решает settings.yml (discover_repositories).
           permission-administration: write
           permission-contents: write
           permission-issues: read

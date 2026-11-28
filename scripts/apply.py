@@ -77,9 +77,40 @@ def protection_matches(current: dict[str, Any], desired: dict[str, Any]) -> bool
     return True
 
 
+def discovered_entries(api: GitHub, manifest: dict[str, Any]) -> list[dict[str, Any]]:
+    """Репозитории установки Admin App, явно не перечисленные в settings.yml."""
+    if not bool(manifest.get("discover_repositories", False)):
+        return []
+    owner = str(manifest["owner"]).lower() + "/"
+    explicit = {str(e.get("repo")) for e in manifest["repositories"]}
+    excluded = {str(r) for r in manifest.get("exclude_repositories") or []}
+    protection = manifest.get("default_protection") or {}
+    entries: list[dict[str, Any]] = []
+    page = 1
+    while True:
+        data = api.get(f"/installation/repositories?per_page=100&page={page}") or {}
+        repos = data.get("repositories") or []
+        for repo in repos:
+            full = str(repo.get("full_name") or "")
+            if not full.lower().startswith(owner) or full in explicit or full in excluded:
+                continue
+            entries.append(
+                {
+                    "repo": full,
+                    "branch": repo.get("default_branch") or "main",
+                    "protection": protection,
+                }
+            )
+        if len(repos) < 100:
+            break
+        page += 1
+    return entries
+
+
 def apply_protection(api: GitHub, manifest: dict[str, Any]) -> int:
     changed = 0
-    for entry in manifest["repositories"]:
+    entries = list(manifest["repositories"]) + discovered_entries(api, manifest)
+    for entry in entries:
         repo = entry["repo"]
         branch = entry.get("branch", "main")
         desired = protection_body(entry)

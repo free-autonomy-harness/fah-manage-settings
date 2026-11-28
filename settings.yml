@@ -7,6 +7,19 @@ task_label: harness:task
 target_label_prefix: "target:"
 task_branch_prefix: "harness/issue-"
 
+# Новые репозитории организации подхватываются автоматически: токен Admin App
+# видит все репо установки, а manage / settings (cron каждые 30 мин) applies
+# default_protection к тем, кого нет в явном списке ниже.
+discover_repositories: true
+exclude_repositories:
+  - free-autonomy-harness/manage-settings
+default_protection:
+  required_checks: []
+  require_pull_request: true
+  enforce_admins: false
+  allow_force_pushes: false
+  allow_deletions: false
+
 # Репозитории и правила защиты веток (по регламенту core/docs/bootstrap.md).
 repositories:
   - repo: free-autonomy-harness/harness-core

@@ -13,7 +13,11 @@
 
 `settings.yml` — единственный источник истины. Там перечислены:
 
-- `repositories` — репозитории и правила защиты их `main` (contexts, PR, force push, deletions);
+- `discover_repositories` / `exclude_repositories` / `default_protection` — новые
+  репозитории организации подхватываются автоматически (раз в 30 минут по cron)
+  и получают защиту `main` по умолчанию; `manage-settings` исключён;
+- `repositories` — репозитории с индивидуальными правилами защиты их `main`
+  (contexts, PR, force push, deletions);
 - `targets` — соответствие `target:<alias>` / `[alias]` из issue и реального репозитория;
 - `task_repo` / `task_label` — где искать задачи (`harness-core`, `harness:task`).
 
