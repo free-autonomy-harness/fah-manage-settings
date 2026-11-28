@@ -15,6 +15,8 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
+ALLOWED_TASK_AUTHORS = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
+
 import yaml  # noqa: E402
 
 from gh import GitHub, GitHubError  # noqa: E402
@@ -118,6 +120,11 @@ def task_branches(api: GitHub, manifest: dict[str, Any]) -> tuple[int, int]:
         return 0, 0
     for issue in tasks:
         number = int(issue["number"])
+        association = str(issue.get("author_association") or "").upper()
+        if association not in ALLOWED_TASK_AUTHORS:
+            log(f"issue #{number}: author {association} is not allowed, skipped")
+            skipped += 1
+            continue
         alias = target_alias(manifest, issue)
         target_repo = (manifest["targets"] or {}).get(alias or "") if alias else None
         if not target_repo:
