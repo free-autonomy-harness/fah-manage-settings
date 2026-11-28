@@ -41,15 +41,20 @@ python3 bootstrap/manifest_url.py
 2. Запомните **App ID** (это число, не client ID).
 3. В `Settings → Install App` установите App на организацию с доступом к
    `harness-core`, `harness-work`, `harness-sandbox`.
-4. В `manage-settings → Settings → Secrets and variables → Actions` добавьте:
-   - `APP_ID` — числовой ID приложения;
-   - `APP_PRIVATE_KEY` — **полное содержимое** `.pem` с реальными переносами строк.
+4. Добавьте **организационные** секреты (Organization settings → Secrets and
+   variables → Actions → New organization secret), с видимостью
+   **Selected repositories → `manage-settings`**:
+   - `MANAGE_APP_ID` — числовой ID приложения;
+   - `MANAGE_APP_PRIVATE_KEY` — **полное содержимое** `.pem` с реальными переносами строк.
 
-Эквивалентно через `gh`:
+   Имена `APP_ID`/`APP_PRIVATE_KEY` заняты старым ботом в `harness-core` и
+   `harness-work` — их не трогаем.
+
+Эквивалентно через `gh` (организационные секреты):
 
 ```bash
-gh secret set APP_ID --body '<id>' -R free-autonomy-harness/manage-settings
-gh secret set APP_PRIVATE_KEY < key.pem -R free-autonomy-harness/manage-settings
+gh secret set MANAGE_APP_ID --body '<id>' --org free-autonomy-harness --repos manage-settings
+gh secret set MANAGE_APP_PRIVATE_KEY < key.pem --org free-autonomy-harness --repos manage-settings
 ```
 
 Проверить ключ локально:
