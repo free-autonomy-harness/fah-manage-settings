@@ -1,0 +1,186 @@
+#!/usr/bin/env python3
+"""Применить желаемые настройки GitHub и создать рабочие ветки по задачам.
+
+Источник истины — settings.yml. Нет задач и нет изменений защиты -> выход 0.
+"""
+from __future__ import annotations
+
+import argparse
+import re
+import sys
+import urllib.parse
+from pathlib import Path
+from typing import Any
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+
+import yaml  # noqa: E402
+
+from gh import GitHub, GitHubError  # noqa: E402
+
+
+def log(message: str) -> None:
+    print(f"[manage] {message}", flush=True)
+
+
+def load_manifest(path: Path) -> dict[str, Any]:
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict) or data.get("version") != 1:
+        raise RuntimeError(f"unsupported manifest: {path}")
+    for key in ("owner", "task_repo", "task_label", "repositories", "targets"):
+        if key not in data:
+            raise RuntimeError(f"manifest missing key: {key}")
+    return data
+
+
+def protection_body(entry: dict[str, Any]) -> dict[str, Any]:
+    p = entry.get("protection") or {}
+    checks = [str(c) for c in (p.get("required_checks") or [])]
+    require_pr = bool(p.get("require_pull_request", False))
+    return {
+        "required_status_checks": {"strict": False, "contexts": checks},
+        "enforce_admins": bool(p.get("enforce_admins", False)),
+        "required_pull_request_reviews": (
+            {
+                "required_approving_review_count": 0,
+                "dismiss_stale_reviews": False,
+                "require_code_owner_reviews": False,
+            }
+            if require_pr
+            else None
+        ),
+        "restrictions": None,
+        "allow_force_pushes": bool(p.get("allow_force_pushes", False)),
+        "allow_deletions": bool(p.get("allow_deletions", False)),
+        "block_creations": False,
+        "required_conversation_resolution": False,
+    }
+
+
+def protection_matches(current: dict[str, Any], desired: dict[str, Any]) -> bool:
+    cur_checks = (current.get("required_status_checks") or {}).get("contexts") or []
+    des_checks = (desired.get("required_status_checks") or {}).get("contexts") or []
+    if sorted(cur_checks) != sorted(des_checks):
+        return False
+    cur_admins = (current.get("enforce_admins") or {}).get("enabled", False)
+    if bool(cur_admins) != bool(desired.get("enforce_admins")):
+        return False
+    if bool(current.get("required_pull_request_reviews")) != bool(desired.get("required_pull_request_reviews")):
+        return False
+    for key in ("allow_force_pushes", "allow_deletions"):
+        cur = (current.get(key) or {}).get("enabled", False)
+        if bool(cur) != bool(desired.get(key)):
+            return False
+    return True
+
+
+def apply_protection(api: GitHub, manifest: dict[str, Any]) -> int:
+    changed = 0
+    for entry in manifest["repositories"]:
+        repo = entry["repo"]
+        branch = entry.get("branch", "main")
+        desired = protection_body(entry)
+        try:
+            current = api.get(f"/repos/{repo}/branches/{urllib.parse.quote(branch, safe='')}/protection")
+        except GitHubError as exc:
+            if exc.status != 404:
+                raise
+            current = None
+        if current is not None and protection_matches(current, desired):
+            log(f"protection ok: {repo}:{branch}")
+            continue
+        api.put(f"/repos/{repo}/branches/{urllib.parse.quote(branch, safe='')}/protection", desired)
+        changed += 1
+        log(f"protection applied: {repo}:{branch}")
+    return changed
+
+
+def target_alias(manifest: dict[str, Any], issue: dict[str, Any]) -> str | None:
+    prefix = str(manifest.get("target_label_prefix", "target:"))
+    for label in issue.get("labels", []):
+        name = str(label.get("name") or "")
+        if name.startswith(prefix):
+            return name[len(prefix) :].strip()
+    match = re.match(r"\s*\[([a-z0-9_-]+)\]", str(issue.get("title") or ""), re.IGNORECASE)
+    return match.group(1).lower() if match else None
+
+
+def task_branches(api: GitHub, manifest: dict[str, Any]) -> tuple[int, int]:
+    repo = manifest["task_repo"]
+    label = manifest["task_label"]
+    prefix = str(manifest.get("task_branch_prefix", "harness/issue-"))
+    created = 0
+    skipped = 0
+    tasks = api.list_issues(repo, state="open", labels=label)
+    if not tasks:
+        log(f"no {label} issues in {repo}; nothing to do")
+        return 0, 0
+    for issue in tasks:
+        number = int(issue["number"])
+        alias = target_alias(manifest, issue)
+        target_repo = (manifest["targets"] or {}).get(alias or "") if alias else None
+        if not target_repo:
+            log(f"issue #{number}: unknown target {alias!r}, skipped")
+            skipped += 1
+            continue
+        branch = f"{prefix}{number}"
+        try:
+            api.ref(target_repo, branch)
+            log(f"branch exists: {target_repo}:{branch}")
+            skipped += 1
+            continue
+        except GitHubError as exc:
+            if exc.status != 404:
+                raise
+        default_branch = (api.get(f"/repos/{target_repo}") or {}).get("default_branch", "main")
+        sha = api.ref(target_repo, default_branch)["object"]["sha"]
+        api.create_branch(target_repo, branch, sha)
+        created += 1
+        log(f"branch created: {target_repo}:{branch} @ {sha[:12]}")
+    return created, skipped
+
+
+def cleanup_branches(api: GitHub, manifest: dict[str, Any]) -> int:
+    repo = manifest["task_repo"]
+    prefix = str(manifest.get("task_branch_prefix", "harness/issue-"))
+    done = api.list_issues(repo, state="closed", labels="harness:done")
+    removed = 0
+    for issue in done:
+        number = int(issue["number"])
+        alias = target_alias(manifest, issue)
+        target_repo = (manifest["targets"] or {}).get(alias or "") if alias else None
+        if not target_repo:
+            continue
+        branch = f"{prefix}{number}"
+        try:
+            api.delete_branch(target_repo, branch)
+            removed += 1
+            log(f"branch cleaned: {target_repo}:{branch}")
+        except GitHubError as exc:
+            if exc.status not in (404, 422):
+                raise
+    return removed
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--manifest", default=str(ROOT / "settings.yml"))
+    parser.add_argument("--no-protection", action="store_true", help="only create task branches")
+    args = parser.parse_args(argv)
+
+    manifest = load_manifest(Path(args.manifest))
+    api = GitHub()
+    if not api.token:
+        print("error: GH_TOKEN is required", file=sys.stderr)
+        return 1
+
+    changed = 0 if args.no_protection else apply_protection(api, manifest)
+    created, skipped = task_branches(api, manifest)
+    removed = cleanup_branches(api, manifest)
+    log(f"done: protection={changed} branches_created={created} skipped={skipped} cleaned={removed}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

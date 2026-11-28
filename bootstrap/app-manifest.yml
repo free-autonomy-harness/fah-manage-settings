@@ -1,0 +1,11 @@
+name: free-autonomy-harness-settings
+url: https://github.com/free-autonomy-harness/manage-settings
+description: Apply repository settings and task branches for the free-autonomy-harness org
+public: false
+redirect_url: https://github.com/free-autonomy-harness/manage-settings
+default_permissions:
+  administration: write
+  contents: write
+  issues: read
+  metadata: read
+default_events: []

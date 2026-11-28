@@ -1,0 +1,44 @@
+version: 1
+owner: free-autonomy-harness
+
+# Где живут задачи. manage-settings читает issue отсюда, но не меняет код.
+task_repo: free-autonomy-harness/harness-core
+task_label: harness:task
+target_label_prefix: "target:"
+task_branch_prefix: "harness/issue-"
+
+# Репозитории и правила защиты веток (по регламенту core/docs/bootstrap.md).
+repositories:
+  - repo: free-autonomy-harness/harness-core
+    branch: main
+    protection:
+      required_checks:
+        - ci
+        - harness/verify
+      require_pull_request: true
+      enforce_admins: false
+      allow_force_pushes: false
+      allow_deletions: false
+  - repo: free-autonomy-harness/harness-work
+    branch: main
+    protection:
+      required_checks:
+        - ci
+      require_pull_request: true
+      enforce_admins: false
+      allow_force_pushes: false
+      allow_deletions: false
+  - repo: free-autonomy-harness/harness-sandbox
+    branch: main
+    protection:
+      required_checks:
+        - harness/verify
+      require_pull_request: true
+      enforce_admins: false
+      allow_force_pushes: false
+      allow_deletions: false
+
+# Соответствие alias из target:<alias> / [alias] и репозитория.
+targets:
+  core: free-autonomy-harness/harness-core
+  sandbox: free-autonomy-harness/harness-sandbox
