@@ -78,8 +78,20 @@ class GitHub:
         self.delete(f"/repos/{repo}/git/refs/heads/{urllib.parse.quote(branch, safe='')}")
 
     def list_issues(self, repo: str, *, state: str, labels: str) -> list[dict[str, Any]]:
-        query = urllib.parse.urlencode(
-            {"state": state, "labels": labels, "per_page": "100", "sort": "created", "direction": "asc"}
-        )
-        data = self.get(f"/repos/{repo}/issues?{query}") or []
-        return [x for x in data if "pull_request" not in x]
+        params = {
+            "state": state,
+            "labels": labels,
+            "per_page": "100",
+            "sort": "created",
+            "direction": "asc",
+        }
+        out: list[dict[str, Any]] = []
+        page = 1
+        while True:
+            params["page"] = str(page)
+            raw = self.get(f"/repos/{repo}/issues?{urllib.parse.urlencode(params)}") or []
+            out.extend(x for x in raw if "pull_request" not in x)
+            if len(raw) < 100:
+                break
+            page += 1
+        return out

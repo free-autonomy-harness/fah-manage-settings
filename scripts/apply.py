@@ -60,20 +60,42 @@ def protection_body(entry: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _enabled(value: Any) -> bool:
+    if isinstance(value, dict):
+        return bool(value.get("enabled", False))
+    return bool(value)
+
+
 def protection_matches(current: dict[str, Any], desired: dict[str, Any]) -> bool:
     cur_checks = (current.get("required_status_checks") or {}).get("contexts") or []
     des_checks = (desired.get("required_status_checks") or {}).get("contexts") or []
     if sorted(cur_checks) != sorted(des_checks):
         return False
-    cur_admins = (current.get("enforce_admins") or {}).get("enabled", False)
-    if bool(cur_admins) != bool(desired.get("enforce_admins")):
+    if bool((current.get("required_status_checks") or {}).get("strict", False)) != bool(
+        (desired.get("required_status_checks") or {}).get("strict", False)
+    ):
         return False
-    if bool(current.get("required_pull_request_reviews")) != bool(desired.get("required_pull_request_reviews")):
+    if _enabled(current.get("enforce_admins")) != bool(desired.get("enforce_admins")):
         return False
-    for key in ("allow_force_pushes", "allow_deletions"):
-        cur = (current.get(key) or {}).get("enabled", False)
-        if bool(cur) != bool(desired.get(key)):
+
+    cur_reviews = current.get("required_pull_request_reviews")
+    des_reviews = desired.get("required_pull_request_reviews")
+    if bool(cur_reviews) != bool(des_reviews):
+        return False
+    if des_reviews:
+        for key in (
+            "required_approving_review_count",
+            "dismiss_stale_reviews",
+            "require_code_owner_reviews",
+        ):
+            if bool((cur_reviews or {}).get(key, 0)) != bool(des_reviews.get(key, 0)):
+                return False
+
+    for key in ("allow_force_pushes", "allow_deletions", "block_creations", "required_conversation_resolution"):
+        if _enabled(current.get(key)) != bool(desired.get(key)):
             return False
+    if bool(current.get("restrictions")) != bool(desired.get("restrictions")):
+        return False
     return True
 
 
@@ -82,8 +104,8 @@ def discovered_entries(api: GitHub, manifest: dict[str, Any]) -> list[dict[str, 
     if not bool(manifest.get("discover_repositories", False)):
         return []
     owner = str(manifest["owner"]).lower() + "/"
-    explicit = {str(e.get("repo")) for e in manifest["repositories"]}
-    excluded = {str(r) for r in manifest.get("exclude_repositories") or []}
+    explicit = {str(e.get("repo")).lower() for e in manifest["repositories"]}
+    excluded = {str(r).lower() for r in manifest.get("exclude_repositories") or []}
     protection = manifest.get("default_protection") or {}
     entries: list[dict[str, Any]] = []
     page = 1
@@ -92,7 +114,12 @@ def discovered_entries(api: GitHub, manifest: dict[str, Any]) -> list[dict[str, 
         repos = data.get("repositories") or []
         for repo in repos:
             full = str(repo.get("full_name") or "")
-            if not full.lower().startswith(owner) or full in explicit or full in excluded:
+            full_lower = full.lower()
+            if (
+                not full_lower.startswith(owner)
+                or full_lower in explicit
+                or full_lower in excluded
+            ):
                 continue
             entries.append(
                 {
@@ -123,7 +150,15 @@ def apply_protection(api: GitHub, manifest: dict[str, Any]) -> int:
         if current is not None and protection_matches(current, desired):
             log(f"protection ok: {repo}:{branch}")
             continue
-        api.put(f"/repos/{repo}/branches/{urllib.parse.quote(branch, safe='')}/protection", desired)
+        try:
+            api.put(
+                f"/repos/{repo}/branches/{urllib.parse.quote(branch, safe='')}/protection",
+                desired,
+            )
+        except GitHubError as exc:
+            # Пустой репозиторий без ветки не должен ронять весь cron.
+            log(f"protection skipped: {repo}:{branch}: {exc}")
+            continue
         changed += 1
         log(f"protection applied: {repo}:{branch}")
     return changed

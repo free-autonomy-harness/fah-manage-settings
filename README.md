@@ -1,7 +1,8 @@
 # manage-settings
 
 Это **не** writer кода. Это declarative-настройка GitHub для организации
-`free-autonomy-harness`: ветки, защита веток, служебные лейблы и рабочие ветки по задачам.
+`free-autonomy-harness`: рабочие ветки по задачам и защита веток. Служебные
+лейблы создаёт `core` (`bootstrap_labels.py` и `dispatch.py`), не этот репозиторий.
 
 Роли:
 
@@ -76,8 +77,11 @@ openssl pkey -in key.pem -noout -check
 были у `free-autonomy-harness-bot`, модель из `work/agent` потенциально могла бы менять
 защиту веток. Разделение ключей не даёт рантайм-агенту админских прав.
 
-Токен выдаётся `actions/create-github-app-token@v2` на 1 час и дополнительно ограничен
-списком репозиториев и минимальным набором permission.
+Токен выдаётся `actions/create-github-app-token@v2` на 1 час. В `manage.yml`
+передан `owner`, но **не передан `repositories`** — значит токен действует на
+все репозитории установки Admin App, а не только на `manage-settings`. Список
+`settings.yml` ограничивает то, что меняет код, но не scope самого токена.
+Это осознанно для discovery новых репозиториев; учитывайте при аудите прав.
 
 ## Локальная проверка
 
