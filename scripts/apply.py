@@ -164,6 +164,52 @@ def apply_protection(api: GitHub, manifest: dict[str, Any]) -> int:
     return changed
 
 
+def apply_pages(api: GitHub, manifest: dict[str, Any]) -> int:
+    """GitHub Pages: source = GitHub Actions вместо legacy-ветки.
+
+    Legacy build (Jekyll по ветке) публикует исходники, а не собранный bundle:
+    приложение не стартует. Поэтому для target'ов с deployment переводим Pages
+    на build_type=workflow.
+    """
+    changed = 0
+    for entry in manifest["repositories"]:
+        cfg = entry.get("pages") or {}
+        if not isinstance(cfg, dict) or not _enabled(cfg):
+            continue
+        repo = str(entry["repo"])
+        build_type = str(cfg.get("build_type") or "workflow")
+        if build_type not in {"workflow", "legacy"}:
+            log(f"pages skipped: {repo}: unknown build_type {build_type!r}")
+            continue
+        try:
+            current = api.get(f"/repos/{repo}/pages")
+        except GitHubError as exc:
+            if exc.status != 404:
+                log(f"pages skipped: {repo}: {exc}")
+                continue
+            current = None
+        if current is None:
+            try:
+                api.post(f"/repos/{repo}/pages", {"build_type": build_type})
+            except GitHubError as exc:
+                log(f"pages skipped: {repo}: {exc}")
+                continue
+            changed += 1
+            log(f"pages created: {repo} build_type={build_type}")
+            continue
+        if str(current.get("build_type") or "") == build_type:
+            log(f"pages ok: {repo} build_type={build_type}")
+            continue
+        try:
+            api.put(f"/repos/{repo}/pages", {"build_type": build_type})
+        except GitHubError as exc:
+            log(f"pages skipped: {repo}: {exc}")
+            continue
+        changed += 1
+        log(f"pages applied: {repo} build_type={build_type}")
+    return changed
+
+
 def target_alias(manifest: dict[str, Any], issue: dict[str, Any]) -> str | None:
     prefix = str(manifest.get("target_label_prefix", "target:"))
     for label in issue.get("labels", []):
@@ -240,6 +286,8 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--manifest", default=str(ROOT / "settings.yml"))
     parser.add_argument("--no-protection", action="store_true", help="only create task branches")
+    parser.add_argument("--no-pages", action="store_true", help="skip GitHub Pages settings")
+    parser.add_argument("--only-pages", action="store_true", help="apply only Pages settings")
     args = parser.parse_args(argv)
 
     manifest = load_manifest(Path(args.manifest))
@@ -249,9 +297,13 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     changed = 0 if args.no_protection else apply_protection(api, manifest)
-    created, skipped = task_branches(api, manifest)
-    removed = cleanup_branches(api, manifest)
-    log(f"done: protection={changed} branches_created={created} skipped={skipped} cleaned={removed}")
+    pages_changed = 0 if args.no_pages else apply_pages(api, manifest)
+    created, skipped = (0, 0) if args.only_pages else task_branches(api, manifest)
+    removed = 0 if args.only_pages else cleanup_branches(api, manifest)
+    log(
+        f"done: protection={changed} pages={pages_changed} branches_created={created} "
+        f"skipped={skipped} cleaned={removed}"
+    )
     return 0
 
 

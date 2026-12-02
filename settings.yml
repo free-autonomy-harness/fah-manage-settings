@@ -44,6 +44,11 @@ repositories:
       allow_deletions: false
   - repo: free-autonomy-harness/harness-sandbox
     branch: main
+    # Pages публикуются через GitHub Actions (dist), а не legacy-веткой:
+    # legacy build отдаёт исходники и приложение не стартует.
+    pages:
+      enabled: true
+      build_type: workflow
     protection:
       required_checks:
         - harness/verify

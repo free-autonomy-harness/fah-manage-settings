@@ -39,6 +39,11 @@ jobs:
           permission-administration: write
           permission-contents: write
           permission-issues: read
+          # Pages build_type (workflow вместо legacy-ветки) требует права Pages.
+          permission-pages: write
+
+      - name: Tests
+        run: python -m unittest discover -s tests -v
 
       - name: Apply settings and task branches
         env:
