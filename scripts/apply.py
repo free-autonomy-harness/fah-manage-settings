@@ -293,6 +293,12 @@ def main(argv: list[str] | None = None) -> int:
     manifest = load_manifest(Path(args.manifest))
     api = GitHub()
     if not api.token:
+        if args.only_pages:
+            # Pages-токен выдаётся отдельным шагом и может отсутствовать:
+            # у Admin App нет права Pages. Тогда синхронизация build_type
+            # невозможна, но это не повод ронять весь workflow.
+            log("pages skipped: no token (Admin App has no Pages permission)")
+            return 0
         print("error: GH_TOKEN is required", file=sys.stderr)
         return 1
 

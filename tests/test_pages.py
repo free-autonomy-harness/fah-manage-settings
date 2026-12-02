@@ -7,7 +7,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
-from apply import apply_pages  # noqa: E402
+from apply import apply_pages, main  # noqa: E402
 from gh import GitHubError  # noqa: E402
 
 
@@ -86,6 +86,24 @@ class PagesTest(unittest.TestCase):
             {"repo": "o/harness-sandbox", "pages": {"enabled": True}},
         ]))
         self.assertEqual(changed, 0)
+
+
+class PagesTokenTest(unittest.TestCase):
+    def test_only_pages_without_token_is_a_skip_not_an_error(self) -> None:
+        # Admin App может не иметь права Pages: тогда шаг Pages не должен
+        # ронять workflow (он continue-on-error), но и не должен «падать».
+        import os
+
+        old = os.environ.pop("GH_TOKEN", None)
+        old_git = os.environ.pop("GITHUB_TOKEN", None)
+        try:
+            code = main(["--only-pages", "--manifest", str(ROOT / "settings.yml")])
+        finally:
+            if old is not None:
+                os.environ["GH_TOKEN"] = old
+            if old_git is not None:
+                os.environ["GITHUB_TOKEN"] = old_git
+        self.assertEqual(code, 0)
 
 
 if __name__ == "__main__":

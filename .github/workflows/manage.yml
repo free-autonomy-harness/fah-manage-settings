@@ -39,11 +39,31 @@ jobs:
           permission-administration: write
           permission-contents: write
           permission-issues: read
-          # Pages build_type (workflow вместо legacy-ветки) требует права Pages.
+
+      # Pages build_type требует права Pages, которого у Admin App может не
+      # быть. Запрашивать его в основном токене нельзя: create-github-app-token
+      # падает целиком, если установке не выдано запрошенное право. Поэтому
+      # Pages — отдельный необязательный шаг: нет права → пропуск, есть →
+      # build_type синхронизируется с settings.yml.
+      - name: Pages token
+        id: pages-token
+        continue-on-error: true
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ secrets.MANAGE_APP_ID }}
+          private-key: ${{ secrets.MANAGE_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
           permission-pages: write
 
       - name: Tests
         run: python -m unittest discover -s tests -v
+
+      - name: Apply Pages settings
+        if: ${{ steps.pages-token.outcome == 'success' }}
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ steps.pages-token.outputs.token }}
+        run: python scripts/apply.py --only-pages
 
       - name: Apply settings and task branches
         env:
