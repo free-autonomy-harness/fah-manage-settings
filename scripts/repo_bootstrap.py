@@ -155,31 +155,46 @@ def load_repo_module(core_scripts: str | os.PathLike[str]) -> Any:
 def run_test(
     args: argparse.Namespace, gh: Any, rn: Any, state: dict[str, Any]
 ) -> dict[str, Any]:
-    """Смоук: создать репо, накатить минимум настроек, удалить. → чеклист."""
+    """Смоук: создать репо, накатить минимум настроек, удалить. → чеклист.
+
+    Упали в середине (нет права, API 403) — всё равно удаляем репо тем же
+    Administration-токеном: в org не должно оставаться сирот harness-test-*.
+    """
     org = resolve_org(args)
     name = rn.validate_repo_name(f"harness-test-{utc_stamp()}")
     full_name = f"{org}/{name}"
     state["repo"] = full_name
 
-    gh.create_repo(name, description=TEST_DESCRIPTION, private=True, org=org)
-    state["created"] = True
+    try:
+        gh.create_repo(name, description=TEST_DESCRIPTION, private=True, org=org)
+        state["created"] = True
 
-    catalog = {item["name"]: item for item in getattr(rn, "LABELS", [])}
-    labels: list[str] = []
-    for label_name in TEST_LABEL_NAMES:
-        item = catalog.get(label_name, {"color": "ededed", "description": ""})
-        gh.ensure_label(
-            full_name, label_name, item["color"], item.get("description", "")
-        )
-        labels.append(label_name)
-    state["labels"] = labels
+        catalog = {item["name"]: item for item in getattr(rn, "LABELS", [])}
+        labels: list[str] = []
+        for label_name in TEST_LABEL_NAMES:
+            item = catalog.get(label_name, {"color": "ededed", "description": ""})
+            gh.ensure_label(
+                full_name, label_name, item["color"], item.get("description", "")
+            )
+            labels.append(label_name)
+        state["labels"] = labels
 
-    gh.put_repo_variable(full_name, "HARNESS_TARGET", full_name)
-    state["variable"] = True
+        gh.put_repo_variable(full_name, "HARNESS_TARGET", full_name)
+        state["variable"] = True
 
-    issue = gh.create_issue(full_name, TEST_ISSUE_TITLE, TEST_ISSUE_BODY)
-    number = int(issue.get("number") or 0)
-    state["issue"] = number
+        issue = gh.create_issue(full_name, TEST_ISSUE_TITLE, TEST_ISSUE_BODY)
+        number = int(issue.get("number") or 0)
+        state["issue"] = number
+    except Exception:
+        # Чистим обязательно: исключение пробрасывается дальше (exit 1),
+        # но сироты в org остаться не должны.
+        try:
+            delete_repo(gh, full_name)
+            state["deleted_on_error"] = True
+        except Exception as cleanup_error:  # noqa: BLE001
+            state["deleted_on_error"] = False
+            state["cleanup_error"] = str(cleanup_error)[:300]
+        raise
 
     delete_repo(gh, full_name)
     state["deleted"] = True
