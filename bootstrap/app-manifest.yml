@@ -6,6 +6,6 @@ redirect_url: https://github.com/free-autonomy-harness/manage-settings
 default_permissions:
   administration: write
   contents: write
-  issues: read
+  issues: write
   metadata: read
 default_events: []

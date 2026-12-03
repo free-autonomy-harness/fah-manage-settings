@@ -1,0 +1,105 @@
+name: manage / repo-new
+
+# A5: создание репозитория в org от Manage Admin App.
+# - mode=test — смоук: harness-test-<UTC-timestamp> создаётся и удаляется.
+# - mode=create — рабочее репо под задачу (нужны name и alias).
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "test — смоук с удалением; create — создать репо под задачу"
+        type: choice
+        options:
+          - test
+          - create
+        default: test
+        required: true
+      name:
+        description: "Имя репозитория (mode=create), например task-42-vite"
+        type: string
+        required: false
+        default: ""
+      alias:
+        description: "Target alias задачи (mode=create), например task-42"
+        type: string
+        required: false
+        default: ""
+      description:
+        description: "Описание репозитория (mode=create)"
+        type: string
+        required: false
+        default: ""
+      private:
+        description: "Приватный репозиторий (mode=create)"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: manage-repo-new
+  cancel-in-progress: false
+
+jobs:
+  bootstrap:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      # Библиотека создания репо (scripts/repo_new.py) живёт в core;
+      # repo_bootstrap.py подключает её по --core-scripts core-checkout/scripts.
+      - uses: actions/checkout@v4
+        with:
+          repository: free-autonomy-harness/harness-core
+          path: core-checkout
+          persist-credentials: false
+
+      # Токен Admin App: owner без repositories = на все репо установки,
+      # поэтому действует и на только что созданный репозиторий.
+      - name: Admin App token
+        id: app
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ secrets.MANAGE_APP_ID }}
+          private-key: ${{ secrets.MANAGE_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          permission-administration: write
+          permission-contents: write
+          # write (а не read, как в manage.yml): repo_bootstrap создаёт issue.
+          # Если установке App не выдано Issues: write, шаг упадёт целиком —
+          # право нужно один раз выдать App в UI (см. manage-settings README).
+          permission-issues: write
+
+      # Аргументы — только через env: значения инпутов не интерпретируются
+      # шеллом (в отличие от подстановки ${{ }} прямо в run).
+      - name: Bootstrap repo
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          BOOTSTRAP_ORG: ${{ github.repository_owner }}
+          BOOTSTRAP_MODE: ${{ inputs.mode }}
+          BOOTSTRAP_NAME: ${{ inputs.name }}
+          BOOTSTRAP_ALIAS: ${{ inputs.alias }}
+          BOOTSTRAP_DESCRIPTION: ${{ inputs.description }}
+          BOOTSTRAP_PRIVATE: ${{ inputs.private }}
+        run: |
+          python3 scripts/repo_bootstrap.py \
+            --org "$BOOTSTRAP_ORG" \
+            --core-scripts core-checkout/scripts \
+            --out bootstrap-result.json \
+            --mode "$BOOTSTRAP_MODE" \
+            --name "$BOOTSTRAP_NAME" \
+            --alias "$BOOTSTRAP_ALIAS" \
+            --description "$BOOTSTRAP_DESCRIPTION" \
+            --private "$BOOTSTRAP_PRIVATE"
+
+      - name: Upload bootstrap result
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: bootstrap-result
+          path: bootstrap-result.json
+          if-no-files-found: warn

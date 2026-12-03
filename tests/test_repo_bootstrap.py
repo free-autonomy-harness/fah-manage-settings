@@ -1,0 +1,470 @@
+"""Тесты CLI repo_bootstrap: разбор аргументов и сборка плана — без сети.
+
+Библиотека core (repo_new) не нужна: run_test/run_create принимают модуль
+параметром, поэтому в тестах подставляется фейк с тем же контрактом.
+Реальный repo_new подключается в LoadModuleTest — только если core лежит
+рядом (../core/scripts), иначе тест пропускается.
+"""
+from __future__ import annotations
+
+import io
+import json
+import os
+import re
+import sys
+import tempfile
+import types
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+
+import repo_bootstrap as rb  # noqa: E402
+
+CORE_SCRIPTS = ROOT.parent / "core" / "scripts"
+CORE_PRESENT = (CORE_SCRIPTS / "repo_new.py").is_file()
+WORKFLOW = ROOT / ".github" / "workflows" / "repo-new.yml"
+
+
+# ------------------------------------------------------------------ fakes
+def fake_repo_new() -> types.SimpleNamespace:
+    """Подменённый scripts/repo_new.py: тот же контракт, сети нет."""
+    labels = [
+        {"name": "harness:task", "color": "1D76DB", "description": "задача"},
+        {"name": "harness:backlog", "color": "D4C5F9", "description": "очередь"},
+        {"name": "harness:active", "color": "FBCA04", "description": "в работе"},
+    ]
+    variables = [{"name": "HARNESS_TARGET", "value": "{alias}"}]
+    first_issue = {"title": "T", "body": "B", "labels": ["harness:task"]}
+
+    def validate_repo_name(name: str) -> str:
+        cleaned = str(name or "").strip()
+        if not re.fullmatch(r"[a-z0-9][a-z0-9._-]{1,38}", cleaned):
+            raise ValueError(f"invalid repo name {name!r}")
+        return cleaned
+
+    def plan_repo_bootstrap(
+        name: str, *, org: str, alias: str, template: str = "vite"
+    ) -> dict:
+        description = f"desc {alias} {template}"
+        return {
+            "name": name,
+            "full_name": f"{org}/{name}",
+            "org": org,
+            "alias": alias,
+            "template": template,
+            "steps": [
+                {
+                    "id": "create_repo",
+                    "summary": "Создать репозиторий",
+                    "repo": f"{org}/{name}",
+                    "description": description,
+                    "private": False,
+                },
+                {"id": "settings", "summary": "s", "settings": {"has_wiki": False}},
+                {"id": "labels", "summary": "l", "labels": [dict(x) for x in labels]},
+                {
+                    "id": "variables",
+                    "summary": "v",
+                    "variables": [
+                        {**x, "value": x["value"].format(alias=alias)}
+                        for x in variables
+                    ],
+                },
+                {"id": "first_issue", "summary": "i", **first_issue},
+            ],
+            "labels": [dict(x) for x in labels],
+            "variables": [
+                {**x, "value": x["value"].format(alias=alias)} for x in variables
+            ],
+            "first_issue": dict(first_issue),
+        }
+
+    return types.SimpleNamespace(
+        validate_repo_name=validate_repo_name,
+        plan_repo_bootstrap=plan_repo_bootstrap,
+        LABELS=[dict(x) for x in labels],
+        GitHub=FakeGH,
+    )
+
+
+class FakeGH:
+    """GitHub-клиент-двойка: только запись вызовов, сети нет."""
+
+    def __init__(self, token: str | None = None) -> None:
+        self.token = token
+        self.calls: list[tuple] = []
+
+    def create_repo(self, name, *, description="", private=False, org=""):
+        self.calls.append(("create_repo", name, description, private, org))
+        return {"full_name": f"{org}/{name}"}
+
+    def ensure_label(self, full_name, name, color, description=""):
+        self.calls.append(("label", full_name, name, color))
+        return "created"
+
+    def put_repo_variable(self, full_name, name, value):
+        self.calls.append(("variable", full_name, name, value))
+        return "created"
+
+    def create_issue(self, full_name, title, body, labels=None):
+        self.calls.append(("issue", full_name, title, bool(labels)))
+        return {"number": 7}
+
+    def patch(self, path, data):
+        self.calls.append(("settings", path, tuple(sorted(data))))
+
+    def request(self, method, path):
+        self.calls.append(("delete", method, path))
+        return None
+
+
+def run_mode(mode: str, gh, rn, *extra: str) -> dict:
+    args = rb.parse_args(["--mode", mode, "--org", "acme", *extra])
+    state: dict = {}
+    if mode == "test":
+        return rb.run_test(args, gh, rn, state)
+    return rb.run_create(args, gh, rn, state)
+
+
+# ------------------------------------------------------------------ tests
+class ParseArgsTest(unittest.TestCase):
+    def test_defaults(self) -> None:
+        args = rb.parse_args(["--mode", "test"])
+        self.assertEqual(args.core_scripts, "core-checkout/scripts")
+        self.assertEqual(args.out, "bootstrap-result.json")
+        self.assertEqual(args.private, "false")
+        self.assertEqual(args.template, "vite")
+        self.assertEqual((args.name, args.alias, args.description, args.org), ("",) * 4)
+
+    def test_create_mode_full_roundtrip(self) -> None:
+        args = rb.parse_args([
+            "--mode", "create",
+            "--name", "task-42-vite",
+            "--alias", "task-42",
+            "--description", "Дескрипшн задачи",
+            "--template", "vite",
+            "--private", "true",
+            "--org", "acme",
+        ])
+        self.assertEqual(args.mode, "create")
+        self.assertEqual((args.name, args.alias, args.org),
+                         ("task-42-vite", "task-42", "acme"))
+        self.assertEqual(args.private, "true")
+
+    def test_mode_is_required(self) -> None:
+        with redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit):
+                rb.parse_args([])
+
+    def test_unknown_mode_rejected(self) -> None:
+        with redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit):
+                rb.parse_args(["--mode", "smoke"])
+
+    def test_library_import_is_lazy(self) -> None:
+        # repo_new подключается только в load_repo_module, чтобы CLI (и этот
+        # набор тестов) работал там, где checkoutа core нет.
+        self.assertNotIn("repo_new", vars(rb))
+
+
+class ParsePrivateTest(unittest.TestCase):
+    def test_truthy_values(self) -> None:
+        for value in ("true", "TRUE", "1", "yes", "on"):
+            self.assertIs(rb.parse_private(value), True, value)
+
+    def test_falsy_values(self) -> None:
+        for value in ("false", "", "0", "no", "off"):
+            self.assertIs(rb.parse_private(value), False, value)
+
+    def test_garbage_rejected(self) -> None:
+        with self.assertRaises(rb.BootstrapError):
+            rb.parse_private("maybe")
+
+
+class LoadModuleTest(unittest.TestCase):
+    def test_missing_core_gives_clear_error(self) -> None:
+        with self.assertRaisesRegex(rb.BootstrapError, "repo_new.py"):
+            rb.load_repo_module("/nonexistent/nope")
+
+    @unittest.skipUnless(CORE_PRESENT, f"нет {CORE_SCRIPTS}")
+    def test_loads_real_core_library(self) -> None:
+        rn = rb.load_repo_module(CORE_SCRIPTS)
+        self.assertTrue(hasattr(rn, "plan_repo_bootstrap"))
+        self.assertTrue(hasattr(rn, "GitHub"))
+        self.assertEqual(rn.validate_repo_name("ok-name"), "ok-name")
+        with self.assertRaises(rn.RepoError):
+            rn.validate_repo_name("Bad Name")
+
+
+class RunTestModeTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.gh = FakeGH()
+        self.result = run_mode("test", self.gh, fake_repo_new())
+
+    def test_checklist_shape(self) -> None:
+        self.assertEqual(
+            self.result,
+            {
+                "created": True,
+                "labels": ["harness:task", "harness:backlog", "harness:active"],
+                "variable": True,
+                "issue": 7,
+                "deleted": True,
+                "repo": self.result["repo"],
+            },
+        )
+
+    def test_repo_name_is_private_harness_test_with_utc_stamp(self) -> None:
+        full_name = self.result["repo"]
+        self.assertRegex(
+            full_name, r"^acme/harness-test-\d{8}-\d{6}$"
+        )
+        create_call = self.gh.calls[0]
+        self.assertEqual(create_call[0], "create_repo")
+        self.assertIs(create_call[3], True)  # private
+
+    def test_variable_is_harness_target_of_created_repo(self) -> None:
+        variable = next(c for c in self.gh.calls if c[0] == "variable")
+        self.assertEqual(variable[2], "HARNESS_TARGET")
+        self.assertEqual(variable[3], self.result["repo"])
+
+    def test_issue_created_before_delete(self) -> None:
+        kinds = [c[0] for c in self.gh.calls]
+        self.assertEqual(kinds[0], "create_repo")
+        self.assertEqual(kinds[-1], "delete")
+        self.assertLess(kinds.index("issue"), kinds.index("delete"))
+
+    def test_delete_uses_delete_method_on_repo_url(self) -> None:
+        delete = self.gh.calls[-1]
+        self.assertEqual(delete[0], "delete")
+        self.assertEqual(delete[1], "DELETE")
+        self.assertEqual(delete[2], f"/repos/{self.result['repo']}")
+
+    def test_issue_title_is_smoke_test(self) -> None:
+        issue = next(c for c in self.gh.calls if c[0] == "issue")
+        self.assertEqual(issue[2], "Harness: тест создания репо")
+
+
+class RunCreateModeTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.gh = FakeGH()
+        self.rn = fake_repo_new()
+
+    def test_result_shape_with_plan_steps(self) -> None:
+        result = run_mode(
+            "create", self.gh, self.rn,
+            "--name", "app-vite", "--alias", "vite-app",
+        )
+        self.assertEqual(result["repo"], "acme/app-vite")
+        self.assertEqual(result["issue"], 7)
+        self.assertEqual(
+            result["plan_steps"],
+            ["create_repo", "settings", "labels", "variables", "first_issue"],
+        )
+
+    def test_labels_and_variables_applied_from_plan(self) -> None:
+        run_mode("create", self.gh, self.rn,
+                 "--name", "app-vite", "--alias", "vite-app")
+        labels = [c for c in self.gh.calls if c[0] == "label"]
+        variables = [c for c in self.gh.calls if c[0] == "variable"]
+        self.assertEqual([c[2] for c in labels],
+                         [x["name"] for x in self.rn.LABELS])
+        self.assertEqual([(c[2], c[3]) for c in variables],
+                         [("HARNESS_TARGET", "vite-app")])
+
+    def test_settings_and_issue_applied(self) -> None:
+        run_mode("create", self.gh, self.rn,
+                 "--name", "app-vite", "--alias", "vite-app")
+        settings = [c for c in self.gh.calls if c[0] == "settings"]
+        self.assertEqual(settings, [("settings", "/repos/acme/app-vite",
+                                     ("has_wiki",))])
+        issue = next(c for c in self.gh.calls if c[0] == "issue")
+        self.assertIs(issue[3], True)  # issue создан с лейблами из плана
+
+    def test_repo_is_not_deleted(self) -> None:
+        run_mode("create", self.gh, self.rn,
+                 "--name", "app-vite", "--alias", "vite-app")
+        self.assertFalse([c for c in self.gh.calls if c[0] == "delete"])
+
+    def test_plan_is_printed_to_stderr(self) -> None:
+        captured = io.StringIO()
+        with redirect_stderr(captured):
+            run_mode("create", self.gh, self.rn,
+                     "--name", "app-vite", "--alias", "vite-app")
+        log = captured.getvalue()
+        self.assertIn("bootstrap plan", log)
+        self.assertIn("create_repo", log)
+        self.assertIn("acme/app-vite", log)
+
+    def test_user_description_wins(self) -> None:
+        run_mode("create", self.gh, self.rn,
+                 "--name", "app-vite", "--alias", "t", "--description", "моя задача")
+        self.assertEqual(self.gh.calls[0][2], "моя задача")
+
+    def test_empty_description_falls_back_to_plan(self) -> None:
+        run_mode("create", self.gh, self.rn,
+                 "--name", "app-vite", "--alias", "vite-app")
+        self.assertEqual(self.gh.calls[0][2], "desc vite-app vite")
+
+    def test_private_flag_parsed(self) -> None:
+        run_mode("create", self.gh, self.rn,
+                 "--name", "app-vite", "--alias", "t", "--private", "true")
+        self.assertIs(self.gh.calls[0][3], True)
+
+    def test_missing_name_rejected(self) -> None:
+        with self.assertRaisesRegex(rb.BootstrapError, "--name"):
+            run_mode("create", self.gh, self.rn, "--alias", "t")
+
+    def test_missing_alias_rejected(self) -> None:
+        with self.assertRaisesRegex(rb.BootstrapError, "--alias"):
+            run_mode("create", self.gh, self.rn, "--name", "app-vite")
+
+    def test_invalid_name_rejected_by_library(self) -> None:
+        with self.assertRaises(ValueError):
+            run_mode("create", self.gh, self.rn,
+                     "--name", "Bad Name", "--alias", "t")
+
+
+class MainTest(unittest.TestCase):
+    def run_main(self, argv, token="t0k"):
+        """main с подменённой библиотекой: без сети и без checkoutа core."""
+        fake = fake_repo_new()
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.dict(os.environ, {"GH_TOKEN": token}), mock.patch.object(
+            rb, "load_repo_module", return_value=fake
+        ), redirect_stdout(out), redirect_stderr(err):
+            code = rb.main(argv)
+        return code, out.getvalue(), err.getvalue()
+
+    def test_test_mode_prints_and_writes_checklist(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            out_path = str(Path(tmp) / "bootstrap-result.json")
+            code, stdout, _ = self.run_main(
+                ["--mode", "test", "--org", "acme", "--out", out_path]
+            )
+            self.assertEqual(code, 0)
+            written = json.loads(Path(out_path).read_text(encoding="utf-8"))
+        self.assertEqual(written["deleted"], True)
+        self.assertEqual(written["created"], True)
+        self.assertIn('"deleted": true', stdout)
+
+    def test_create_mode_writes_result(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            out_path = str(Path(tmp) / "bootstrap-result.json")
+            code, _, _ = self.run_main([
+                "--mode", "create",
+                "--org", "acme",
+                "--name", "app-vite",
+                "--alias", "vite-app",
+                "--out", out_path,
+            ])
+            self.assertEqual(code, 0)
+            written = json.loads(Path(out_path).read_text(encoding="utf-8"))
+        self.assertEqual(written["repo"], "acme/app-vite")
+        self.assertEqual(written["plan_steps"][-1], "first_issue")
+
+    def test_no_token_is_error_with_nonzero_exit(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            out_path = str(Path(tmp) / "bootstrap-result.json")
+            code, _, err = self.run_main(
+                ["--mode", "test", "--org", "acme", "--out", out_path], token=""
+            )
+            self.assertEqual(code, 1)
+            self.assertIn("GH_TOKEN", err)
+            written = json.loads(Path(out_path).read_text(encoding="utf-8"))
+        self.assertIn("error", written)
+
+    def test_error_state_goes_to_result_file(self) -> None:
+        # Репо в смоук-режиме создаётся до падения: partial-состояние сохранится.
+        fake = fake_repo_new()
+
+        with mock.patch.object(rb, "delete_repo", side_effect=RuntimeError("boom")):
+            with tempfile.TemporaryDirectory() as tmp:
+                out_path = str(Path(tmp) / "bootstrap-result.json")
+                with mock.patch.dict(os.environ, {"GH_TOKEN": "t0k"}), mock.patch.object(
+                    rb, "load_repo_module", return_value=fake
+                ), redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                    code = rb.main(
+                        ["--mode", "test", "--org", "acme", "--out", out_path]
+                    )
+                self.assertEqual(code, 1)
+                written = json.loads(Path(out_path).read_text(encoding="utf-8"))
+        self.assertEqual(written["error"], "boom")
+        self.assertEqual(written["state"]["created"], True)
+
+
+@unittest.skipUnless(WORKFLOW.is_file(), "нет .github/workflows/repo-new.yml")
+class WorkflowYamlTest(unittest.TestCase):
+    """Workflow repo-new.yml: структура — чтобы опечатка ловилась тестом."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        import yaml
+
+        cls.doc = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+
+    @property
+    def dispatch(self) -> dict:
+        # PyYAML читает ключ `on:` как булев True (YAML 1.1).
+        trigger = self.doc.get("on") or self.doc.get(True) or {}
+        return trigger["workflow_dispatch"]
+
+    @property
+    def job(self) -> dict:
+        return self.doc["jobs"]["bootstrap"]
+
+    def test_dispatch_inputs(self) -> None:
+        inputs = self.dispatch["inputs"]
+        self.assertEqual(inputs["mode"]["type"], "choice")
+        self.assertEqual(inputs["mode"]["options"], ["test", "create"])
+        self.assertEqual(inputs["mode"]["default"], "test")
+        self.assertEqual(inputs["private"]["type"], "boolean")
+        self.assertIs(inputs["private"]["default"], True)
+        for key in ("name", "alias", "description"):
+            self.assertEqual(inputs[key]["type"], "string")
+
+    def test_concurrency_and_timeout(self) -> None:
+        self.assertEqual(self.doc["concurrency"]["group"], "manage-repo-new")
+        self.assertIs(self.doc["concurrency"]["cancel-in-progress"], False)
+        self.assertEqual(self.job["timeout-minutes"], 15)
+
+    def test_core_checkout_without_persisted_credentials(self) -> None:
+        core = [s for s in self.job["steps"]
+                if s.get("with", {}).get("path") == "core-checkout"]
+        self.assertEqual(len(core), 1)
+        with_ = core[0]["with"]
+        self.assertEqual(with_["repository"], "free-autonomy-harness/harness-core")
+        self.assertIs(with_["persist-credentials"], False)
+        self.assertEqual(core[0]["uses"], "actions/checkout@v4")
+
+    def test_app_token_step_has_no_repositories_scope(self) -> None:
+        app = [s for s in self.job["steps"]
+               if s.get("uses", "").startswith("actions/create-github-app-token")]
+        self.assertEqual(len(app), 1)
+        with_ = app[0]["with"]
+        self.assertNotIn("repositories", with_)
+        self.assertEqual(with_["app-id"], "${{ secrets.MANAGE_APP_ID }}")
+        self.assertEqual(with_["private-key"], "${{ secrets.MANAGE_APP_PRIVATE_KEY }}")
+        self.assertEqual(with_["owner"], "${{ github.repository_owner }}")
+
+    def test_run_step_uses_core_scripts_and_env_vars(self) -> None:
+        runs = [s for s in self.job["steps"]
+                if "run" in s and "repo_bootstrap.py" in s["run"]]
+        self.assertEqual(len(runs), 1)
+        self.assertIn("--core-scripts core-checkout/scripts", runs[0]["run"])
+        self.assertIn("GH_TOKEN", runs[0]["env"])
+
+    def test_result_uploaded_always(self) -> None:
+        uploads = [s for s in self.job["steps"]
+                   if s.get("uses", "").startswith("actions/upload-artifact")]
+        self.assertEqual(len(uploads), 1)
+        self.assertEqual(uploads[0]["if"], "${{ always() }}")
+        self.assertEqual(uploads[0]["with"]["path"], "bootstrap-result.json")
+
+
+if __name__ == "__main__":
+    unittest.main()

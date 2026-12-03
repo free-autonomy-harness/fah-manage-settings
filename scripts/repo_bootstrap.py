@@ -1,0 +1,323 @@
+#!/usr/bin/env python3
+"""A5: создание репозитория в org от Manage Admin App (CLI manage-settings).
+
+Библиотека создания репо живёт в core (`scripts/repo_new.py`, там же и её
+тесты). Этот CLI её не дублирует: workflow чекаутит core в `core-checkout`,
+а скрипт подключает библиотеку по `--core-scripts`
+(sys.path.insert + import repo_new; нет файла — понятная ошибка).
+
+Режимы:
+- `--mode test` — смоук создания: репо `harness-test-<UTC-timestamp>` создаётся
+  (private), получает 3 лейбла, переменную HARNESS_TARGET и issue, затем
+  удаляется тем же токеном (DELETE /repos/{full}). Любая ошибка — exit 1.
+- `--mode create` — рабочее репо под задачу: валидация имени, создание,
+  план из plan_repo_bootstrap (печатается в лог), применение settings/labels/
+  variables и первое issue. Репо не удаляется.
+
+Токен — env `GH_TOKEN` (App-токен из шага «Admin App token» workflow
+repo-new): нужны Administration: write (репо, лейблы, переменные, удаление)
+и Issues: write (создание issue). Результат дублируется в файл `--out`
+(bootstrap-result.json) для артефакта workflow. Только stdlib.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+import traceback
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+DEFAULT_CORE_SCRIPTS = "core-checkout/scripts"
+DEFAULT_OUT = "bootstrap-result.json"
+
+# Смоук-режим: небольшие набор из LABELS библиотеки, а не все 10.
+TEST_LABEL_NAMES = ("harness:task", "harness:backlog", "harness:active")
+TEST_ISSUE_TITLE = "Harness: тест создания репо"
+TEST_ISSUE_BODY = (
+    "Смоук-тест workflow `manage / repo-new` (mode=test).\n\n"
+    "Репозиторий будет удалён этим же запуском; проверяются шаги:\n"
+    "создание репо, лейблы, переменная HARNESS_TARGET, issue.\n"
+)
+TEST_DESCRIPTION = (
+    "free-autonomy-harness: смоук-тест создания репо (удалится автоматически)"
+)
+
+_TRUTHY = {"1", "true", "yes", "on", "y"}
+_FALSY = {"0", "false", "no", "off", "n", ""}
+
+
+class BootstrapError(RuntimeError):
+    """Ошибка CLI: конфигурация, --core-scripts или шаг создания репо."""
+
+
+# ------------------------------------------------------------------ options
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        prog="repo_bootstrap",
+        description="Создание репозитория в org от Manage Admin App (A5)",
+    )
+    parser.add_argument(
+        "--mode",
+        choices=("test", "create"),
+        required=True,
+        help="test — смоук с удалением; create — репо под задачу",
+    )
+    parser.add_argument(
+        "--org",
+        default="",
+        help="организация (по умолчанию — GITHUB_REPOSITORY_OWNER из Actions)",
+    )
+    parser.add_argument(
+        "--core-scripts",
+        default=DEFAULT_CORE_SCRIPTS,
+        help="каталог scripts из checkoutа core (по умолчанию core-checkout/scripts)",
+    )
+    parser.add_argument(
+        "--out",
+        default=DEFAULT_OUT,
+        help="куда писать JSON-результат для артефакта workflow",
+    )
+    parser.add_argument("--name", default="", help="имя репозитория (mode=create)")
+    parser.add_argument("--alias", default="", help="target alias задачи (mode=create)")
+    parser.add_argument(
+        "--description",
+        default="",
+        help="описание репозитория (mode=create; пусто — шаблон из core)",
+    )
+    parser.add_argument("--template", default="vite", help="scaffold-шаблон (mode=create)")
+    parser.add_argument(
+        "--private",
+        default="false",
+        help="true/false (mode=create; в workflow приходит строкой)",
+    )
+    return parser.parse_args(argv)
+
+
+def parse_private(value: str) -> bool:
+    """`--private` приходит строкой (boolean-инпут Actions → 'true'/'false')."""
+    normalized = str(value or "").strip().lower()
+    if normalized in _TRUTHY:
+        return True
+    if normalized in _FALSY:
+        return False
+    raise BootstrapError(f"invalid --private {value!r}: ожидается true/false")
+
+
+def default_org() -> str:
+    """Org по умолчанию из окружения Actions (github.repository_owner)."""
+    owner = os.environ.get("GITHUB_REPOSITORY_OWNER", "").strip()
+    if owner:
+        return owner
+    repo = os.environ.get("GITHUB_REPOSITORY", "")
+    return repo.split("/", 1)[0] if "/" in repo else ""
+
+
+def resolve_org(args: argparse.Namespace) -> str:
+    org = str(args.org or "").strip() or default_org()
+    if not org:
+        raise BootstrapError(
+            "--org не задан: передайте --org (в workflow — github.repository_owner)"
+        )
+    return org
+
+
+def utc_stamp() -> str:
+    return datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+
+
+# ------------------------------------------------------------------- import
+def load_repo_module(core_scripts: str | os.PathLike[str]) -> Any:
+    """Подключить библиотеку core: sys.path.insert + import repo_new.
+
+    `core_scripts` — каталог scripts из checkoutа core (в workflow —
+    core-checkout/scripts). Нет repo_new.py — BootstrapError с подсказкой.
+    """
+    path = Path(core_scripts).expanduser()
+    file = path / "repo_new.py"
+    if not file.is_file():
+        raise BootstrapError(
+            f"не найден {file}: --core-scripts должен указывать на каталог "
+            "scripts репозитория core (в workflow core чекаутится в core-checkout)"
+        )
+    if str(path) not in sys.path:
+        sys.path.insert(0, str(path))
+    try:
+        import repo_new  # подключение в рантайме по --core-scripts
+    except ImportError as exc:  # pragma: no cover — файл есть, но не импортируется
+        raise BootstrapError(f"{file} найден, но не импортируется: {exc}") from exc
+    return repo_new
+
+
+# -------------------------------------------------------------------- modes
+def run_test(
+    args: argparse.Namespace, gh: Any, rn: Any, state: dict[str, Any]
+) -> dict[str, Any]:
+    """Смоук: создать репо, накатить минимум настроек, удалить. → чеклист."""
+    org = resolve_org(args)
+    name = rn.validate_repo_name(f"harness-test-{utc_stamp()}")
+    full_name = f"{org}/{name}"
+    state["repo"] = full_name
+
+    gh.create_repo(name, description=TEST_DESCRIPTION, private=True, org=org)
+    state["created"] = True
+
+    catalog = {item["name"]: item for item in getattr(rn, "LABELS", [])}
+    labels: list[str] = []
+    for label_name in TEST_LABEL_NAMES:
+        item = catalog.get(label_name, {"color": "ededed", "description": ""})
+        gh.ensure_label(
+            full_name, label_name, item["color"], item.get("description", "")
+        )
+        labels.append(label_name)
+    state["labels"] = labels
+
+    gh.put_repo_variable(full_name, "HARNESS_TARGET", full_name)
+    state["variable"] = True
+
+    issue = gh.create_issue(full_name, TEST_ISSUE_TITLE, TEST_ISSUE_BODY)
+    number = int(issue.get("number") or 0)
+    state["issue"] = number
+
+    delete_repo(gh, full_name)
+    state["deleted"] = True
+    return {
+        "created": True,
+        "labels": labels,
+        "variable": True,
+        "issue": number,
+        "deleted": True,
+        "repo": full_name,
+    }
+
+
+def run_create(
+    args: argparse.Namespace, gh: Any, rn: Any, state: dict[str, Any]
+) -> dict[str, Any]:
+    """Рабочий режим: создать репо под задачу по плану из core. Не удалять."""
+    org = resolve_org(args)
+    if not str(args.name or "").strip():
+        raise BootstrapError("--name обязателен в --mode create")
+    if not str(args.alias or "").strip():
+        raise BootstrapError("--alias обязателен в --mode create")
+    name = rn.validate_repo_name(args.name)
+    template = str(args.template or "").strip() or "vite"
+    private = parse_private(args.private)
+
+    plan = rn.plan_repo_bootstrap(name, org=org, alias=args.alias, template=template)
+    full_name = plan["full_name"]
+    plan_steps = [step["id"] for step in plan["steps"]]
+    state["repo"] = full_name
+    state["plan_steps"] = plan_steps
+
+    # План — человеку в лог workflow; stdout остаётся машинным JSON-результатом.
+    print("--- bootstrap plan ---", file=sys.stderr)
+    print(json.dumps(plan, ensure_ascii=False, indent=2), file=sys.stderr)
+
+    # create_repo в плане описан без флага private (его задаёт CLI), поэтому
+    # описание берём из плана, а создание делаем сами.
+    description = str(args.description or "").strip() or str(
+        plan["steps"][0]["description"]
+    )
+    gh.create_repo(name, description=description, private=private, org=org)
+
+    applied = apply_plan(gh, plan)
+    state["labels"] = [item["name"] for item in applied["labels"]]
+    state["variables"] = [item["name"] for item in applied["variables"]]
+    state["issue"] = applied["issue"]
+    return {"repo": full_name, "issue": applied["issue"], "plan_steps": plan_steps}
+
+
+def apply_plan(gh: Any, plan: dict[str, Any]) -> dict[str, Any]:
+    """Применить план (кроме шага create_repo — репо создан выше).
+
+    Порядок как в плане: settings → labels → variables → first_issue.
+    Возвращает applied-сводку с результатами и номером issue.
+    """
+    full_name = plan["full_name"]
+    for step in plan["steps"]:
+        if step["id"] == "settings":
+            gh.patch(f"/repos/{full_name}", step["settings"])
+    labels = [
+        {
+            "name": item["name"],
+            "result": gh.ensure_label(
+                full_name, item["name"], item["color"], item.get("description", "")
+            ),
+        }
+        for item in plan["labels"]
+    ]
+    variables = [
+        {
+            "name": item["name"],
+            "result": gh.put_repo_variable(full_name, item["name"], item["value"]),
+        }
+        for item in plan["variables"]
+    ]
+    issue = plan["first_issue"]
+    payload = gh.create_issue(
+        full_name, issue["title"], issue["body"], labels=issue.get("labels") or []
+    )
+    return {
+        "labels": labels,
+        "variables": variables,
+        "issue": int(payload.get("number") or 0),
+    }
+
+
+def delete_repo(gh: Any, full_name: str) -> None:
+    """Удалить репо: DELETE /repos/{full} тем же Administration-токеном.
+
+    Прямой запрос через универсальный request() библиотеки — отдельного
+    метода delete_repo в repo_new нет (он не нужен остальным её пользователям).
+    """
+    gh.request("DELETE", f"/repos/{full_name}")
+
+
+# --------------------------------------------------------------------- main
+def write_result(path: str, payload: dict[str, Any]) -> None:
+    """Сохранить JSON-результат для артефакта workflow (bootstrap-result.json)."""
+    if not path:
+        return
+    try:
+        Path(path).write_text(
+            json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
+    except OSError as exc:  # результат уже напечатан; exit code не портим
+        print(f"repo_bootstrap: не удалось записать {path}: {exc}", file=sys.stderr)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
+    state: dict[str, Any] = {}
+    try:
+        token = os.environ.get("GH_TOKEN", "").strip()
+        if not token:
+            raise BootstrapError(
+                "env GH_TOKEN не задан (в workflow — App-токен шага «Admin App token»)"
+            )
+        rn = load_repo_module(args.core_scripts)
+        gh = rn.GitHub(token=token)
+        if args.mode == "test":
+            result = run_test(args, gh, rn, state)
+        else:
+            result = run_create(args, gh, rn, state)
+    except Exception as exc:  # CLI: любая ошибка — сообщение + exit 1
+        if os.environ.get("BOOTSTRAP_DEBUG"):
+            traceback.print_exc()
+        print(f"repo_bootstrap: ошибка: {exc}", file=sys.stderr)
+        payload: dict[str, Any] = {"error": str(exc)}
+        if state:
+            payload["state"] = state
+        write_result(args.out, payload)
+        return 1
+    write_result(args.out, result)
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
