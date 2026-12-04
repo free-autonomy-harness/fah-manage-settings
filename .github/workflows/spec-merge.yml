@@ -1,0 +1,83 @@
+name: manage / spec-merge
+
+# Доверенный merge SPEC PR (data-файл, не код).
+#
+# Зачем: SPEC.md — снимок требований проекта. Его merge не должен ждать
+# человека, иначе цикл «done -> требования в SPEC.md -> надзор от
+# спецификации» встаёт на ручном шаге.
+#
+# Guard: `scripts/spec_merge.py` сливает ТОЛЬКО PR, меняющие ровно один
+# data-файл из --allowed-files (по умолчанию SPEC.md). Код в такой PR не
+# попадёт. Обход branch protection возможен, потому что у Admin App есть
+# `Administration: write`, а в целевых репо `enforce_admins=false`.
+on:
+  workflow_dispatch:
+    inputs:
+      repo:
+        description: "owner/name целевого репо (например free-autonomy-harness/harness-sandbox)"
+        required: true
+        type: string
+      pr:
+        description: "номер PR со SPEC.md"
+        required: true
+        type: string
+      allowed_files:
+        description: "разрешённые файлы (через запятую); по умолчанию SPEC.md"
+        required: false
+        type: string
+        default: "SPEC.md"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: manage-spec-merge-${{ inputs.repo }}
+  cancel-in-progress: false
+
+jobs:
+  merge:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # Намеренно БЕЗ permission-*: токен берёт все права установки App
+      # (Administration: write нужен, чтобы обойти branch protection).
+      - name: Admin App token
+        id: app
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ secrets.MANAGE_APP_ID }}
+          private-key: ${{ secrets.MANAGE_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+
+      - name: Merge SPEC PR
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+        run: |
+          python3 scripts/spec_merge.py \
+            --repo "${{ inputs.repo }}" \
+            --pr "${{ inputs.pr }}" \
+            --allowed-files "${{ inputs.allowed_files }}" \
+            --out spec-merge-result.json
+
+      - name: Append result to step summary
+        if: always()
+        run: |
+          if [ -f spec-merge-result.json ]; then
+            cat spec-merge-result.json >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload result
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: spec-merge-result
+          path: spec-merge-result.json
+          if-no-files-found: warn

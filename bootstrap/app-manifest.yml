@@ -13,20 +13,28 @@ redirect_url: https://github.com/free-autonomy-harness/manage-settings
 # так что владельца не нужно дёргать за каждым новым permission.
 #
 # Проверка факта: manage-settings/scripts/app_permissions.py
-#   GET /installation -> реально выданные права установки,
+#   GET /app/installations (RS256 JWT из приватного ключа App) -> реально
+#   выданные права установки,
 #   сравнение с required_permissions -> ok / missing (fail-closed).
+#   GET /installation для installation-токена НЕ существует (404) — именно
+#   поэтому источник факта — JWT (плюс практические пробы как запасной).
 
 # Выданные App права (ожидаемые). Совпадают с тем, что реально выдано в UI:
 # "Read and write access to actions, actions variables, administration, code,
-#  issues, and pages" + "Read access to metadata".
-# variables в этот список НЕ входит: право Variables (репозиторное) владельцем
-# ещё не выдано — харнес работает без него (fail-soft) и сам рапортует.
+#  issues, pages, and variables" + "Read access to metadata".
+# Право Variables (репозиторное) выдано 2026-12-04 и подтверждено фактом:
+# живой смоук создания репо поставил переменную HARNESS_TARGET, а проба
+# GET /repos/{repo}/actions/variables отвечает 200.
+# Нюанс: в карте прав установки (GET /app/installations) ключа variables нет —
+# GitHub не отдаёт его там; поэтому проверка подтверждает variables практической
+# пробой, а не по карте.
 default_permissions:
   administration: write
   contents: write
   issues: write
   actions: write
   pages: write
+  variables: write
   metadata: read
 
 # Права, без которых харнес не работает: если проверка их не нашла —

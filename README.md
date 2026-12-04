@@ -1,8 +1,11 @@
 # manage-settings
 
 Это **не** writer кода. Это declarative-настройка GitHub для организации
-`free-autonomy-harness`: рабочие ветки по задачам и защита веток. Служебные
-лейблы создаёт `core` (`bootstrap_labels.py` и `dispatch.py`), не этот репозиторий.
+`free-autonomy-harness`: защита веток, рабочие ветки по задачам, GitHub Pages,
+создание репозиториев под задачи и самопроверка прав Admin App. Каталог
+служебных лейблов живёт в `core` (`bootstrap_labels.py`, `dispatch.py`); этот
+репозиторий применяет его только к репозиториям, которые создаёт сам через
+`manage / repo-new`.
 
 Роли:
 
@@ -10,31 +13,179 @@
 - `core` — выбирает задачу, запускает `work`, проверяет патч, создаёт и мержит PR. Код не пишет.
 - `manage-settings` (здесь) — меняет только настройки GitHub через API. Код не пишет.
 
+## Что здесь лежит
+
+| Путь | Назначение |
+|---|---|
+| `settings.yml` | источник истины для `manage / settings`: защита веток, discovery, targets, Pages |
+| `bootstrap/app-manifest.yml` | **единственный файл-источник прав** Admin App `free-autonomy-harness-settings` |
+| `bootstrap/manifest_url.py` | печатает одноразовую ссылку создания App по манифесту |
+| `scripts/apply.py` | применяет `settings.yml`: защита веток, ветки задач, Pages |
+| `scripts/app_permissions.py` | самопроверка фактических прав App по манифесту и публикация отчёта |
+| `scripts/repo_bootstrap.py` | CLI создания и удаления репозиториев (`manage / repo-new`) |
+| `scripts/gh.py` | минимальный REST-клиент GitHub, только stdlib |
+| `.github/workflows/manage.yml` | `manage / settings`: cron `*/30 * * * *` и `workflow_dispatch` |
+| `.github/workflows/app-permissions.yml` | `manage / app-permissions`: cron `17 5 * * *` (ежедневно) и `workflow_dispatch` |
+| `.github/workflows/repo-new.yml` | `manage / repo-new`: только `workflow_dispatch` |
+| `tests/` | юнит-тесты без сети |
+
 ## Желаемое состояние
 
-`settings.yml` — единственный источник истины. Там перечислены:
+`settings.yml` — источник истины для применятеля настроек. Там перечислены:
 
-- `discover_repositories` / `exclude_repositories` / `default_protection` — новые
-  репозитории организации подхватываются автоматически (раз в 30 минут по cron)
-  и получают защиту `main` по умолчанию; `manage-settings` исключён;
+- `discover_repositories` / `exclude_repositories` / `exclude_prefixes` /
+  `default_protection` — новые репозитории организации подхватываются
+  автоматически (раз в 30 минут по cron) и получают защиту default branch;
+  `manage-settings` исключён, а имена с префиксом `harness-test-` не попадают
+  под `default_protection` (это временные смоук-репозитории `repo-new`);
 - `repositories` — репозитории с индивидуальными правилами защиты их `main`
-  (contexts, PR, force push, deletions);
+  (contexts, PR, force push, deletions); у записи может быть блок `pages`
+  с `build_type` для GitHub Pages;
 - `targets` — соответствие `target:<alias>` / `[alias]` из issue и реального репозитория;
 - `task_repo` / `task_label` — где искать задачи (`harness-core`, `harness:task`).
 
 ## Что делает `manage / settings`
 
 1. Применяет branch protection из `settings.yml` (идемпотентно: если совпадает — ничего не меняет).
+   **403 при чтении защиты ветки больше не роняет весь прогон**: приватный
+   репозиторий в бесплатной организации может отвечать 403 «Upgrade to GitHub
+   Pro...»; такой репозиторий пропускается с записью `protection skipped` в лог.
+   Ошибка применения защиты (например, у пустого репозитория ещё нет ветки)
+   тоже не останавливает остальные репозитории.
 2. Для каждой открытой `harness:task` создаёт в целевом репо рабочую ветку
    `harness/issue-<номер>` от текущей default branch, если её ещё нет.
 3. Для закрытых задач с `harness:done` удаляет такую ветку.
 4. Если открытых задач нет — пишет `no harness:task issues; nothing to do` и завершается с кодом 0.
+5. Для репозиториев с `pages.enabled: true` синхронизирует Pages
+   `build_type: workflow`: legacy-сборка публикует исходники, а не собранный
+   bundle. Этот шаг запускается отдельным Pages-токеном (`--only-pages`), если
+   такой токен удалось получить.
 
 Запуск: вручную `workflow_dispatch` или по расписанию каждые 30 минут. Кнопок с параметрами нет.
+Перед применением настроек workflow прогоняет юнит-тесты.
+
+## Права App — один файл
+
+`bootstrap/app-manifest.yml` — файл-источник прав Admin App
+`free-autonomy-harness-settings`. Он же используется для разового создания App
+и для регулярной самопроверки.
+
+| Секция | Смысл |
+|---|---|
+| `default_permissions` | ожидаемые права, выданные App: `administration`, `contents`, `issues`, `actions`, `pages`, `variables` — `write`, `metadata` — `read`. Право `variables` выдано 2026-12-04 и подтверждено фактом (живой смоук поставил `HARNESS_TARGET`, проба `GET /repos/{repo}/actions/variables` отвечает 200). Нюанс: в карте прав установки (`GET /app/installations`) ключа `variables` нет — GitHub не отдаёт его там, поэтому проверка подтверждает его практической пробой |
+| `required_permissions` | обязательные права и уровень: `administration`, `contents`, `issues`, `variables` — `write`. Проверка сравнивает факт с этим списком и при нехватке завершается с кодом 1 (fail-closed) |
+| `permission_usage` | где нужно каждое право — по 403 сразу понятно, что чинить |
+| `installation` | `owner: free-autonomy-harness`, `repository_access: all` — иначе новые репозитории не подхватятся |
+| `default_events` | пустой список: события App не используются |
+
+Сами права App меняются **только руками в UI GitHub** (Organization → Settings →
+GitHub Apps → `free-autonomy-harness-settings` → Permissions). Но владельца не
+нужно дёргать за каждым новым permission: harness сам снимает факт через API,
+сравнивает его с манифестом и публикует отчёт.
+
+### Самопроверка: `manage / app-permissions`
+
+Workflow `.github/workflows/app-permissions.yml` запускается ежедневно по cron
+`17 5 * * *` и вручную. Он вызывает `scripts/app_permissions.py`, который:
+
+- получает карту прав установки через JWT App: `GET
+  /app/installations?per_page=100`, находит установку организации и читает её
+  `permissions`; покрытие репозиториев проверяется через
+  `GET /installation/repositories?per_page=1`;
+- независимо делает практические пробы на `free-autonomy-harness/harness-sandbox`:
+  `GET /repos/{repo}`, `GET /repos/{repo}/issues?per_page=1` и
+  `GET /repos/{repo}/actions/variables`;
+- если JWT-источник недоступен (например, не заданы `MANAGE_APP_ID` или
+  `MANAGE_APP_PRIVATE_KEY`), строит вывод по пробам; неизвестный уровень права
+  не принимается за его отсутствие. Успешная проба `variables` (200) снимает
+  missing, а 401/403 на ней — прямой сигнал, что репозиторное право Variables
+  не выдано;
+- сравнивает уровни `none < read < write < admin` с `required_permissions`;
+- пишет JSON в `app-permissions.json` (артефакт `app-permissions`) и добавляет
+  его в step summary; markdown печатает в stdout и публикует в issue-дневник
+  `free-autonomy-harness/harness-core#15`;
+- дедуплицирует комментарии дневника маркером
+  `<!-- app-permissions:sha=<хэш> -->`: новый комментарий появляется только при
+  изменении отчёта;
+- возвращает 1 при нехватке обязательных прав (fail-closed). В workflow передан
+  `--report`, чтобы опубликовать разрыв и не ронять job; шаг также помечен
+  `continue-on-error`.
+
+Локальный запуск (нужен installation-токен в `GH_TOKEN`; для JWT-источника —
+переменные App):
+
+```bash
+GH_TOKEN=<installation-token> \
+MANAGE_APP_ID=<app-id> MANAGE_APP_PRIVATE_KEY=<pem> \
+python3 scripts/app_permissions.py \
+  --manifest bootstrap/app-manifest.yml \
+  --repo free-autonomy-harness/harness-sandbox \
+  --out app-permissions.json
+```
+
+Без `--report` нехватка прав даст exit 1; `--post-to owner/repo#number`
+публикует отчёт в issue.
+
+## Токен App без `permission-*`
+
+В `repo-new.yml` и `app-permissions.yml` у шага
+`actions/create-github-app-token@v2` намеренно **не** перечислены инпуты
+`permission-*`: заданы только `app-id`, `private-key` и `owner`. Токен получает
+все права, реально выданные установке App, поэтому новое право, выданное в UI,
+подхватывается сразу — без правки workflow. Явный список сужал бы токен и ломал
+шаги: `create-github-app-token` падает целиком, если у установки нет
+запрошенного права.
+
+Во всех трёх workflow также не задан `repositories`: `owner` без этого инпута
+означает токен на все репозитории установки, а не только на `manage-settings`.
+Какие из них настраивать, ограничивает `settings.yml`, а не scope токена.
+
+`manage.yml` — осознанное исключение: его основной токен запрашивает явно
+`administration: write`, `contents: write`, `issues: read`. Pages вынесен в
+отдельный необязательный шаг с `permission-pages: write` и
+`continue-on-error`, потому что права Pages у App может не быть и основной
+токен из-за этого не должен падать.
+
+## Грабли GitHub, на которые уже наступали
+
+| Факт | Последствие и как обойдено |
+|---|---|
+| Переменные репозитория `/repos/{repo}/actions/variables` требуют репозиторного права **Variables**, а не Actions | «Actions variables» — другое, org-level право для переменных организации. Был реальный 403: создание репо проходило, шаг variables падал. В манифесте `variables` и `actions` — разные строки; в `repo-new` переменные fail-soft |
+| `GET /installation` не существует для installation-токена (404) | Права установки читаются через JWT App (`GET /app/installations`) или практическими пробами — так делает `app_permissions.py` |
+| `GET /user/installations` требует PAT, авторизованный к этому App (иначе 403) | Этот endpoint не используется для снятия прав установки harness'ом; нужен user-to-server/PAT-доступ, а не installation-токен |
+| 403 на чтении branch protection в приватном репо бесплатной org («Upgrade to GitHub Pro») | `apply.py` пропускает такой репозиторий и продолжает прогон |
+| `create-github-app-token` падает целиком при запросе невыданного `permission-*` | Поэтому в `repo-new`/`app-permissions` список прав не задаётся, а Pages в `manage.yml` получает отдельный необязательный токен |
+
+## Создание репо под задачу: `manage / repo-new`
+
+Workflow `.github/workflows/repo-new.yml` запускается только вручную. Инпуты:
+`mode` (`test`, `create`, `delete`), `name`, `alias`, `description`, `private`
+(по умолчанию `true`). Он чекаутит `harness-core` в `core-checkout` и вызывает
+`scripts/repo_bootstrap.py`; библиотека создания репо находится в core
+(`core-checkout/scripts/repo_new.py`) и подключается через `--core-scripts`.
+
+| Режим | Что делает |
+|---|---|
+| `test` | Смоук: создаёт приватный `harness-test-<UTC-timestamp>`, ставит лейблы `harness:task`, `harness:backlog`, `harness:active`, переменную `HARNESS_TARGET` и issue «Harness: тест создания репо», затем удаляет репозиторий тем же токеном. При ошибке в середине репозиторий всё равно удаляется: сироты `harness-test-*` в org не остаются. Ошибка — exit 1 |
+| `create` | Рабочее репо под задачу. Обязательны `name` и `alias`; имя валидируется библиотекой core. План `plan_repo_bootstrap` печатается в лог, затем создаётся репозиторий и применяются шаги плана: settings (`PATCH /repos/{full}`) → labels → variables → первое issue. Репозиторий не удаляется |
+| `delete` | Удаляет репозиторий по `name` (`DELETE /repos/{org}/{name}`); префикс `org/` в имени отбрасывается. Используется для чистки сирот |
+
+Для создания/удаления и настроек нужны `administration: write`, для issue —
+`issues: write`. Переменные репозитория требуют отдельного репозиторного права
+**Variables** и сделаны fail-soft: если права нет, переменная пропускается с
+причиной (`skipped: ...`, ошибки попадают в `variable_errors`), а bootstrap
+продолжается. Недостающее право рапортует `manage / app-permissions` — после
+его выдачи в UI ничего в workflow править не нужно.
+
+Результат печатается в stdout JSON и сохраняется в `bootstrap-result.json`
+(артефакт `bootstrap-result`). Смоук-репозитории исключены из автоматической
+защиты веток через `exclude_prefixes: [harness-test-]` в `settings.yml`.
 
 ## Разовый bootstrap: Admin App
 
-Создать App полностью по API нельзя — нужен один клик человека. Подготовил манифест.
+Создать App полностью по API нельзя — нужен один клик человека. Манифест уже
+подготовлен в `bootstrap/app-manifest.yml` (там же файл-источник прав для
+самопроверки).
 
 ```bash
 python3 bootstrap/manifest_url.py
@@ -44,8 +195,9 @@ python3 bootstrap/manifest_url.py
 
 1. Скачайте private key (`Generate a private key`) — файл `.pem`.
 2. Запомните **App ID** (это число, не client ID).
-3. В `Settings → Install App` установите App на организацию с доступом к
-   `harness-core`, `harness-work`, `harness-sandbox`, `harness-verify`.
+3. В `Settings → Install App` установите App на организацию с доступом ко всем
+   репозиториям (`repository_access: all` в манифесте; новые репозитории должны
+   подхватываться автоматически).
 4. Добавьте **организационные** секреты (Organization settings → Secrets and
    variables → Actions → New organization secret), с видимостью
    **Selected repositories → `manage-settings`**:
@@ -69,7 +221,8 @@ openssl pkey -in key.pem -noout -check
 ```
 
 Ротация ключа и смена прав App всё равно делаются в UI — это ограничение GitHub,
-обойти его харнес не может.
+обойти его харнес не может. После смены прав факт проверит `manage /
+app-permissions` и запишет результат в дневник.
 
 ## Почему отдельный App
 
@@ -77,19 +230,22 @@ openssl pkey -in key.pem -noout -check
 были у `free-autonomy-harness-bot`, модель из `work/agent` потенциально могла бы менять
 защиту веток. Разделение ключей не даёт рантайм-агенту админских прав.
 
-Токен выдаётся `actions/create-github-app-token@v2` на 1 час. В `manage.yml`
-передан `owner`, но **не передан `repositories`** — значит токен действует на
-все репозитории установки Admin App, а не только на `manage-settings`. Список
+Токен выдаётся `actions/create-github-app-token@v2`. Во всех workflow передан
+`owner`, но **не передан `repositories`** — значит токен действует на все
+репозитории установки Admin App, а не только на `manage-settings`. Список
 `settings.yml` ограничивает то, что меняет код, но не scope самого токена.
-Это осознанно для discovery новых репозиториев; учитывайте при аудите прав.
+Это осознанно для discovery новых репозиториев и для работы `repo-new` с только
+что созданным репозиторием; учитывайте при аудите прав.
 
 ## Локальная проверка
 
 ```bash
-python3 -m py_compile scripts/gh.py scripts/apply.py bootstrap/manifest_url.py
+python3 -m py_compile scripts/gh.py scripts/apply.py scripts/app_permissions.py scripts/repo_bootstrap.py bootstrap/manifest_url.py
+python3 -m unittest discover -s tests
 python3 - <<'PY'
 from pathlib import Path
 import yaml
 print(yaml.safe_load(Path('settings.yml').read_text())['version'])
+print(yaml.safe_load(Path('bootstrap/app-manifest.yml').read_text())['name'])
 PY
 ```

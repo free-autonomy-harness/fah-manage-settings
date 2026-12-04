@@ -13,6 +13,9 @@
 - `--mode create` — рабочее репо под задачу: валидация имени, создание,
   план из plan_repo_bootstrap (печатается в лог), применение settings/labels/
   variables и первое issue. Репо не удаляется.
+- `--mode delete` — удаление репо по имени (чистка сирот, например
+  `harness-test-*`, оставшихся после упавшего смоука). Требует
+  Administration: write.
 
 Токен — env `GH_TOKEN` (App-токен из шага «Admin App token» workflow
 repo-new): нужны Administration: write (репо, лейблы, удаление) и
