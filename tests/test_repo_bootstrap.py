@@ -584,6 +584,21 @@ class RealCoreInitialCommitTest(unittest.TestCase):
             step["message"], "bootstrap: initial commit for target app-vite"
         )
 
+    def test_real_first_issue_done_when_is_locally_checkable(self) -> None:
+        # Логическая дыра A5: deploy-workflow у нового репо появляется только
+        # после первого зелёного PR (доверенный `core / scaffold`), поэтому
+        # Done when первого issue — только локальные проверки (npm/build/
+        # playwright/lockfile), без «workflow зелёный»/«страница 200».
+        body = self.plan["first_issue"]["body"]
+        self.assertNotIn("workflow `deploy`", body)
+        self.assertNotIn("HTTP 200", body)
+        for command in ("npm ci", "npm run typecheck", "npm test", "npm run build"):
+            self.assertIn(command, body)
+        self.assertIn("@playwright/test", body)
+        self.assertIn("lockfile", body)
+        self.assertIn(".github/workflows", body)
+        self.assertIn("core / scaffold", body)
+
     def test_real_apply_422_already_exists_is_idempotent_skip(self) -> None:
         gh = FakeGH()
 

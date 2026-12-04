@@ -176,7 +176,9 @@ Workflow `.github/workflows/repo-new.yml` запускается только в
 `SPEC.md`. После `create` нужны манифест `core/targets/<alias>.yml`, запись
 `settings.yml` (protection/Pages), первый зелёный PR, затем доверенный
 `core / scaffold` для Pages workflow (на пустом репо без `package.json`
-scaffold fail-closed).
+scaffold fail-closed). Поэтому Done when первого issue — только локально
+проверяемые критерии (`npm ci`/`typecheck`/`test`/`build`, `dist`,
+`@playwright/test` + lockfile); живой URL дан в теле как справка.
 
 Репо очереди задач задаёт сам план core (дефолт `<org>/harness-core`), а
 `apply_plan` берёт его из шага `first_issue` (`step["repo"]`). Если checkout
