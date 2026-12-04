@@ -1,0 +1,61 @@
+name: manage / app-permissions
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 5 * * *"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: manage-app-permissions
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      # Намеренно БЕЗ инпутов permission-*: токен получает все права установки
+      # App. Поэтому новые права, выданные в UI, подхватываются автоматически,
+      # без правки workflow; явный список permission-* пришлось бы обновлять.
+      - name: Admin App token
+        id: app
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ secrets.MANAGE_APP_ID }}
+          private-key: ${{ secrets.MANAGE_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+
+      - name: Check permissions
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+        run: python3 scripts/app_permissions.py --manifest bootstrap/app-manifest.yml --repo free-autonomy-harness/harness-sandbox --out app-permissions.json --post-to free-autonomy-harness/harness-core#15 --report
+
+      - name: Append report to step summary
+        if: always()
+        run: |
+          if [ -f app-permissions.json ]; then
+            cat app-permissions.json >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload permissions report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-permissions
+          path: app-permissions.json
+          if-no-files-found: warn
