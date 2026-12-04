@@ -12,7 +12,9 @@
   удаляется тем же токеном (DELETE /repos/{full}). Любая ошибка — exit 1.
 - `--mode create` — рабочее репо под задачу: валидация имени, создание,
   план из plan_repo_bootstrap (печатается в лог), применение settings/labels/
-  variables и первое issue. Репо не удаляется.
+  variables и первое issue. Репо не удаляется. Первое issue создаётся в
+  очереди harness (core), а не в новом репо: target-репо содержит только
+  код/PR/SPEC, задачи живут в core (`<org>/harness-core` — дефолт плана).
 - `--mode delete` — удаление репо по имени (чистка сирот, например
   `harness-test-*`, оставшихся после упавшего смоука). Требует
   Administration: write.
@@ -28,6 +30,7 @@ Issues: write (создание issue). Переменные репо требу
 from __future__ import annotations
 
 import argparse
+import inspect
 import json
 import os
 import sys
@@ -158,6 +161,21 @@ def load_repo_module(core_scripts: str | os.PathLike[str]) -> Any:
 
 
 # -------------------------------------------------------------------- modes
+def supports_issue_repo(rn: Any) -> bool:
+    """Поддерживает ли библиотека core параметр `issue_repo` в плане.
+
+    Старый checkout core (без параметра) создал бы issue в target-репо —
+    тот самый живой баг. Тогда падаем с понятной ошибкой, а не молча.
+    """
+    try:
+        params = inspect.signature(rn.plan_repo_bootstrap).parameters
+    except (TypeError, ValueError):  # pragma: no cover — экзотическая функция
+        return False
+    if "issue_repo" in params:
+        return True
+    return any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
+
+
 def put_variable_soft(
     gh: Any,
     full_name: str,
@@ -246,7 +264,13 @@ def run_test(
 def run_create(
     args: argparse.Namespace, gh: Any, rn: Any, state: dict[str, Any]
 ) -> dict[str, Any]:
-    """Рабочий режим: создать репо под задачу по плану из core. Не удалять."""
+    """Рабочий режим: создать репо под задачу по плану из core. Не удалять.
+
+    Первое issue уходит в очередь harness (core), а не в новый target-репо:
+    target содержит код/PR/SPEC, задачи — только core. Репо очереди задаёт
+    сам план core (дефолт `<org>/harness-core`), а apply_plan берёт его из
+    шага `first_issue` (`step["repo"]`).
+    """
     org = resolve_org(args)
     if not str(args.name or "").strip():
         raise BootstrapError("--name обязателен в --mode create")
@@ -256,6 +280,11 @@ def run_create(
     template = str(args.template or "").strip() or "vite"
     private = parse_private(args.private)
 
+    if not supports_issue_repo(rn):
+        raise BootstrapError(
+            "устаревший checkout core: scripts/repo_new.py без параметра "
+            "issue_repo — обновите core, иначе задача снова уйдёт в target-репо"
+        )
     plan = rn.plan_repo_bootstrap(name, org=org, alias=args.alias, template=template)
     full_name = plan["full_name"]
     plan_steps = [step["id"] for step in plan["steps"]]
@@ -277,7 +306,13 @@ def run_create(
     state["labels"] = [item["name"] for item in applied["labels"]]
     state["variables"] = [item["name"] for item in applied["variables"]]
     state["issue"] = applied["issue"]
-    return {"repo": full_name, "issue": applied["issue"], "plan_steps": plan_steps}
+    state["issue_repo"] = applied["issue_repo"]
+    return {
+        "repo": full_name,
+        "issue": applied["issue"],
+        "issue_repo": applied["issue_repo"],
+        "plan_steps": plan_steps,
+    }
 
 
 def run_delete(
@@ -309,7 +344,13 @@ def apply_plan(
     Порядок как в плане: settings → labels → variables → first_issue.
     Переменные — fail-soft: нет права Variables → пропуск с причиной
     (bootstrap не падает, недостающее право рапортует app-permissions).
-    Возвращает applied-сводку с результатами и номером issue.
+
+    Issue создаётся в репо из шага `first_issue` (`step["repo"]`) — это
+    очередь harness (core), а не новый target-репо: target содержит только
+    код/PR/SPEC, задачи — только core. Fallback на target full_name —
+    только для старых планов без поля `repo` в шаге.
+
+    Возвращает applied-сводку с результатами, номером issue и репо задачи.
     """
     state = state if state is not None else {}
     full_name = plan["full_name"]
@@ -334,14 +375,23 @@ def apply_plan(
         }
         for item in plan["variables"]
     ]
-    issue = plan["first_issue"]
+    issue_step = next(
+        (step for step in plan.get("steps", []) if step.get("id") == "first_issue"),
+        {},
+    )
+    issue = dict(plan.get("first_issue") or {})
+    for key in ("title", "body", "labels"):
+        if key in issue_step:
+            issue[key] = issue_step[key]
+    issue_repo = str(issue_step.get("repo") or full_name).strip() or full_name
     payload = gh.create_issue(
-        full_name, issue["title"], issue["body"], labels=issue.get("labels") or []
+        issue_repo, issue["title"], issue["body"], labels=issue.get("labels") or []
     )
     return {
         "labels": labels,
         "variables": variables,
         "issue": int(payload.get("number") or 0),
+        "issue_repo": issue_repo,
     }
 
 

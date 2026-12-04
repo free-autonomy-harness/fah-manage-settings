@@ -178,8 +178,8 @@ Workflow `.github/workflows/repo-new.yml` запускается только в
 `core / scaffold` для Pages workflow (на пустом репо без `package.json`
 scaffold fail-closed).
 
-Репо очереди задач передаётся в план core явно (`issue_repo=<org>/harness-core`),
-а `apply_plan` берёт его из шага `first_issue` (`step["repo"]`). Если checkout
+Репо очереди задач задаёт сам план core (дефолт `<org>/harness-core`), а
+`apply_plan` берёт его из шага `first_issue` (`step["repo"]`). Если checkout
 core устарел (в `plan_repo_bootstrap` нет параметра `issue_repo`), bootstrap
 падает с понятной ошибкой, а не молча создаёт issue в target-репо.
 

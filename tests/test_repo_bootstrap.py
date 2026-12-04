@@ -30,7 +30,15 @@ WORKFLOW = ROOT / ".github" / "workflows" / "repo-new.yml"
 
 
 # ------------------------------------------------------------------ fakes
-def fake_repo_new() -> types.SimpleNamespace:
+class FakeRepoNew(types.SimpleNamespace):
+    """Модуль-двойка core: помнит, какой issue_repo передан в план."""
+
+    @property
+    def issue_repo_seen(self) -> str:
+        return str(self.holder.get("issue_repo") or "")
+
+
+def fake_repo_new() -> FakeRepoNew:
     """Подменённый scripts/repo_new.py: тот же контракт, сети нет."""
     labels = [
         {"name": "harness:task", "color": "1D76DB", "description": "задача"},
@@ -38,7 +46,7 @@ def fake_repo_new() -> types.SimpleNamespace:
         {"name": "harness:active", "color": "FBCA04", "description": "в работе"},
     ]
     variables = [{"name": "HARNESS_TARGET", "value": "{alias}"}]
-    first_issue = {"title": "T", "body": "B", "labels": ["harness:task"]}
+    holder: dict = {}
 
     def validate_repo_name(name: str) -> str:
         cleaned = str(name or "").strip()
@@ -47,15 +55,30 @@ def fake_repo_new() -> types.SimpleNamespace:
         return cleaned
 
     def plan_repo_bootstrap(
-        name: str, *, org: str, alias: str, template: str = "vite"
+        name: str,
+        *,
+        org: str,
+        alias: str,
+        template: str = "vite",
+        issue_repo: str = "",
     ) -> dict:
         description = f"desc {alias} {template}"
+        # Как в core: очередь задач — core, target-репо только код/PR/SPEC.
+        issue_repo = issue_repo or f"{org}/harness-core"
+        holder["issue_repo"] = issue_repo
+        first_issue = {
+            "repo": issue_repo,
+            "title": f"[{alias}] Bootstrap {org}/{name}: репозиторий к работе",
+            "body": "B",
+            "labels": ["harness:task", f"target:{alias}"],
+        }
         return {
             "name": name,
             "full_name": f"{org}/{name}",
             "org": org,
             "alias": alias,
             "template": template,
+            "issue_repo": issue_repo,
             "steps": [
                 {
                     "id": "create_repo",
@@ -83,11 +106,12 @@ def fake_repo_new() -> types.SimpleNamespace:
             "first_issue": dict(first_issue),
         }
 
-    return types.SimpleNamespace(
+    return FakeRepoNew(
         validate_repo_name=validate_repo_name,
         plan_repo_bootstrap=plan_repo_bootstrap,
         LABELS=[dict(x) for x in labels],
         GitHub=FakeGH,
+        holder=holder,
     )
 
 
@@ -111,7 +135,7 @@ class FakeGH:
         return "created"
 
     def create_issue(self, full_name, title, body, labels=None):
-        self.calls.append(("issue", full_name, title, bool(labels)))
+        self.calls.append(("issue", full_name, title, list(labels or [])))
         return {"number": 7}
 
     def patch(self, path, data):
@@ -249,6 +273,13 @@ class RunTestModeTest(unittest.TestCase):
         issue = next(c for c in self.gh.calls if c[0] == "issue")
         self.assertEqual(issue[2], "Harness: тест создания репо")
 
+    def test_smoke_issue_stays_in_temporary_repo(self) -> None:
+        # Режим test не меняем: временный issue создаётся в самом временном
+        # репо (он удаляется тем же запуском), а не в core.
+        issue = next(c for c in self.gh.calls if c[0] == "issue")
+        self.assertEqual(issue[1], self.result["repo"])
+        self.assertNotEqual(issue[1], "acme/harness-core")
+
 
 class RunCreateModeTest(unittest.TestCase):
     def setUp(self) -> None:
@@ -284,7 +315,40 @@ class RunCreateModeTest(unittest.TestCase):
         self.assertEqual(settings, [("settings", "/repos/acme/app-vite",
                                      ("has_wiki",))])
         issue = next(c for c in self.gh.calls if c[0] == "issue")
-        self.assertIs(issue[3], True)  # issue создан с лейблами из плана
+        # issue создан с лейблами из плана
+        self.assertEqual(issue[3], ["harness:task", "target:vite-app"])
+
+    def test_issue_created_in_core_not_in_target_repo(self) -> None:
+        # Живой баг A5: задача в target-репо осиротела — dispatch читает только
+        # core. Значит issue должен уйти в <org>/harness-core, а не в app-vite.
+        run_mode("create", self.gh, self.rn,
+                 "--name", "app-vite", "--alias", "vite-app")
+        issues = [c for c in self.gh.calls if c[0] == "issue"]
+        self.assertEqual(len(issues), 1)
+        self.assertEqual(issues[0][1], "acme/harness-core")
+        self.assertNotEqual(issues[0][1], "acme/app-vite")
+        self.assertIn("target:vite-app", issues[0][3])
+        self.assertIn("harness:task", issues[0][3])
+
+    def test_target_repo_gets_code_labels_variables_but_no_issue(self) -> None:
+        # Регрессия на живой баг: target-репо наполняется (лейблы, variables),
+        # но bootstrap issue в нём не создаётся — он живёт в core.
+        run_mode("create", self.gh, self.rn,
+                 "--name", "app-vite", "--alias", "vite-app")
+        self.assertEqual(
+            self.gh.calls[0],
+            ("create_repo", "app-vite", "desc vite-app vite", False, "acme"),
+        )
+        labels = [c for c in self.gh.calls if c[0] == "label"]
+        self.assertTrue(labels)
+        self.assertTrue(all(c[1] == "acme/app-vite" for c in labels))
+        variables = [c for c in self.gh.calls if c[0] == "variable"]
+        self.assertTrue(variables)
+        self.assertTrue(all(c[1] == "acme/app-vite" for c in variables))
+        self.assertFalse(
+            [c for c in self.gh.calls
+             if c[0] == "issue" and c[1] == "acme/app-vite"]
+        )
 
     def test_repo_is_not_deleted(self) -> None:
         run_mode("create", self.gh, self.rn,
@@ -328,6 +392,60 @@ class RunCreateModeTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             run_mode("create", self.gh, self.rn,
                      "--name", "Bad Name", "--alias", "t")
+
+    def test_issue_repo_is_core_of_same_org(self) -> None:
+        run_mode("create", self.gh, self.rn,
+                 "--name", "app-vite", "--alias", "vite-app")
+        self.assertEqual(self.rn.issue_repo_seen, "acme/harness-core")
+
+    def test_outdated_core_without_issue_repo_is_rejected(self) -> None:
+        # Старый checkout core не умеет issue_repo: без проверки он вернул бы
+        # баг «задача создана в target-репо» молча.
+        old = fake_repo_new()
+
+        def legacy_plan(name: str, *, org: str, alias: str, template: str = "vite"):
+            return fake_repo_new().plan_repo_bootstrap(
+                name, org=org, alias=alias, template=template
+            )
+
+        old.plan_repo_bootstrap = legacy_plan
+        with self.assertRaisesRegex(rb.BootstrapError, "issue_repo"):
+            run_mode("create", self.gh, old,
+                     "--name", "app-vite", "--alias", "vite-app")
+        self.assertFalse([c for c in self.gh.calls if c[0] == "create_repo"])
+
+
+class ApplyPlanTest(unittest.TestCase):
+    """apply_plan: репо задачи — из шага first_issue (`step["repo"]`)."""
+
+    def setUp(self) -> None:
+        self.gh = FakeGH()
+        self.plan = fake_repo_new().plan_repo_bootstrap(
+            "app-vite", org="acme", alias="vite-app"
+        )
+
+    def test_issue_repo_taken_from_step(self) -> None:
+        applied = rb.apply_plan(self.gh, self.plan)
+        self.assertEqual(applied["issue_repo"], "acme/harness-core")
+        issue = next(c for c in self.gh.calls if c[0] == "issue")
+        self.assertEqual(issue[1], "acme/harness-core")
+
+    def test_legacy_plan_without_repo_falls_back_to_target(self) -> None:
+        # Старые планы (без `repo` в шаге) не ломаются: issue идёт в target.
+        legacy = {
+            "full_name": "acme/app-vite",
+            "labels": [],
+            "variables": [],
+            "first_issue": {"title": "T", "body": "B", "labels": ["harness:task"]},
+            "steps": [
+                {"id": "first_issue", "summary": "i",
+                 "title": "T", "body": "B", "labels": ["harness:task"]}
+            ],
+        }
+        applied = rb.apply_plan(self.gh, legacy)
+        self.assertEqual(applied["issue_repo"], "acme/app-vite")
+        issue = next(c for c in self.gh.calls if c[0] == "issue")
+        self.assertEqual(issue[1], "acme/app-vite")
 
 
 class RunDeleteModeTest(unittest.TestCase):
