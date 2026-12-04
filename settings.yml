@@ -61,6 +61,19 @@ repositories:
       enforce_admins: false
       allow_force_pushes: false
       allow_deletions: false
+  - repo: free-autonomy-harness/harness-lab
+    branch: main
+    pages:
+      enabled: true
+      build_type: workflow
+    protection:
+      required_checks:
+        - harness/verify
+        - external/verify
+      require_pull_request: true
+      enforce_admins: false
+      allow_force_pushes: false
+      allow_deletions: false
   - repo: free-autonomy-harness/harness-verify
     branch: main
     protection:
@@ -75,3 +88,4 @@ repositories:
 targets:
   core: free-autonomy-harness/harness-core
   sandbox: free-autonomy-harness/harness-sandbox
+  lab: free-autonomy-harness/harness-lab
