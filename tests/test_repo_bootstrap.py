@@ -127,6 +127,8 @@ def run_mode(mode: str, gh, rn, *extra: str) -> dict:
     state: dict = {}
     if mode == "test":
         return rb.run_test(args, gh, rn, state)
+    if mode == "delete":
+        return rb.run_delete(args, gh, rn, state)
     return rb.run_create(args, gh, rn, state)
 
 
@@ -159,7 +161,6 @@ class ParseArgsTest(unittest.TestCase):
         with redirect_stderr(io.StringIO()):
             with self.assertRaises(SystemExit):
                 rb.parse_args([])
-
     def test_unknown_mode_rejected(self) -> None:
         with redirect_stderr(io.StringIO()):
             with self.assertRaises(SystemExit):
@@ -329,6 +330,32 @@ class RunCreateModeTest(unittest.TestCase):
                      "--name", "Bad Name", "--alias", "t")
 
 
+class RunDeleteModeTest(unittest.TestCase):
+    """Чистка сирот: удаление репо по имени (нужно administration: write)."""
+
+    def setUp(self) -> None:
+        self.gh = FakeGH()
+        self.rn = fake_repo_new()
+
+    def test_delete_calls_delete_on_repo_url(self) -> None:
+        result = run_mode("delete", self.gh, self.rn, "--name", "harness-test-old")
+        deletes = [c for c in self.gh.calls if c[0] == "delete"]
+        self.assertEqual(deletes, [("delete", "DELETE", "/repos/acme/harness-test-old")])
+        self.assertEqual(result, {"repo": "acme/harness-test-old", "deleted": True})
+
+    def test_name_with_org_prefix_is_normalized(self) -> None:
+        result = run_mode("delete", self.gh, self.rn, "--name", "other-org/repo-x")
+        self.assertEqual(result["repo"], "acme/repo-x")
+        self.assertIn(
+            ("delete", "DELETE", "/repos/acme/repo-x"),
+            [c for c in self.gh.calls if c[0] == "delete"],
+        )
+
+    def test_missing_name_rejected(self) -> None:
+        with self.assertRaises(rb.BootstrapError):
+            run_mode("delete", self.gh, self.rn)
+
+
 class MainTest(unittest.TestCase):
     def run_main(self, argv, token="t0k"):
         """main с подменённой библиотекой: без сети и без checkoutа core."""
@@ -420,7 +447,7 @@ class WorkflowYamlTest(unittest.TestCase):
     def test_dispatch_inputs(self) -> None:
         inputs = self.dispatch["inputs"]
         self.assertEqual(inputs["mode"]["type"], "choice")
-        self.assertEqual(inputs["mode"]["options"], ["test", "create"])
+        self.assertEqual(inputs["mode"]["options"], ["test", "create", "delete"])
         self.assertEqual(inputs["mode"]["default"], "test")
         self.assertEqual(inputs["private"]["type"], "boolean")
         self.assertIs(inputs["private"]["default"], True)

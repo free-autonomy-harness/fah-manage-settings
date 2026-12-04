@@ -7,15 +7,16 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "test — смоук с удалением; create — создать репо под задачу"
+        description: "test — смоук с удалением; create — создать репо под задачу; delete — удалить репо"
         type: choice
         options:
           - test
           - create
+          - delete
         default: test
         required: true
       name:
-        description: "Имя репозитория (mode=create), например task-42-vite"
+        description: "Имя репозитория (mode=create / mode=delete), например task-42-vite"
         type: string
         required: false
         default: ""

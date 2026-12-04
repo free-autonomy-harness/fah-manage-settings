@@ -64,9 +64,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument(
         "--mode",
-        choices=("test", "create"),
+        choices=("test", "create", "delete"),
         required=True,
-        help="test — смоук с удалением; create — репо под задачу",
+        help="test — смоук с удалением; create — репо под задачу; delete — удалить репо",
     )
     parser.add_argument(
         "--org",
@@ -277,6 +277,27 @@ def run_create(
     return {"repo": full_name, "issue": applied["issue"], "plan_steps": plan_steps}
 
 
+def run_delete(
+    args: argparse.Namespace, gh: Any, rn: Any, state: dict[str, Any]
+) -> dict[str, Any]:
+    """Удалить репо по имени (чистка сирот: смоук-тесты, эксперименты).
+
+    Нужно право administration: write (тот же Admin App). Имя можно дать
+    с префиксом org/ — префикс отбрасывается, org берётся из --org.
+    """
+    org = resolve_org(args)
+    name = str(args.name or "").strip()
+    if not name:
+        raise BootstrapError("--name обязателен в --mode delete")
+    if "/" in name:
+        name = name.split("/", 1)[1]
+    full_name = f"{org}/{name}"
+    state["repo"] = full_name
+    delete_repo(gh, full_name)
+    state["deleted"] = True
+    return {"repo": full_name, "deleted": True}
+
+
 def apply_plan(
     gh: Any, plan: dict[str, Any], state: dict[str, Any] | None = None
 ) -> dict[str, Any]:
@@ -357,6 +378,8 @@ def main(argv: list[str] | None = None) -> int:
         gh = rn.GitHub(token=token)
         if args.mode == "test":
             result = run_test(args, gh, rn, state)
+        elif args.mode == "delete":
+            result = run_delete(args, gh, rn, state)
         else:
             result = run_create(args, gh, rn, state)
     except Exception as exc:  # CLI: любая ошибка — сообщение + exit 1

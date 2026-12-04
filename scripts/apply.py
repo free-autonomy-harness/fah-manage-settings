@@ -106,6 +106,11 @@ def discovered_entries(api: GitHub, manifest: dict[str, Any]) -> list[dict[str, 
     owner = str(manifest["owner"]).lower() + "/"
     explicit = {str(e.get("repo")).lower() for e in manifest["repositories"]}
     excluded = {str(r).lower() for r in manifest.get("exclude_repositories") or []}
+    # Префиксы исключений: временные смоук-репо (harness-test-*) не должны
+    # попадать под default_protection — они удаляются сразу после смоука.
+    excluded_prefixes = tuple(
+        str(p).lower() for p in manifest.get("exclude_prefixes") or []
+    )
     protection = manifest.get("default_protection") or {}
     entries: list[dict[str, Any]] = []
     page = 1
@@ -115,10 +120,12 @@ def discovered_entries(api: GitHub, manifest: dict[str, Any]) -> list[dict[str, 
         for repo in repos:
             full = str(repo.get("full_name") or "")
             full_lower = full.lower()
+            name_lower = full_lower.split("/", 1)[-1]
             if (
                 not full_lower.startswith(owner)
                 or full_lower in explicit
                 or full_lower in excluded
+                or (excluded_prefixes and name_lower.startswith(excluded_prefixes))
             ):
                 continue
             entries.append(
@@ -144,9 +151,16 @@ def apply_protection(api: GitHub, manifest: dict[str, Any]) -> int:
         try:
             current = api.get(f"/repos/{repo}/branches/{urllib.parse.quote(branch, safe='')}/protection")
         except GitHubError as exc:
-            if exc.status != 404:
+            if exc.status == 404:
+                current = None
+            elif exc.status == 403:
+                # Приватное репо в бесплатной org: branch protection недоступен
+                # ("Upgrade to GitHub Pro..."), либо у токена нет administration.
+                # Такой 403 больше НЕ роняет весь cron — пропускаем репо.
+                log(f"protection skipped: {repo}:{branch}: {exc}")
+                continue
+            else:
                 raise
-            current = None
         if current is not None and protection_matches(current, desired):
             log(f"protection ok: {repo}:{branch}")
             continue

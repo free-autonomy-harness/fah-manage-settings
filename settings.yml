@@ -13,6 +13,10 @@ task_branch_prefix: "harness/issue-"
 discover_repositories: true
 exclude_repositories:
   - free-autonomy-harness/manage-settings
+# Префиксы имён репо, которые не трогаем: смоук-репо repo-new (harness-test-*)
+# создаются и удаляются за один прогон, им не нужна защита веток.
+exclude_prefixes:
+  - harness-test-
 default_protection:
   required_checks: []
   require_pull_request: true
