@@ -3,9 +3,50 @@ url: https://github.com/free-autonomy-harness/manage-settings
 description: Apply repository settings and task branches for the free-autonomy-harness org
 public: false
 redirect_url: https://github.com/free-autonomy-harness/manage-settings
+
+# Права Admin App free-autonomy-harness-settings в org free-autonomy-harness.
+#
+# ЭТО ФАЙЛ-ИСТОЧНИК ПРАВ: всё, что нужно харнесу от GitHub App, описано
+# здесь. Меняются сами права только руками в UI GitHub
+# (Organization -> Settings -> GitHub Apps -> free-autonomy-harness-settings);
+# harness после этого сам проверяет факт и пишет отчёт (manage / app-permissions),
+# так что владельца не нужно дёргать за каждым новым permission.
+#
+# Проверка факта: manage-settings/scripts/app_permissions.py
+#   GET /installation -> реально выданные права установки,
+#   сравнение с required_permissions -> ok / missing (fail-closed).
+
+# Выданные App права (ожидаемые). Совпадают с тем, что реально выдано в UI:
+# "Read and write access to actions, actions variables, administration, code,
+#  issues, and pages" + "Read access to metadata".
 default_permissions:
   administration: write
   contents: write
   issues: write
+  actions: write
+  pages: write
   metadata: read
+
+# Права, без которых харнес не работает: если проверка их не нашла —
+# соответствующий шаг харнеса падает с 403. Значение = требуемый уровень.
+required_permissions:
+  administration: write
+  contents: write
+  issues: write
+  actions: write
+
+# Где право нужно — чтобы по 403 сразу понять, чего не хватает.
+permission_usage:
+  administration: "создание/удаление репо, PATCH /repos (настройки), branch protection"
+  contents: "чтение кода, ветки, коммиты, PR"
+  issues: "issue в новом репо, комментарии в дневник harness-core#15"
+  actions: "переменные репо (PUT /repos/{repo}/actions/variables), запуск workflow"
+  pages: "build_type=workflow для Pages (P0.2), статус сборки"
+  metadata: "метаданные репо (всегда read, без него токен не работает)"
+
+# Куда App ставится: org, все репозитории (иначе новые репо не подхватятся).
+installation:
+  owner: free-autonomy-harness
+  repository_access: all
+
 default_events: []

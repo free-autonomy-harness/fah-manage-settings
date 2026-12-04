@@ -60,6 +60,8 @@ jobs:
 
       # Токен Admin App: owner без repositories = на все репо установки,
       # поэтому действует и на только что созданный репозиторий.
+      # Набор прав — источник истины bootstrap/app-manifest.yml
+      # (проверяется scripts/app_permissions.py, руками больше не меняется).
       - name: Admin App token
         id: app
         uses: actions/create-github-app-token@v2
@@ -70,9 +72,12 @@ jobs:
           permission-administration: write
           permission-contents: write
           # write (а не read, как в manage.yml): repo_bootstrap создаёт issue.
-          # Если установке App не выдано Issues: write, шаг упадёт целиком —
-          # право нужно один раз выдать App в UI (см. manage-settings README).
           permission-issues: write
+          # ОБЯЗАТЕЛЬНО: переменные репо (/repos/{repo}/actions/variables) —
+          # это Actions API. Без этого права токен не может поставить
+          # HARNESS_TARGET, и create_repo проходит, а шаг variables даёт 403
+          # «Resource not accessible by integration».
+          permission-actions: write
 
       # Аргументы — только через env: значения инпутов не интерпретируются
       # шеллом (в отличие от подстановки ${{ }} прямо в run).
