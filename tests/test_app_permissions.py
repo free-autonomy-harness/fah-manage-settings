@@ -1,6 +1,7 @@
 """Юнит-тесты проверки прав Admin App — без сети."""
 from __future__ import annotations
 
+import base64
 import io
 import os
 import sys
@@ -138,6 +139,124 @@ class ProbeRepoTest(unittest.TestCase):
         self.assertIn("Variables", result["hints"]["variables"])
 
 
+class AppJWTTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        from cryptography.hazmat.primitives import serialization
+        from cryptography.hazmat.primitives.asymmetric import rsa
+
+        key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        cls.private_pem = key.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption(),
+        )
+        cls.public_pem = key.public_key().public_bytes(
+            serialization.Encoding.PEM,
+            serialization.PublicFormat.SubjectPublicKeyInfo,
+        )
+
+    def test_app_installations_signs_base64_pem_with_rs256(self) -> None:
+        import jwt
+
+        captured = {}
+
+        class FakeAppGH:
+            def __init__(self, token) -> None:
+                captured["token"] = token
+
+            def get(self, path):
+                captured["path"] = path
+                return [{"id": 7}]
+
+        encoded_pem = base64.b64encode(self.private_pem).decode("ascii")
+        now = 1_700_000_000
+        with mock.patch.object(ap.time, "time", return_value=now):
+            result = ap.app_installations(
+                "123", encoded_pem, api=FakeAppGH
+            )
+        self.assertEqual(result, [{"id": 7}])
+        self.assertEqual(captured["path"], "/app/installations?per_page=100")
+        header = jwt.get_unverified_header(captured["token"])
+        self.assertEqual(header["alg"], "RS256")
+        self.assertEqual(header["typ"], "JWT")
+        payload = jwt.decode(
+            captured["token"],
+            self.public_pem,
+            algorithms=["RS256"],
+            options={"verify_exp": False, "verify_iat": False},
+        )
+        self.assertEqual(
+            payload,
+            {"iat": now - 60, "exp": now + 540, "iss": "123"},
+        )
+
+    def test_manual_rs256_fallback_without_pyjwt(self) -> None:
+        import jwt
+
+        with mock.patch.dict(sys.modules, {"jwt": None}):
+            token = ap._app_jwt("123", self.private_pem.decode("utf-8"))
+        payload = jwt.decode(
+            token,
+            self.public_pem,
+            algorithms=["RS256"],
+            options={"verify_exp": False, "verify_iat": False},
+        )
+        self.assertEqual(payload["iss"], "123")
+        self.assertEqual(jwt.get_unverified_header(token)["alg"], "RS256")
+
+    def test_jwt_source_returns_permissions_for_selected_org(self) -> None:
+        installations = [
+            {
+                "id": 1,
+                "target_type": "Organization",
+                "account": {"login": "other"},
+                "permissions": {"contents": "read"},
+            },
+            {
+                "id": 2,
+                "target_type": "Organization",
+                "account": {"login": "acme"},
+                "repository_selection": "all",
+                "permissions": {"contents": "write"},
+            },
+        ]
+        with mock.patch.object(
+            ap, "app_installations", return_value=installations
+        ) as request:
+            result = ap.installation_permissions(
+                FakeGH(), org="acme", app_id="123", private_key="unused"
+            )
+        request.assert_called_once_with("123", "unused")
+        self.assertEqual(result["source"], "app-jwt")
+        self.assertEqual(result["id"], 2)
+        self.assertEqual(result["permissions"], {"contents": "write"})
+        self.assertEqual(result["repository_selection"], "all")
+
+    def test_org_not_found_returns_unavailable(self) -> None:
+        installations = [
+            {"id": 1, "account": {"login": "other"}, "permissions": {}}
+        ]
+        with mock.patch.object(ap, "app_installations", return_value=installations):
+            result = ap.installation_permissions(
+                FakeGH(), org="acme", app_id="123", private_key="unused"
+            )
+        self.assertIsNone(result["permissions"])
+        self.assertEqual(result["source"], "unavailable")
+        self.assertIn("acme", result["reason"])
+
+    def test_jwt_error_returns_unavailable(self) -> None:
+        with mock.patch.object(
+            ap, "app_installations", side_effect=RuntimeError("bad JWT")
+        ):
+            result = ap.installation_permissions(
+                FakeGH(), org="acme", app_id="123", private_key="unused"
+            )
+        self.assertIsNone(result["permissions"])
+        self.assertEqual(result["source"], "unavailable")
+        self.assertIn("bad JWT", result["reason"])
+
+
 class BuildReportTest(unittest.TestCase):
     manifest = {
         "name": "test-app",
@@ -159,7 +278,17 @@ class BuildReportTest(unittest.TestCase):
             },
             default={},
         )
-        report = ap.build_report(gh, self.manifest, repo="acme/repo")
+        with mock.patch.object(
+            ap, "app_installations", return_value=[gh.responses["/installation"]]
+        ):
+            report = ap.build_report(
+                gh,
+                self.manifest,
+                repo="acme/repo",
+                app_id="123",
+                private_key="unused",
+                org="acme",
+            )
         self.assertIs(report["ok"], False)
         self.assertIn("variables", report["missing"])
         self.assertEqual(report["missing"]["variables"], "write")
@@ -177,10 +306,93 @@ class BuildReportTest(unittest.TestCase):
             },
             default={},
         )
-        report = ap.build_report(gh, self.manifest, repo="acme/repo")
+        with mock.patch.object(
+            ap, "app_installations", return_value=[gh.responses["/installation"]]
+        ):
+            report = ap.build_report(
+                gh,
+                self.manifest,
+                repo="acme/repo",
+                app_id="123",
+                private_key="unused",
+                org="acme",
+            )
         self.assertIs(report["ok"], True)
         self.assertEqual(report["missing"], {})
         self.assertEqual(report["insufficient"], {})
+
+    def test_unknown_granted_relies_on_probes_without_missing(self) -> None:
+        installation = {
+            "permissions": None,
+            "source": "unavailable",
+            "reason": "JWT unavailable",
+        }
+        with mock.patch.object(
+            ap, "installation_permissions", return_value=installation
+        ):
+            report = ap.build_report(
+                FakeGH(default={}), self.manifest, repo="acme/repo"
+            )
+        self.assertEqual(report["granted"], {})
+        self.assertEqual(report["granted_source"], "unavailable")
+        self.assertEqual(
+            report["unknown_permissions"], ["contents", "issues"]
+        )
+        self.assertEqual(report["missing"], {})
+        self.assertIs(report["probes_ok"], True)
+        self.assertIs(report["ok"], True)
+
+    def test_unknown_granted_and_denied_variables_is_not_ok(self) -> None:
+        variables_path = "/repos/acme/repo/actions/variables"
+        gh = FakeGH(
+            responses={
+                variables_path: GitHubError(403, "Forbidden", variables_path)
+            },
+            default={},
+        )
+        installation = {"permissions": None, "source": "unavailable"}
+        with mock.patch.object(
+            ap, "installation_permissions", return_value=installation
+        ):
+            report = ap.build_report(gh, self.manifest, repo="acme/repo")
+        self.assertIs(report["probes_ok"], False)
+        self.assertIs(report["ok"], False)
+        self.assertEqual(report["missing"], {"variables": "write"})
+
+    def test_successful_variables_probe_overrides_incomplete_map(self) -> None:
+        manifest = {
+            "name": "test-app",
+            "required_permissions": {"contents": "write", "variables": "write"},
+        }
+        installation = {
+            "id": 1,
+            "account": "acme",
+            "permissions": {"contents": "write"},
+            "source": "app-jwt",
+        }
+        with mock.patch.object(
+            ap, "installation_permissions", return_value=installation
+        ):
+            report = ap.build_report(
+                FakeGH(default={}), manifest, repo="acme/repo"
+            )
+        self.assertNotIn("variables", report["granted"])
+        self.assertEqual(report["missing"], {})
+        self.assertIs(report["probes_ok"], True)
+        self.assertIs(report["ok"], True)
+
+
+class FormatReportTest(unittest.TestCase):
+    def test_unknown_granted_is_rendered_as_unknown(self) -> None:
+        report = make_report(
+            granted_source="unavailable",
+            granted={},
+            unknown_permissions=["contents"],
+        )
+        rendered = ap.format_report(report)
+        self.assertIn("неизвестно", rendered)
+        self.assertIn("нужен JWT App", rendered)
+        self.assertIn("вывод по пробам", rendered)
 
 
 class ReportHashTest(unittest.TestCase):
@@ -263,11 +475,21 @@ class MainTest(unittest.TestCase):
                 "permissions": permissions,
             }
         })
-        with mock.patch.dict(os.environ, {"GH_TOKEN": "test-token"}), mock.patch.object(
+        env = {
+            "GH_TOKEN": "test-token",
+            "MANAGE_APP_ID": "123",
+            "MANAGE_APP_PRIVATE_KEY": "unused",
+            "GITHUB_REPOSITORY_OWNER": "acme",
+        }
+        with mock.patch.dict(os.environ, env), mock.patch.object(
             ap, "GitHub", return_value=gh
         ) as github_cls, mock.patch.object(
             ap, "load_manifest", return_value=self.manifest
-        ) as load_manifest, redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+        ) as load_manifest, mock.patch.object(
+            ap,
+            "app_installations",
+            return_value=[gh.responses["/installation"]],
+        ), redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
             code = ap.main(argv)
         github_cls.assert_called_once_with(token="test-token")
         load_manifest.assert_called_once_with("unused.yml")
@@ -300,6 +522,45 @@ class MainTest(unittest.TestCase):
             ["--manifest", "unused.yml", "--quiet", "--report"],
         )
         self.assertEqual(code, 0)
+
+    def test_jwt_exception_uses_probe_exit_code(self) -> None:
+        variables_path = "/repos/acme/repo/actions/variables"
+        denied = GitHubError(403, "Forbidden", variables_path)
+        cases = (
+            ("successful probes", {}, [], 0),
+            ("denied probe", {variables_path: denied}, [], 1),
+            ("denied probe with --report", {variables_path: denied}, ["--report"], 0),
+        )
+        for name, responses, extra_argv, expected in cases:
+            with self.subTest(name=name):
+                gh = FakeGH(responses=responses, default={})
+                env = {
+                    "GH_TOKEN": "test-token",
+                    "MANAGE_APP_ID": "123",
+                    "MANAGE_APP_PRIVATE_KEY": "unused",
+                    "GITHUB_REPOSITORY_OWNER": "acme",
+                }
+                stderr = io.StringIO()
+                with mock.patch.dict(os.environ, env), mock.patch.object(
+                    ap, "GitHub", return_value=gh
+                ), mock.patch.object(
+                    ap, "load_manifest", return_value=self.manifest
+                ), mock.patch.object(
+                    ap, "app_installations", side_effect=RuntimeError("bad JWT")
+                ), redirect_stdout(io.StringIO()), redirect_stderr(stderr):
+                    code = ap.main(
+                        [
+                            "--manifest",
+                            "unused.yml",
+                            "--repo",
+                            "acme/repo",
+                            "--quiet",
+                            *extra_argv,
+                        ]
+                    )
+                self.assertEqual(code, expected)
+                self.assertIn("JWT-источник недоступен", stderr.getvalue())
+                self.assertIn("bad JWT", stderr.getvalue())
 
 
 if __name__ == "__main__":
