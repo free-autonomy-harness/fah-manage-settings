@@ -11,10 +11,13 @@
   (private), получает 3 лейбла, переменную HARNESS_TARGET и issue, затем
   удаляется тем же токеном (DELETE /repos/{full}). Любая ошибка — exit 1.
 - `--mode create` — рабочее репо под задачу: валидация имени, создание,
-  план из plan_repo_bootstrap (печатается в лог), применение settings/labels/
-  variables и первое issue. Репо не удаляется. Первое issue создаётся в
-  очереди harness (core), а не в новом репо: target-репо содержит только
-  код/PR/SPEC, задачи живут в core (`<org>/harness-core` — дефолт плана).
+  план из plan_repo_bootstrap (печатается в лог), применение settings/
+  initial_commit (README.md через Contents API — создаёт default-ветку
+  пустого репо; без неё protection/Pages дают 404 «Branch not found»),
+  labels/variables и первое issue. Репо не удаляется. Первое issue
+  создаётся в очереди harness (core), а не в новом репо: target-репо
+  содержит только код/PR/SPEC, задачи живут в core
+  (`<org>/harness-core` — дефолт плана).
 - `--mode delete` — удаление репо по имени (чистка сирот, например
   `harness-test-*`, оставшихся после упавшего смоука). Требует
   Administration: write.
@@ -176,6 +179,17 @@ def supports_issue_repo(rn: Any) -> bool:
     return any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
 
 
+def supports_initial_commit(rn: Any) -> bool:
+    """Умеет ли библиотека core создавать initial commit через Contents API.
+
+    Старый checkout core без `create_initial_commit` оставил бы репо из
+    mode=create пустым: ни одной ветки нет, поэтому protection и Pages
+    получают 404 «Branch not found», а агент не может checkoutнуть base
+    SHA (тот самый живой баг). Падаем с понятной ошибкой, а не молча.
+    """
+    return callable(getattr(rn, "create_initial_commit", None))
+
+
 def put_variable_soft(
     gh: Any,
     full_name: str,
@@ -285,9 +299,22 @@ def run_create(
             "устаревший checkout core: scripts/repo_new.py без параметра "
             "issue_repo — обновите core, иначе задача снова уйдёт в target-репо"
         )
+    if not supports_initial_commit(rn):
+        raise BootstrapError(
+            "устаревший checkout core: scripts/repo_new.py без функции "
+            "create_initial_commit — обновите core, иначе репо останется "
+            "пустым (без default-ветки: protection/Pages → 404 «Branch not "
+            "found»)"
+        )
     plan = rn.plan_repo_bootstrap(name, org=org, alias=args.alias, template=template)
     full_name = plan["full_name"]
     plan_steps = [step["id"] for step in plan["steps"]]
+    if "initial_commit" not in plan_steps:
+        raise BootstrapError(
+            "план core без шага initial_commit — обновите checkout core, "
+            "иначе репо останется без default-ветки (protection/Pages → "
+            "404 «Branch not found»)"
+        )
     state["repo"] = full_name
     state["plan_steps"] = plan_steps
 
@@ -302,16 +329,18 @@ def run_create(
     )
     gh.create_repo(name, description=description, private=private, org=org)
 
-    applied = apply_plan(gh, plan, state)
+    applied = apply_plan(gh, plan, state, include_initial_commit=True, rn=rn)
     state["labels"] = [item["name"] for item in applied["labels"]]
     state["variables"] = [item["name"] for item in applied["variables"]]
     state["issue"] = applied["issue"]
     state["issue_repo"] = applied["issue_repo"]
+    state["initial_commit"] = applied["initial_commit"]
     return {
         "repo": full_name,
         "issue": applied["issue"],
         "issue_repo": applied["issue_repo"],
         "plan_steps": plan_steps,
+        "initial_commit": applied["initial_commit"],
     }
 
 
@@ -337,11 +366,22 @@ def run_delete(
 
 
 def apply_plan(
-    gh: Any, plan: dict[str, Any], state: dict[str, Any] | None = None
+    gh: Any,
+    plan: dict[str, Any],
+    state: dict[str, Any] | None = None,
+    include_initial_commit: bool = False,
+    rn: Any = None,
 ) -> dict[str, Any]:
     """Применить план (кроме шага create_repo — репо создан выше).
 
-    Порядок как в плане: settings → labels → variables → first_issue.
+    Порядок как в плане: settings → initial_commit → labels → variables →
+    first_issue. `initial_commit` применяется только с флагом
+    `include_initial_commit=True` (mode=create): README.md через Contents
+    API создаёт default-ветку пустого репо — без неё protection и Pages
+    получают 404 «Branch not found». В mode=test флаг не ставится, README
+    не создаётся. Функция берётся из подключённой библиотеки core (`rn`);
+    нет её или шага в плане — BootstrapError (старый checkout, fail-closed).
+
     Переменные — fail-soft: нет права Variables → пропуск с причиной
     (bootstrap не падает, недостающее право рапортует app-permissions).
 
@@ -350,13 +390,33 @@ def apply_plan(
     код/PR/SPEC, задачи — только core. Fallback на target full_name —
     только для старых планов без поля `repo` в шаге.
 
-    Возвращает applied-сводку с результатами, номером issue и репо задачи.
+    Возвращает applied-сводку с initial_commit ('created'/'exists'),
+    результатами, номером issue и репо задачи.
     """
     state = state if state is not None else {}
     full_name = plan["full_name"]
     for step in plan["steps"]:
         if step["id"] == "settings":
             gh.patch(f"/repos/{full_name}", step["settings"])
+    initial_commit: str | None = None
+    if include_initial_commit:
+        step = next(
+            (s for s in plan.get("steps", []) if s.get("id") == "initial_commit"),
+            None,
+        )
+        if step is None:
+            raise BootstrapError(
+                "в плане core нет шага initial_commit: репо останется без "
+                "default-ветки (protection/Pages → 404 «Branch not found») — "
+                "обновите checkout core"
+            )
+        if not callable(getattr(rn, "create_initial_commit", None)):
+            raise BootstrapError(
+                "устаревший checkout core: scripts/repo_new.py без функции "
+                "create_initial_commit — обновите core, иначе репо останется "
+                "без default-ветки"
+            )
+        initial_commit = str(rn.create_initial_commit(gh, full_name, step))
     labels = [
         {
             "name": item["name"],
@@ -388,6 +448,7 @@ def apply_plan(
         issue_repo, issue["title"], issue["body"], labels=issue.get("labels") or []
     )
     return {
+        "initial_commit": initial_commit,
         "labels": labels,
         "variables": variables,
         "issue": int(payload.get("number") or 0),

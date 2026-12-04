@@ -7,6 +7,7 @@
 """
 from __future__ import annotations
 
+import base64
 import io
 import json
 import os
@@ -72,6 +73,14 @@ def fake_repo_new() -> FakeRepoNew:
             "body": "B",
             "labels": ["harness:task", f"target:{alias}"],
         }
+        initial_commit = {
+            "path": "README.md",
+            "content": (
+                f"# {name}\n\nTarget-репозиторий harness; задачи и надзор — "
+                f"в `harness-core` (target:{alias}).\n"
+            ),
+            "message": f"bootstrap: initial commit for target {name}",
+        }
         return {
             "name": name,
             "full_name": f"{org}/{name}",
@@ -88,6 +97,11 @@ def fake_repo_new() -> FakeRepoNew:
                     "private": False,
                 },
                 {"id": "settings", "summary": "s", "settings": {"has_wiki": False}},
+                {
+                    "id": "initial_commit",
+                    "summary": "Initial commit (README.md) — default-ветка",
+                    **initial_commit,
+                },
                 {"id": "labels", "summary": "l", "labels": [dict(x) for x in labels]},
                 {
                     "id": "variables",
@@ -104,11 +118,30 @@ def fake_repo_new() -> FakeRepoNew:
                 {**x, "value": x["value"].format(alias=alias)} for x in variables
             ],
             "first_issue": dict(first_issue),
+            "initial_commit": dict(initial_commit),
         }
+
+    def create_initial_commit(gh, full_name: str, step: dict) -> str:
+        # Тот же контракт, что у core: Contents API PUT на default-ветке.
+        repo = gh.get_repo(full_name) or {}
+        branch = str(repo.get("default_branch") or "main")
+        gh.request(
+            "PUT",
+            f"/repos/{full_name}/contents/{step['path']}",
+            {
+                "message": step["message"],
+                "content": base64.b64encode(
+                    step["content"].encode("utf-8")
+                ).decode("ascii"),
+                "branch": branch,
+            },
+        )
+        return "created"
 
     return FakeRepoNew(
         validate_repo_name=validate_repo_name,
         plan_repo_bootstrap=plan_repo_bootstrap,
+        create_initial_commit=create_initial_commit,
         LABELS=[dict(x) for x in labels],
         GitHub=FakeGH,
         holder=holder,
@@ -126,6 +159,10 @@ class FakeGH:
         self.calls.append(("create_repo", name, description, private, org))
         return {"full_name": f"{org}/{name}"}
 
+    def get_repo(self, full_name):
+        self.calls.append(("get_repo", full_name))
+        return {"default_branch": "main"}
+
     def ensure_label(self, full_name, name, color, description=""):
         self.calls.append(("label", full_name, name, color))
         return "created"
@@ -141,8 +178,13 @@ class FakeGH:
     def patch(self, path, data):
         self.calls.append(("settings", path, tuple(sorted(data))))
 
-    def request(self, method, path):
-        self.calls.append(("delete", method, path))
+    def request(self, method, path, data=None):
+        # DELETE — удаление репо (mode=test/delete); прочее — Contents API
+        # и другие прямые запросы: пишем как ("put", method, path, data).
+        if method == "DELETE":
+            self.calls.append(("delete", method, path))
+        else:
+            self.calls.append(("put", method, path, data))
         return None
 
 
@@ -295,8 +337,16 @@ class RunCreateModeTest(unittest.TestCase):
         self.assertEqual(result["issue"], 7)
         self.assertEqual(
             result["plan_steps"],
-            ["create_repo", "settings", "labels", "variables", "first_issue"],
+            [
+                "create_repo",
+                "settings",
+                "initial_commit",
+                "labels",
+                "variables",
+                "first_issue",
+            ],
         )
+        self.assertEqual(result["initial_commit"], "created")
 
     def test_labels_and_variables_applied_from_plan(self) -> None:
         run_mode("create", self.gh, self.rn,
@@ -413,6 +463,153 @@ class RunCreateModeTest(unittest.TestCase):
             run_mode("create", self.gh, old,
                      "--name", "app-vite", "--alias", "vite-app")
         self.assertFalse([c for c in self.gh.calls if c[0] == "create_repo"])
+
+    def test_outdated_core_without_initial_commit_is_rejected(self) -> None:
+        # Живой баг A5: старый checkout core без create_initial_commit
+        # оставлял репо пустым — protection и Pages получали 404 «Branch
+        # not found». Падаем с понятной ошибкой до создания репо.
+        old = fake_repo_new()
+        del old.create_initial_commit
+        with self.assertRaisesRegex(rb.BootstrapError, "initial_commit"):
+            run_mode("create", self.gh, old,
+                     "--name", "app-vite", "--alias", "vite-app")
+        self.assertFalse([c for c in self.gh.calls if c[0] == "create_repo"])
+
+    def test_plan_without_initial_commit_step_is_rejected(self) -> None:
+        # Ядро умеет функцию, но план старый (без шага) — тоже fail-closed.
+        old = fake_repo_new()
+        original = old.plan_repo_bootstrap
+
+        def plan_without_step(name: str, **kwargs):
+            plan = dict(original(name, **kwargs))
+            plan["steps"] = [
+                s for s in plan["steps"] if s["id"] != "initial_commit"
+            ]
+            return plan
+
+        old.plan_repo_bootstrap = plan_without_step
+        with self.assertRaisesRegex(rb.BootstrapError, "initial_commit"):
+            run_mode("create", self.gh, old,
+                     "--name", "app-vite", "--alias", "vite-app")
+        self.assertFalse([c for c in self.gh.calls if c[0] == "create_repo"])
+
+
+class InitialCommitApplyTest(unittest.TestCase):
+    """initial_commit применяется только в mode=create — до labels/issue."""
+
+    def setUp(self) -> None:
+        self.gh = FakeGH()
+        self.rn = fake_repo_new()
+
+    def test_create_puts_contents_once_with_base64_message_branch(self) -> None:
+        # Регрессия живого бага A5: репо из mode=create был пуст (без ветки
+        # main) — protection и Pages получали 404 «Branch not found». Теперь
+        # bootstrap кладёт README.md на default-ветку через Contents API.
+        run_mode("create", self.gh, self.rn,
+                 "--name", "app-vite", "--alias", "vite-app")
+        puts = [c for c in self.gh.calls if c[0] == "put"]
+        self.assertEqual(len(puts), 1)
+        _, method, path, payload = puts[0]
+        self.assertEqual(method, "PUT")
+        self.assertEqual(path, "/repos/acme/app-vite/contents/README.md")
+        self.assertEqual(
+            payload["message"], "bootstrap: initial commit for target app-vite"
+        )
+        self.assertEqual(payload["branch"], "main")
+        self.assertEqual(
+            base64.b64decode(payload["content"]).decode("utf-8"),
+            "# app-vite\n\nTarget-репозиторий harness; задачи и надзор — "
+            "в `harness-core` (target:vite-app).\n",
+        )
+
+    def test_initial_commit_applied_before_labels_variables_issue(self) -> None:
+        # К моменту выхода из workflow ветка уже должна существовать.
+        run_mode("create", self.gh, self.rn,
+                 "--name", "app-vite", "--alias", "vite-app")
+        kinds = [c[0] for c in self.gh.calls]
+        self.assertLess(kinds.index("put"), kinds.index("label"))
+        self.assertLess(kinds.index("put"), kinds.index("variable"))
+        self.assertLess(kinds.index("put"), kinds.index("issue"))
+
+    def test_create_result_and_state_carry_initial_commit(self) -> None:
+        args = rb.parse_args([
+            "--mode", "create", "--org", "acme",
+            "--name", "app-vite", "--alias", "vite-app",
+        ])
+        state: dict = {}
+        result = rb.run_create(args, self.gh, self.rn, state)
+        self.assertEqual(result["initial_commit"], "created")
+        self.assertEqual(state["initial_commit"], "created")
+
+    def test_test_mode_never_puts_contents(self) -> None:
+        # mode=test НЕ создаёт README (репо всё равно удаляется).
+        run_mode("test", self.gh, fake_repo_new())
+        self.assertFalse([c for c in self.gh.calls if c[0] == "put"])
+        self.assertFalse(
+            [c for c in self.gh.calls if "contents" in str(c)]
+        )
+
+
+@unittest.skipUnless(CORE_PRESENT, f"нет {CORE_SCRIPTS}")
+class RealCoreInitialCommitTest(unittest.TestCase):
+    """Настоящая библиотека core: контракт плана и идемпотентность."""
+
+    def setUp(self) -> None:
+        self.rn = rb.load_repo_module(CORE_SCRIPTS)
+        self.plan = self.rn.plan_repo_bootstrap(
+            "app-vite", org="acme", alias="vite-app"
+        )
+
+    def test_real_plan_contains_initial_commit_with_exact_data(self) -> None:
+        ids = [s["id"] for s in self.plan["steps"]]
+        self.assertEqual(
+            ids,
+            [
+                "create_repo",
+                "settings",
+                "initial_commit",
+                "labels",
+                "variables",
+                "first_issue",
+            ],
+        )
+        step = next(s for s in self.plan["steps"] if s["id"] == "initial_commit")
+        self.assertEqual(step["path"], "README.md")
+        self.assertEqual(
+            step["content"],
+            "# app-vite\n\nTarget-репозиторий harness; задачи и надзор — "
+            "в `harness-core` (target:vite-app).\n",
+        )
+        self.assertEqual(
+            step["message"], "bootstrap: initial commit for target app-vite"
+        )
+
+    def test_real_apply_422_already_exists_is_idempotent_skip(self) -> None:
+        gh = FakeGH()
+
+        def already_exists(method, path, data=None):
+            raise self.rn.RepoError.api(422, '{"message": "already_exists"}', "u")
+
+        gh.request = already_exists
+        applied = rb.apply_plan(gh, self.plan, include_initial_commit=True, rn=self.rn)
+        self.assertEqual(applied["initial_commit"], "exists")
+        self.assertEqual(applied["issue"], 7)  # bootstrap не упал, идём дальше
+
+    def test_real_apply_create_mode_puts_contents_before_labels(self) -> None:
+        gh = FakeGH()
+        applied = rb.apply_plan(gh, self.plan, include_initial_commit=True, rn=self.rn)
+        self.assertEqual(applied["initial_commit"], "created")
+        kinds = [c[0] for c in gh.calls]
+        self.assertLess(kinds.index("put"), kinds.index("label"))
+        put = next(c for c in gh.calls if c[0] == "put")
+        self.assertEqual(put[2], "/repos/acme/app-vite/contents/README.md")
+
+    def test_real_apply_without_initial_commit_flag_skips_put(self) -> None:
+        # Дефолт (mode=test и старые вызовы): README не создаётся.
+        gh = FakeGH()
+        applied = rb.apply_plan(gh, self.plan)
+        self.assertIsNone(applied["initial_commit"])
+        self.assertFalse([c for c in gh.calls if c[0] == "put"])
 
 
 class ApplyPlanTest(unittest.TestCase):
