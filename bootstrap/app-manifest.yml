@@ -19,6 +19,8 @@ redirect_url: https://github.com/free-autonomy-harness/manage-settings
 # Выданные App права (ожидаемые). Совпадают с тем, что реально выдано в UI:
 # "Read and write access to actions, actions variables, administration, code,
 #  issues, and pages" + "Read access to metadata".
+# variables в этот список НЕ входит: право Variables (репозиторное) владельцем
+# ещё не выдано — харнес работает без него (fail-soft) и сам рапортует.
 default_permissions:
   administration: write
   contents: write
@@ -29,18 +31,24 @@ default_permissions:
 
 # Права, без которых харнес не работает: если проверка их не нашла —
 # соответствующий шаг харнеса падает с 403. Значение = требуемый уровень.
+#
+# ВНИМАНИЕ про variables: переменные репо (/repos/{repo}/actions/variables)
+# требуют репозиторного права **Variables**, а НЕ Actions. «Actions variables» —
+# другое, org-level право (оно для переменных организации). Ошибка здесь стоила
+# реального 403: create_repo проходил, а шаг variables падал.
 required_permissions:
   administration: write
   contents: write
   issues: write
-  actions: write
+  variables: write
 
 # Где право нужно — чтобы по 403 сразу понять, чего не хватает.
 permission_usage:
   administration: "создание/удаление репо, PATCH /repos (настройки), branch protection"
   contents: "чтение кода, ветки, коммиты, PR"
   issues: "issue в новом репо, комментарии в дневник harness-core#15"
-  actions: "переменные репо (PUT /repos/{repo}/actions/variables), запуск workflow"
+  variables: "переменные репо (PUT /repos/{repo}/actions/variables) — отдельное право!"
+  actions: "запуск workflow, артефакты, отмена прогонов"
   pages: "build_type=workflow для Pages (P0.2), статус сборки"
   metadata: "метаданные репо (всегда read, без него токен не работает)"
 

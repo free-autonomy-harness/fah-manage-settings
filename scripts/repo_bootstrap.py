@@ -15,9 +15,12 @@
   variables и первое issue. Репо не удаляется.
 
 Токен — env `GH_TOKEN` (App-токен из шага «Admin App token» workflow
-repo-new): нужны Administration: write (репо, лейблы, переменные, удаление)
-и Issues: write (создание issue). Результат дублируется в файл `--out`
-(bootstrap-result.json) для артефакта workflow. Только stdlib.
+repo-new): нужны Administration: write (репо, лейблы, удаление) и
+Issues: write (создание issue). Переменные репо требуют отдельного
+репозиторного права Variables — они fail-soft (пропуск с причиной), а
+недостающее право рапортует `manage / app-permissions`. Результат
+дублируется в файл `--out` (bootstrap-result.json) для артефакта workflow.
+Только stdlib.
 """
 from __future__ import annotations
 
@@ -152,6 +155,33 @@ def load_repo_module(core_scripts: str | os.PathLike[str]) -> Any:
 
 
 # -------------------------------------------------------------------- modes
+def put_variable_soft(
+    gh: Any,
+    full_name: str,
+    name: str,
+    value: str,
+    state: dict[str, Any],
+) -> str:
+    """Поставить переменную репо; нет права Variables — не фатально.
+
+    Переменные репо (`/repos/{owner}/{repo}/actions/variables`) требуют
+    репозиторного права **Variables**, а не Actions. Пока оно не выдано App,
+    bootstrap продолжает: target и так передаётся в workflow как input, а
+    недостающее право рапортует manage / app-permissions (без вопросов
+    владельцу). Результат: 'created'/'updated' либо 'skipped: <причина>'.
+    """
+    try:
+        return str(gh.put_repo_variable(full_name, name, value))
+    except Exception as exc:  # noqa: BLE001 — переменная не критична
+        message = str(exc)[:200]
+        state.setdefault("variable_errors", []).append({"name": name, "error": message})
+        print(
+            f"repo_bootstrap: переменная {name} пропущена (нет права Variables): {message}",
+            file=sys.stderr,
+        )
+        return f"skipped: {message[:120]}"
+
+
 def run_test(
     args: argparse.Namespace, gh: Any, rn: Any, state: dict[str, Any]
 ) -> dict[str, Any]:
@@ -179,8 +209,10 @@ def run_test(
             labels.append(label_name)
         state["labels"] = labels
 
-        gh.put_repo_variable(full_name, "HARNESS_TARGET", full_name)
-        state["variable"] = True
+        variable_result = put_variable_soft(
+            gh, full_name, "HARNESS_TARGET", full_name, state
+        )
+        state["variable"] = variable_result in ("created", "updated")
 
         issue = gh.create_issue(full_name, TEST_ISSUE_TITLE, TEST_ISSUE_BODY)
         number = int(issue.get("number") or 0)
@@ -201,7 +233,7 @@ def run_test(
     return {
         "created": True,
         "labels": labels,
-        "variable": True,
+        "variable": state["variable"],
         "issue": number,
         "deleted": True,
         "repo": full_name,
@@ -238,19 +270,24 @@ def run_create(
     )
     gh.create_repo(name, description=description, private=private, org=org)
 
-    applied = apply_plan(gh, plan)
+    applied = apply_plan(gh, plan, state)
     state["labels"] = [item["name"] for item in applied["labels"]]
     state["variables"] = [item["name"] for item in applied["variables"]]
     state["issue"] = applied["issue"]
     return {"repo": full_name, "issue": applied["issue"], "plan_steps": plan_steps}
 
 
-def apply_plan(gh: Any, plan: dict[str, Any]) -> dict[str, Any]:
+def apply_plan(
+    gh: Any, plan: dict[str, Any], state: dict[str, Any] | None = None
+) -> dict[str, Any]:
     """Применить план (кроме шага create_repo — репо создан выше).
 
     Порядок как в плане: settings → labels → variables → first_issue.
+    Переменные — fail-soft: нет права Variables → пропуск с причиной
+    (bootstrap не падает, недостающее право рапортует app-permissions).
     Возвращает applied-сводку с результатами и номером issue.
     """
+    state = state if state is not None else {}
     full_name = plan["full_name"]
     for step in plan["steps"]:
         if step["id"] == "settings":
@@ -267,7 +304,9 @@ def apply_plan(gh: Any, plan: dict[str, Any]) -> dict[str, Any]:
     variables = [
         {
             "name": item["name"],
-            "result": gh.put_repo_variable(full_name, item["name"], item["value"]),
+            "result": put_variable_soft(
+                gh, full_name, item["name"], item["value"], state
+            ),
         }
         for item in plan["variables"]
     ]
