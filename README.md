@@ -167,8 +167,21 @@ Workflow `.github/workflows/repo-new.yml` запускается только в
 | Режим | Что делает |
 |---|---|
 | `test` | Смоук: создаёт приватный `harness-test-<UTC-timestamp>`, ставит лейблы `harness:task`, `harness:backlog`, `harness:active`, переменную `HARNESS_TARGET` и issue «Harness: тест создания репо», затем удаляет репозиторий тем же токеном. При ошибке в середине репозиторий всё равно удаляется: сироты `harness-test-*` в org не остаются. Ошибка — exit 1 |
-| `create` | Рабочее репо под задачу. Обязательны `name` и `alias`; имя валидируется библиотекой core. План `plan_repo_bootstrap` печатается в лог, затем создаётся репозиторий и применяются шаги плана: settings (`PATCH /repos/{full}`) → labels → variables → первое issue. Репозиторий не удаляется |
+| `create` | Рабочее репо под задачу. Обязательны `name` и `alias`; имя валидируется библиотекой core. План `plan_repo_bootstrap` печатается в лог, затем создаётся репозиторий и применяются шаги плана: settings (`PATCH /repos/{full}`) → labels → variables → первое issue. **Первое issue создаётся в `harness-core`** с `harness:task` и `target:<alias>`, а не в новом target-репо: dispatcher читает очередь только в core. Репозиторий не удаляется |
 | `delete` | Удаляет репозиторий по `name` (`DELETE /repos/{org}/{name}`); префикс `org/` в имени отбрасывается. Используется для чистки сирот |
+
+Режим `test` — намеренное исключение: его временное smoke-issue создаётся во
+временном репозитории, чтобы проверить право Issues перед удалением. Боевые
+задачи всегда живут в `harness-core`; target-репозиторий хранит код, PR и
+`SPEC.md`. После `create` нужны манифест `core/targets/<alias>.yml`, запись
+`settings.yml` (protection/Pages), первый зелёный PR, затем доверенный
+`core / scaffold` для Pages workflow (на пустом репо без `package.json`
+scaffold fail-closed).
+
+Репо очереди задач передаётся в план core явно (`issue_repo=<org>/harness-core`),
+а `apply_plan` берёт его из шага `first_issue` (`step["repo"]`). Если checkout
+core устарел (в `plan_repo_bootstrap` нет параметра `issue_repo`), bootstrap
+падает с понятной ошибкой, а не молча создаёт issue в target-репо.
 
 Для создания/удаления и настроек нужны `administration: write`, для issue —
 `issues: write`. Переменные репозитория требуют отдельного репозиторного права
