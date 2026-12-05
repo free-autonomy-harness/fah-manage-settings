@@ -158,6 +158,15 @@ def comment_on_pr(gh: Any, repo: str, pr_number: int, body: str) -> None:
         pass
 
 
+def close_pr(gh: Any, repo: str, pr_number: int) -> bool:
+    """Закрыть PR (для устаревших снимков от ботов). Ошибка = False."""
+    try:
+        gh.post(f"/repos/{repo}/issues/{pr_number}", {"state": "closed"})
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def merge_spec_pr(
     gh: Any,
     repo: str,
@@ -255,15 +264,20 @@ def main(argv: list[str] | None = None) -> int:
             if not result["merged"]:
                 result["reason"] = str(data.get("message") or "GitHub не слил PR")
                 if rebase_attempted and looks_like_conflict(result["reason"]):
-                    comment_on_pr(
-                        gh,
-                        args.repo,
-                        args.pr,
+                    author = str((pr.get("user") or {}).get("login") or "")
+                    body = (
                         "## spec-merge: конфликт с main\n\n"
                         "PR меняет только разрёшенный data-файл, но ветка конфликтует "
-                        "с актуальным main и rebase не помог. Разбери вручную "
-                        "(или закрой как устаревший снимок).",
+                        "с актуальным main, а rebase недоступен (у App нет права "
+                        "`pulls: write`) или не помог."
                     )
+                    if author.endswith("[bot]"):
+                        body += (
+                            "\n\nАвтор — бот харнеса, снимок SPEC.md будет пересоздан "
+                            "следующим вердиктом тест-юзера: закрываю как устаревший."
+                        )
+                        result["closed"] = close_pr(gh, args.repo, args.pr)
+                    comment_on_pr(gh, args.repo, args.pr, body)
     except SpecMergeError as exc:
         result["reason"] = str(exc)
         print(f"spec_merge: {exc}", file=sys.stderr)

@@ -128,12 +128,14 @@ class MainTest(unittest.TestCase):
 class RebaseFakeGH(FakeGH):
     """PR сначала dirty: merge падает 405, update-branch чинит ветку."""
 
-    def __init__(self, *, after_rebase: str, merge_responses: list[dict]) -> None:
+    def __init__(self, *, after_rebase: str, merge_responses: list[dict], author: str = "free-autonomy-harness-bot[bot]") -> None:
         super().__init__()
         self.head_sha = "h" * 40
+        self.author = author
         self.merge_responses = list(merge_responses)
         self.states = ["dirty", after_rebase]
         self.comments: list[str] = []
+        self.closed = False
         self.update_branch_calls = 0
 
     def get(self, path: str) -> object:
@@ -148,6 +150,7 @@ class RebaseFakeGH(FakeGH):
                 "merged": False,
                 "head": {"sha": self.head_sha},
                 "mergeable_state": state,
+                "user": {"login": self.author},
             }
         raise AssertionError(f"unexpected GET {path}")
 
@@ -162,6 +165,9 @@ class RebaseFakeGH(FakeGH):
         if "/comments" in path:
             self.comments.append(str((data or {}).get("body") or ""))
             return {"id": 1}
+        if path.endswith("/issues/12") and (data or {}).get("state") == "closed":
+            self.closed = True
+            return {"state": "closed"}
         raise AssertionError(f"unexpected POST {path}")
 
 
@@ -207,7 +213,7 @@ class RebaseRetryTest(unittest.TestCase):
         self.assertEqual(len(gh.merge_calls), 2)
         self.assertEqual(gh.comments, [])
 
-    def test_conflict_rebase_fails_comments_and_reports(self) -> None:
+    def test_conflict_rebase_fails_comments_and_closes_bot_pr(self) -> None:
         gh = RebaseFakeGH(
             after_rebase="dirty",
             merge_responses=[
@@ -221,6 +227,23 @@ class RebaseRetryTest(unittest.TestCase):
         self.assertEqual(gh.update_branch_calls, 1)
         self.assertEqual(len(gh.comments), 1)
         self.assertIn("конфликт", gh.comments[0])
+        # автор — бот: PR закрыт как устаревший снимок
+        self.assertTrue(data.get("closed"))
+        self.assertTrue(gh.closed)
+
+    def test_conflict_human_pr_commented_not_closed(self) -> None:
+        gh = RebaseFakeGH(
+            after_rebase="dirty",
+            merge_responses=[
+                {"merged": False, "message": "Pull Request has merge conflicts"},
+            ],
+            author="some-human",
+        )
+        rc, data = self._run(gh)
+        self.assertEqual(rc, 1)
+        self.assertFalse(data.get("closed"))
+        self.assertFalse(gh.closed)
+        self.assertEqual(len(gh.comments), 1)
 
     def test_guard_rerun_after_rebase(self) -> None:
         """После rebase файлы перепроверяются: код в PR не пройдёт."""

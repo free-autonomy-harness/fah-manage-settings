@@ -32,6 +32,7 @@ default_permissions:
   administration: write
   contents: write
   issues: write
+  pulls: write
   actions: write
   pages: write
   variables: write
@@ -56,6 +57,7 @@ permission_usage:
   contents: "чтение кода, ветки, коммиты, PR"
   issues: "issue в новом репо, комментарии в дневник harness-core#15"
   variables: "переменные репо (PUT /repos/{repo}/actions/variables) — отдельное право!"
+  pulls: "update-branch (rebase) конфликтных PR в spec-merge; пока не выдано в UI — 403 (живой run 47566486105), тогда spec-merge закрывает SPEC-PR бота как устаревший. Выдать: Org -> Apps -> free-autonomy-harness-settings -> Pull requests: read & write (разовый шаг владельца)"
   actions: "запуск workflow, артефакты, отмена прогонов"
   pages: "build_type=workflow для Pages (P0.2), статус сборки"
   metadata: "метаданные репо (всегда read, без него токен не работает)"
