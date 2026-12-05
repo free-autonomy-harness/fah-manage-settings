@@ -103,11 +103,15 @@ def rebase_pr(
     head_sha: str,
     *,
     poll: float = 3,
-    timeout: float = 90,
+    timeout: float = 120,
+    grace: float = 30,
+    notes: list[str] | None = None,
 ) -> bool:
     """Один rebase ветки PR на актуальный base.
 
-    True, если после rebase PR снова чистый (mergeable_state != dirty).
+    True, если после rebase PR снова чистый (mergeable_state не dirty).
+    Важно: сразу после update-branch state ещё dirty, пока rebase считается —
+    поэтому dirty держим grace секунд, а не сдаёмся на первом опросе.
     Живой кейс: SPEC-снимок от тест-юзера конфликтует с свежим SPEC.md в
     main (PR harness-sandbox#15, run 47491097832) — rebase чинит такой PR
     без ручного вмешательства.
@@ -115,22 +119,33 @@ def rebase_pr(
     if not head_sha:
         return False
     try:
-        gh.put(
+        resp = gh.put(
             f"/repos/{repo}/pulls/{pr_number}/update-branch",
             {"expected_head_sha": head_sha},
         )
-    except Exception:  # noqa: BLE001 — rebase best-effort, дальше merge решит
+        if notes is not None:
+            notes.append(f"update-branch: {str(resp)[:200]}")
+    except Exception as exc:  # noqa: BLE001 — rebase best-effort, дальше merge решит
+        if notes is not None:
+            notes.append(f"update-branch failed: {type(exc).__name__}: {str(exc)[:200]}")
         return False
     deadline = time.monotonic() + timeout
+    dirty_since: float | None = None
     while time.monotonic() < deadline:
         pr = gh.get(f"/repos/{repo}/pulls/{pr_number}") or {}
         if not isinstance(pr, dict):
             return False
         state = str(pr.get("mergeable_state") or "")
-        if state == "dirty":
-            return False
         if state in ("clean", "unstable", "has_hooks"):
             return True
+        if state == "dirty":
+            if dirty_since is None:
+                dirty_since = time.monotonic()
+            elif time.monotonic() - dirty_since > grace:
+                return False
+        else:
+            # unknown и прочее — rebase ещё считается, dirty-счётчик сбрасываем.
+            dirty_since = None
         time.sleep(poll)
     return False
 
@@ -153,6 +168,7 @@ def merge_spec_pr(
     method: str,
     title: str,
     message: str,
+    notes: list[str] | None = None,
 ) -> tuple[dict[str, Any], bool]:
     """Merge SPEC PR с одним rebase-retry при конфликте.
 
@@ -162,7 +178,7 @@ def merge_spec_pr(
     data = merge_pr(gh, repo, pr_number, method=method, title=title, message=message)
     if data.get("merged") or not looks_like_conflict(str(data.get("message") or "")):
         return data, False
-    rebase_attempted = rebase_pr(gh, repo, pr_number, head_sha)
+    rebase_attempted = rebase_pr(gh, repo, pr_number, head_sha, notes=notes)
     if not rebase_attempted:
         return data, True
     files = changed_files(gh, repo, pr_number)
@@ -218,6 +234,7 @@ def main(argv: list[str] | None = None) -> int:
             result["files"] = files
             check_files(files, allowed)
             head_sha = str((pr.get("head") or {}).get("sha") or "")
+            notes: list[str] = []
             data, rebase_attempted = merge_spec_pr(
                 gh,
                 args.repo,
@@ -227,8 +244,11 @@ def main(argv: list[str] | None = None) -> int:
                 method=args.merge_method,
                 title=args.title,
                 message=args.message,
+                notes=notes,
             )
             result["rebase_attempted"] = rebase_attempted
+            if notes:
+                result["rebase_notes"] = notes
             result["merged"] = bool(data.get("merged"))
             result["sha"] = data.get("sha")
             result["message"] = data.get("message")

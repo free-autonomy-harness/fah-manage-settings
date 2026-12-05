@@ -140,7 +140,8 @@ class RebaseFakeGH(FakeGH):
         if "/files" in path:
             return [{"filename": name} for name in self.files]
         if "/pulls/" in path:
-            state = self.states.pop(0) if self.states else "clean"
+            # последнее состояние держится бесконечно
+            state = self.states.pop(0) if len(self.states) > 1 else self.states[0]
             return {
                 "number": 12,
                 "state": "open",
@@ -173,11 +174,18 @@ class RebaseRetryTest(unittest.TestCase):
         from contextlib import redirect_stdout
         from unittest import mock
 
+        clock = [1000.0]
+
+        def fake_sleep(seconds):
+            clock[0] += seconds
+
         with tempfile.TemporaryDirectory() as tmp:
             out_file = str(Path(tmp) / "result.json")
             with mock.patch.dict(os.environ, {"GH_TOKEN": "t"}), mock.patch.object(
                 spec_merge, "GitHub", lambda token=None: gh
-            ), mock.patch("spec_merge.time.sleep"), redirect_stdout(io.StringIO()):
+            ), mock.patch("spec_merge.time.sleep", fake_sleep), mock.patch(
+                "spec_merge.time.monotonic", lambda: clock[0]
+            ), redirect_stdout(io.StringIO()):
                 rc = spec_merge.main(["--repo", "o/r", "--pr", "12", "--out", out_file])
             data = json.loads(Path(out_file).read_text(encoding="utf-8"))
         return rc, data
