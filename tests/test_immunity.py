@@ -1,0 +1,141 @@
+"""P-H2.7a: авторитетная регрессия иммунитета reviewer/merger.
+
+``harness-verify`` и ``manage-settings`` — репозитории, куда агент не должен
+попасть ни через target-манифест, ни через карту настроек, ни через task-ветку.
+Этот файл находится в immune-репозитории и потому является авторитетной
+проверкой (в отличие от вспомогательных тестов в ``core/tests``).
+"""
+from __future__ import annotations
+
+import sys
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+
+import apply  # noqa: E402
+from gh import GitHubError  # noqa: E402
+
+
+SETTINGS = ROOT / "settings.yml"
+MANAGE_SETTINGS_REPO = "free-autonomy-harness/manage-settings"
+HARNESS_VERIFY_REPO = "free-autonomy-harness/harness-verify"
+IMMUNE_REPOS = {MANAGE_SETTINGS_REPO, HARNESS_VERIFY_REPO}
+IMMUNE_ALIASES = {"verify", "harness-verify", "manage-settings"}
+
+
+class FakeBranchAPI:
+    """Минимальный GitHub-клиент для ``apply.task_branches`` без сети."""
+
+    def __init__(self, issues: list[dict[str, object]]) -> None:
+        self.issues = issues
+        self.refs: list[tuple[str, str]] = []
+        self.created: list[tuple[str, str, str]] = []
+
+    def list_issues(self, repo: str, *, state: str, labels: str) -> list[dict[str, object]]:
+        self.refs.append(("list_issues", f"{repo}?{state}?{labels}"))
+        return self.issues
+
+    def ref(self, repo: str, branch: str) -> dict[str, object]:
+        self.refs.append((repo, branch))
+        if branch == "main":
+            return {"object": {"sha": "a" * 40}}
+        raise GitHubError(404, "branch not found", f"/repos/{repo}/git/ref/heads/{branch}")
+
+    def get(self, path: str) -> dict[str, object]:
+        self.refs.append(("GET", path))
+        return {"default_branch": "main"}
+
+    def create_branch(self, repo: str, branch: str, sha: str) -> None:
+        self.created.append((repo, branch, sha))
+
+
+class SettingsImmunityTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.settings = apply.load_manifest(SETTINGS)
+
+    def test_settings_excludes_manage_settings(self) -> None:
+        excluded = {
+            str(repo).lower()
+            for repo in (self.settings.get("exclude_repositories") or [])
+        }
+        self.assertIn(MANAGE_SETTINGS_REPO, excluded)
+
+        # Исключение не должно обходиться явным элементом repositories:
+        # apply_protection обрабатывает explicit entries независимо от exclude.
+        explicit = {
+            str(entry.get("repo") or "").lower()
+            for entry in (self.settings.get("repositories") or [])
+        }
+        self.assertNotIn(MANAGE_SETTINGS_REPO, explicit)
+
+    def test_targets_mapping_has_no_verify_or_manage_settings(self) -> None:
+        targets = self.settings.get("targets") or {}
+        self.assertIsInstance(targets, dict)
+        for alias, repo in targets.items():
+            with self.subTest(alias=alias):
+                self.assertNotIn(str(alias).lower(), IMMUNE_ALIASES)
+                self.assertNotIn(str(repo).lower(), IMMUNE_REPOS)
+
+    def test_task_branches_not_created_for_immune_repos(self) -> None:
+        issues: list[dict[str, object]] = [
+            {
+                "number": 41,
+                "title": "[verify] immune issue",
+                "author_association": "OWNER",
+                "labels": [{"name": "target:verify"}],
+            },
+            {
+                "number": 42,
+                "title": "[manage-settings] immune issue",
+                "author_association": "OWNER",
+                "labels": [{"name": "target:manage-settings"}],
+            },
+            {
+                "number": 43,
+                "title": "[core] control issue",
+                "author_association": "OWNER",
+                "labels": [{"name": "target:core"}],
+            },
+        ]
+        api = FakeBranchAPI(issues)
+
+        created, skipped = apply.task_branches(api, self.settings)
+
+        # Контрольный target из карты всё ещё должен работать: тест не может
+        # стать зелёным просто потому, что task-ветки перестали создаваться.
+        self.assertEqual(
+            api.created,
+            [("free-autonomy-harness/harness-core", "harness/issue-43", "a" * 40)],
+        )
+        self.assertEqual(skipped, 2)
+        self.assertNotIn(
+            HARNESS_VERIFY_REPO,
+            {repo for repo, _branch, _sha in api.created},
+        )
+        self.assertNotIn(
+            MANAGE_SETTINGS_REPO,
+            {repo for repo, _branch, _sha in api.created},
+        )
+
+    def test_authoritative_immunity_test_directories_exist(self) -> None:
+        # Наличие тестов в обоих immune-репо — часть инварианта. В полном
+        # workspace оба checkout'а лежат рядом; manage-settings — корень
+        # собственного репозитория.
+        test_dirs = {
+            "manage-settings": ROOT / "tests",
+            "harness-verify": ROOT.parent / "verify" / "tests",
+        }
+        for name, directory in test_dirs.items():
+            with self.subTest(repository=name):
+                self.assertTrue(directory.is_dir(), f"missing tests directory: {directory}")
+                self.assertTrue(
+                    any(directory.glob("test_*.py")),
+                    f"no test_*.py files in {directory}",
+                )
+
+
+if __name__ == "__main__":
+    unittest.main()
