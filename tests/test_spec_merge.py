@@ -165,10 +165,13 @@ class RebaseFakeGH(FakeGH):
         if "/comments" in path:
             self.comments.append(str((data or {}).get("body") or ""))
             return {"id": 1}
+        raise AssertionError(f"unexpected POST {path}")
+
+    def patch(self, path: str, data: dict | None = None) -> object:
         if path.endswith("/issues/12") and (data or {}).get("state") == "closed":
             self.closed = True
             return {"state": "closed"}
-        raise AssertionError(f"unexpected POST {path}")
+        raise AssertionError(f"unexpected PATCH {path}")
 
 
 class RebaseRetryTest(unittest.TestCase):

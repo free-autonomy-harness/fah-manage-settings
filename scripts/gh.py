@@ -62,6 +62,9 @@ class GitHub:
     def put(self, path: str, data: Any = None) -> Any:
         return self.request("PUT", path, data)
 
+    def patch(self, path: str, data: Any = None) -> Any:
+        return self.request("PATCH", path, data)
+
     def delete(self, path: str) -> Any:
         return self.request("DELETE", path)
 

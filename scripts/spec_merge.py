@@ -151,19 +151,20 @@ def rebase_pr(
 
 
 def comment_on_pr(gh: Any, repo: str, pr_number: int, body: str) -> None:
-    """Комментарий в PR; ошибка не роняет основной поток."""
+    """Комментарий в PR; ошибка не роняет основной поток, но видна в логе."""
     try:
         gh.post(f"/repos/{repo}/issues/{pr_number}/comments", {"body": body})
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception as exc:  # noqa: BLE001
+        print(f"spec_merge: cannot comment PR #{pr_number}: {exc}", file=sys.stderr)
 
 
 def close_pr(gh: Any, repo: str, pr_number: int) -> bool:
     """Закрыть PR (для устаревших снимков от ботов). Ошибка = False."""
     try:
-        gh.post(f"/repos/{repo}/issues/{pr_number}", {"state": "closed"})
+        gh.patch(f"/repos/{repo}/issues/{pr_number}", {"state": "closed"})
         return True
-    except Exception:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001
+        print(f"spec_merge: cannot close PR #{pr_number}: {exc}", file=sys.stderr)
         return False
 
 
