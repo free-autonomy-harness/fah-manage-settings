@@ -23,12 +23,13 @@ import argparse
 import json
 import os
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from gh import GitHub  # noqa: E402
+from gh import GitHub, GitHubError  # noqa: E402
 
 DEFAULT_ALLOWED_FILES = ("SPEC.md",)
 
@@ -76,10 +77,100 @@ def merge_pr(
         payload["commit_title"] = title
     if message:
         payload["commit_message"] = message
-    data = gh.put(f"/repos/{repo}/pulls/{pr_number}/merge", payload) or {}
+    try:
+        data = gh.put(f"/repos/{repo}/pulls/{pr_number}/merge", payload) or {}
+    except GitHubError as exc:
+        # 405 (конфликт/не тот sha) — не исключение для нас, а отказ merge.
+        return {"merged": False, "message": f"GitHub API {exc.status}: {exc.body}"}
     if not isinstance(data, dict):
         raise SpecMergeError("неожиданный ответ GitHub на merge")
     return data
+
+
+# Признаки конфликта ветки PR с base в ответах GitHub.
+CONFLICT_MARKERS = ("merge conflict", "dirty", "out-of-date", "not mergeable")
+
+
+def looks_like_conflict(reason: str) -> bool:
+    text = str(reason).lower()
+    return any(marker in text for marker in CONFLICT_MARKERS)
+
+
+def rebase_pr(
+    gh: Any,
+    repo: str,
+    pr_number: int,
+    head_sha: str,
+    *,
+    poll: float = 3,
+    timeout: float = 90,
+) -> bool:
+    """Один rebase ветки PR на актуальный base.
+
+    True, если после rebase PR снова чистый (mergeable_state != dirty).
+    Живой кейс: SPEC-снимок от тест-юзера конфликтует с свежим SPEC.md в
+    main (PR harness-sandbox#15, run 47491097832) — rebase чинит такой PR
+    без ручного вмешательства.
+    """
+    if not head_sha:
+        return False
+    try:
+        gh.put(
+            f"/repos/{repo}/pulls/{pr_number}/update-branch",
+            {"expected_head_sha": head_sha},
+        )
+    except Exception:  # noqa: BLE001 — rebase best-effort, дальше merge решит
+        return False
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        pr = gh.get(f"/repos/{repo}/pulls/{pr_number}") or {}
+        if not isinstance(pr, dict):
+            return False
+        state = str(pr.get("mergeable_state") or "")
+        if state == "dirty":
+            return False
+        if state in ("clean", "unstable", "has_hooks"):
+            return True
+        time.sleep(poll)
+    return False
+
+
+def comment_on_pr(gh: Any, repo: str, pr_number: int, body: str) -> None:
+    """Комментарий в PR; ошибка не роняет основной поток."""
+    try:
+        gh.post(f"/repos/{repo}/issues/{pr_number}/comments", {"body": body})
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def merge_spec_pr(
+    gh: Any,
+    repo: str,
+    pr_number: int,
+    *,
+    head_sha: str,
+    allowed: tuple[str, ...],
+    method: str,
+    title: str,
+    message: str,
+) -> tuple[dict[str, Any], bool]:
+    """Merge SPEC PR с одним rebase-retry при конфликте.
+
+    После rebase guard перепроверяется (файлы PR должны остаться
+    data-only). Возвращает (ответ merge, был ли rebase).
+    """
+    data = merge_pr(gh, repo, pr_number, method=method, title=title, message=message)
+    if data.get("merged") or not looks_like_conflict(str(data.get("message") or "")):
+        return data, False
+    rebase_attempted = rebase_pr(gh, repo, pr_number, head_sha)
+    if not rebase_attempted:
+        return data, True
+    files = changed_files(gh, repo, pr_number)
+    check_files(files, allowed)
+    return (
+        merge_pr(gh, repo, pr_number, method=method, title=title, message=message),
+        True,
+    )
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -126,19 +217,33 @@ def main(argv: list[str] | None = None) -> int:
             files = changed_files(gh, args.repo, args.pr)
             result["files"] = files
             check_files(files, allowed)
-            data = merge_pr(
+            head_sha = str((pr.get("head") or {}).get("sha") or "")
+            data, rebase_attempted = merge_spec_pr(
                 gh,
                 args.repo,
                 args.pr,
+                head_sha=head_sha,
+                allowed=allowed,
                 method=args.merge_method,
                 title=args.title,
                 message=args.message,
             )
+            result["rebase_attempted"] = rebase_attempted
             result["merged"] = bool(data.get("merged"))
             result["sha"] = data.get("sha")
             result["message"] = data.get("message")
             if not result["merged"]:
                 result["reason"] = str(data.get("message") or "GitHub не слил PR")
+                if rebase_attempted and looks_like_conflict(result["reason"]):
+                    comment_on_pr(
+                        gh,
+                        args.repo,
+                        args.pr,
+                        "## spec-merge: конфликт с main\n\n"
+                        "PR меняет только разрёшенный data-файл, но ветка конфликтует "
+                        "с актуальным main и rebase не помог. Разбери вручную "
+                        "(или закрой как устаревший снимок).",
+                    )
     except SpecMergeError as exc:
         result["reason"] = str(exc)
         print(f"spec_merge: {exc}", file=sys.stderr)

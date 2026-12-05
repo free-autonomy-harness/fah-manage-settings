@@ -120,6 +120,121 @@ class MainTest(unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertFalse(data["merged"])
         self.assertIn("Base branch was modified", data["reason"])
+        # Не конфликт — rebase даже не пытались.
+        self.assertFalse(data.get("rebase_attempted"))
+        self.assertFalse(any("update-branch" in path for path, _, _ in gh.merge_calls))
+
+
+class RebaseFakeGH(FakeGH):
+    """PR сначала dirty: merge падает 405, update-branch чинит ветку."""
+
+    def __init__(self, *, after_rebase: str, merge_responses: list[dict]) -> None:
+        super().__init__()
+        self.head_sha = "h" * 40
+        self.merge_responses = list(merge_responses)
+        self.states = ["dirty", after_rebase]
+        self.comments: list[str] = []
+        self.update_branch_calls = 0
+
+    def get(self, path: str) -> object:
+        if "/files" in path:
+            return [{"filename": name} for name in self.files]
+        if "/pulls/" in path:
+            state = self.states.pop(0) if self.states else "clean"
+            return {
+                "number": 12,
+                "state": "open",
+                "merged": False,
+                "head": {"sha": self.head_sha},
+                "mergeable_state": state,
+            }
+        raise AssertionError(f"unexpected GET {path}")
+
+    def put(self, path: str, data: dict | None = None) -> object:
+        if "update-branch" in path:
+            self.update_branch_calls += 1
+            return {"message": "Rebase queued"}
+        self.merge_calls.append((path, len(self.merge_calls), data or {}))
+        return self.merge_responses.pop(0) if self.merge_responses else {"merged": True, "sha": "cafe"}
+
+    def post(self, path: str, data: dict | None = None) -> object:
+        if "/comments" in path:
+            self.comments.append(str((data or {}).get("body") or ""))
+            return {"id": 1}
+        raise AssertionError(f"unexpected POST {path}")
+
+
+class RebaseRetryTest(unittest.TestCase):
+    def _run(self, gh: RebaseFakeGH) -> tuple[int, dict]:
+        import io
+        import json
+        import os
+        import tempfile
+        from contextlib import redirect_stdout
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out_file = str(Path(tmp) / "result.json")
+            with mock.patch.dict(os.environ, {"GH_TOKEN": "t"}), mock.patch.object(
+                spec_merge, "GitHub", lambda token=None: gh
+            ), mock.patch("spec_merge.time.sleep"), redirect_stdout(io.StringIO()):
+                rc = spec_merge.main(["--repo", "o/r", "--pr", "12", "--out", out_file])
+            data = json.loads(Path(out_file).read_text(encoding="utf-8"))
+        return rc, data
+
+    def test_conflict_rebase_then_merge(self) -> None:
+        """Живой кейс PR sandbox#15: dirty PR, rebase чинит, merge проходит."""
+        gh = RebaseFakeGH(
+            after_rebase="clean",
+            merge_responses=[
+                {"merged": False, "message": "Pull Request has merge conflicts"},
+                {"merged": True, "sha": "cafe" * 10},
+            ],
+        )
+        rc, data = self._run(gh)
+        self.assertEqual(rc, 0)
+        self.assertTrue(data["merged"])
+        self.assertTrue(data["rebase_attempted"])
+        self.assertEqual(gh.update_branch_calls, 1)
+        self.assertEqual(len(gh.merge_calls), 2)
+        self.assertEqual(gh.comments, [])
+
+    def test_conflict_rebase_fails_comments_and_reports(self) -> None:
+        gh = RebaseFakeGH(
+            after_rebase="dirty",
+            merge_responses=[
+                {"merged": False, "message": "Pull Request has merge conflicts"},
+            ],
+        )
+        rc, data = self._run(gh)
+        self.assertEqual(rc, 1)
+        self.assertFalse(data["merged"])
+        self.assertTrue(data["rebase_attempted"])
+        self.assertEqual(gh.update_branch_calls, 1)
+        self.assertEqual(len(gh.comments), 1)
+        self.assertIn("конфликт", gh.comments[0])
+
+    def test_guard_rerun_after_rebase(self) -> None:
+        """После rebase файлы перепроверяются: код в PR не пройдёт."""
+        gh = RebaseFakeGH(
+            after_rebase="clean",
+            merge_responses=[
+                {"merged": False, "message": "Pull Request has merge conflicts"},
+            ],
+        )
+        original_put = gh.put
+
+        def put(path, data=None):
+            if "update-branch" in path:
+                gh.files = ["SPEC.md", "src/x.ts"]  # rebase «принёс» код
+            return original_put(path, data)
+
+        gh.put = put
+        rc, data = self._run(gh)
+        self.assertEqual(rc, 1)
+        self.assertFalse(data["merged"])
+        self.assertIn("src/x.ts", data["reason"])
+        self.assertEqual(len(gh.merge_calls), 1)  # второй merge не вызывали
 
 
 if __name__ == "__main__":
