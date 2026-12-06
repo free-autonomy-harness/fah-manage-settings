@@ -32,7 +32,9 @@ redirect_url: https://github.com/free-autonomy-harness/manage-settings
 # P-H2.7c добавляет два права, которых в App ещё нет (живой факт: run
 # 47566486105 — update-branch отвечал 403 "Must have admin rights"):
 #   * pull_requests: write — merge PR мета-редактора + update-branch (rebase);
-#   * checks: read        — чтение check run `meta-review` перед merge.
+#   * checks: write       — ревьюер ставит check run `meta-review`, merger его
+#                           читает (write включает read; одного read мало —
+#                           живой факт run 47694129282: токен не выдавался).
 # Их нужно выдать владельцу руками в UI (Org -> Apps ->
 # free-autonomy-harness-settings -> Repository permissions: Pull requests:
 # read & write, Checks: read). До этого App-permissions проверка fail-closed
@@ -43,7 +45,7 @@ default_permissions:
   contents: write
   issues: write
   pull_requests: write
-  checks: read
+  checks: write
   actions: write
   pages: write
   variables: write
@@ -64,7 +66,7 @@ required_permissions:
   # P-H2.7c: без них доверенный merger meta-edit PR не может ни прочитать
   # вердикт ревьюера, ни слить PR. Пока не выданы — проверка падает (fail-closed).
   pull_requests: write
-  checks: read
+  checks: write
 
 # Где право нужно — чтобы по 403 сразу понять, чего не хватает.
 permission_usage:
@@ -73,7 +75,7 @@ permission_usage:
   issues: "issue в новом репо, комментарии в дневник harness-core#15"
   variables: "переменные репо (PUT /repos/{repo}/actions/variables) — отдельное право!"
   pull_requests: "merge PR мета-редактора (P-H2.7c) и update-branch (rebase) в spec-merge; пока не выдано в UI — 403 (живой run 47566486105), тогда spec-merge закрывает SPEC-PR бота как устаревший. Выдать: Org -> Apps -> free-autonomy-harness-settings -> Pull requests: read & write (разовый шаг владельца)"
-  checks: "чтение check run `meta-review` на head SHA перед merge meta-edit PR (P-H2.7c); без Checks: read merger не видит вердикт ревьюера и не сливает PR (fail-closed)"
+  checks: "ревьюер ставит check run `meta-review` на head SHA (P-H2.7b), merger читает его перед merge (P-H2.7c); нужен Checks: write (read недостаточно — живой run 47694129282: токен не выдавался), без права merger не видит вердикт и не сливает PR (fail-closed)"
   actions: "запуск workflow, артефакты, отмена прогонов"
   pages: "build_type=workflow для Pages (P0.2), статус сборки"
   metadata: "метаданные репо (всегда read, без него токен не работает)"
