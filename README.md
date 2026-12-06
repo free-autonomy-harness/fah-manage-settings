@@ -76,8 +76,8 @@
 
 | Секция | Смысл |
 |---|---|
-| `default_permissions` | ожидаемые права, выданные App: `administration`, `contents`, `issues`, `actions`, `pages`, `variables` — `write`, `metadata` — `read`. Право `variables` выдано 2026-12-04 и подтверждено фактом (живой смоук поставил `HARNESS_TARGET`, проба `GET /repos/{repo}/actions/variables` отвечает 200). Нюанс: в карте прав установки (`GET /app/installations`) ключа `variables` нет — GitHub не отдаёт его там, поэтому проверка подтверждает его практической пробой |
-| `required_permissions` | обязательные права и уровень: `administration`, `contents`, `issues`, `variables` — `write`. Проверка сравнивает факт с этим списком и при нехватке завершается с кодом 1 (fail-closed) |
+| `default_permissions` | ожидаемые права, выданные App: `administration`, `contents`, `issues`, `pull_requests`, `actions`, `pages`, `variables` — `write`, `checks`, `metadata` — `read`. Право `variables` выдано 2026-12-04 и подтверждено фактом (живой смоук поставил `HARNESS_TARGET`, проба `GET /repos/{repo}/actions/variables` отвечает 200). Нюанс: в карте прав установки (`GET /app/installations`) ключа `variables` нет — GitHub не отдаёт его там, поэтому проверка подтверждает его практической пробой. `pull_requests: write` и `checks: read` добавлены под P-H2.7c и **ещё не выданы** в UI (живой факт: run 47566486105, `update-branch` → 403) |
+| `required_permissions` | обязательные права и уровень: `administration`, `contents`, `issues`, `variables`, `pull_requests` — `write`, `checks` — `read`. Проверка сравнивает факт с этим списком и при нехватке завершается с кодом 1 (fail-closed). Пока `pull_requests`/`checks` не выданы владельцем в UI, `manage / app-permissions` честно падает — это сигнал, а не сбой харнеса |
 | `permission_usage` | где нужно каждое право — по 403 сразу понятно, что чинить |
 | `installation` | `owner: free-autonomy-harness`, `repository_access: all` — иначе новые репозитории не подхватятся |
 | `default_events` | пустой список: события App не используются |
@@ -194,6 +194,18 @@ merge запрещён (нужен новый review).
 
 Ошибки — в stderr, JSON-лог — в step summary (и артефактом
 `harness-edit-merge-result`).
+
+Живая предпосылка (нужно одно действие владельца): Admin App
+`free-autonomy-harness-settings` сейчас **не** имеет прав `Pull requests: write`
+и `Checks: read` (живой факт: run 47566486105, `update-branch` → 403
+`Must have admin rights`). Пока они не выданы в UI:
+
+- `manage / app-permissions` падает fail-closed с `missing: pull_requests, checks`;
+- merger читает check runs с 403 → комментарий в PR «merge не выполнен» и
+  **без merge** (approve-вердикт ревьюера не помогает: гейт review не пройден).
+
+Выдать: Org → Settings → GitHub Apps → `free-autonomy-harness-settings` →
+Repository permissions → `Pull requests: read & write`, `Checks: read`.
 
 ## Создание репо под задачу: `manage / repo-new`
 
