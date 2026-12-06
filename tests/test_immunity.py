@@ -121,12 +121,21 @@ class SettingsImmunityTest(unittest.TestCase):
         )
 
     def test_authoritative_immunity_test_directories_exist(self) -> None:
-        # Наличие тестов в обоих immune-репо — часть инварианта. В полном
-        # workspace оба checkout'а лежат рядом; manage-settings — корень
-        # собственного репозитория.
+        # Инвариант проверяется в полном workspace (все checkout'и рядом):
+        # в manage-settings CI checkout'ит только это репо + verify (см. manage.yml),
+        # поэтому при отсутствии sibling-каталога — skip, а не фальшивый fail.
+        # Локальный workspace: verify лежит рядом с manage-settings (../verify).
+        # В CI (manage.yml) verify клонируется внутрь workspace (./verify).
+        verify_root = next(
+            (c for c in (ROOT.parent / "verify", ROOT / "verify") if c.is_dir()),
+            None,
+        )
+        if verify_root is None:
+            self.skipTest("verify checkout не найден (ни ../verify, ни ./verify)")
+        verify_tests = verify_root / "tests"
         test_dirs = {
             "manage-settings": ROOT / "tests",
-            "harness-verify": ROOT.parent / "verify" / "tests",
+            "harness-verify": verify_tests,
         }
         for name, directory in test_dirs.items():
             with self.subTest(repository=name):
@@ -135,6 +144,13 @@ class SettingsImmunityTest(unittest.TestCase):
                     any(directory.glob("test_*.py")),
                     f"no test_*.py files in {directory}",
                 )
+        # В verify обязан лежать именно иммунитет-тест с нужными инвариантами,
+        # а не любой набор test_*.py.
+        immunity = verify_tests / "test_immunity.py"
+        self.assertTrue(immunity.is_file(), "verify/tests/test_immunity.py отсутствует")
+        content = immunity.read_text(encoding="utf-8")
+        for needle in ("pull_request_target", "create-github-app-token", "checks.yml"):
+            self.assertIn(needle, content, f"verify/tests/test_immunity.py не покрывает {needle}")
 
 
 if __name__ == "__main__":

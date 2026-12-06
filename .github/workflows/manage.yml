@@ -55,6 +55,13 @@ jobs:
           owner: ${{ github.repository_owner }}
           permission-pages: write
 
+      # Иммунитет-тест manage-settings сверяется с harness-verify; кладём его рядом.
+      - name: Checkout harness-verify (immunity tests)
+        uses: actions/checkout@v4
+        with:
+          repository: free-autonomy-harness/harness-verify
+          path: verify
+
       - name: Tests
         run: python -m unittest discover -s tests -v
 
