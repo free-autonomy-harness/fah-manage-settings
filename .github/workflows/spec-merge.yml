@@ -60,11 +60,14 @@ jobs:
       - name: Merge SPEC PR
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
+          MERGE_REPO: ${{ inputs.repo }}
+          MERGE_PR: ${{ inputs.pr }}
+          ALLOWED_FILES: ${{ inputs.allowed_files }}
         run: |
           python3 scripts/spec_merge.py \
-            --repo "${{ inputs.repo }}" \
-            --pr "${{ inputs.pr }}" \
-            --allowed-files "${{ inputs.allowed_files }}" \
+            --repo "$MERGE_REPO" \
+            --pr "$MERGE_PR" \
+            --allowed-files "$ALLOWED_FILES" \
             --out spec-merge-result.json
 
       - name: Append result to step summary
