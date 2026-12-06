@@ -269,8 +269,8 @@ def main(argv: list[str] | None = None) -> int:
                     body = (
                         "## spec-merge: конфликт с main\n\n"
                         "PR меняет только разрёшенный data-файл, но ветка конфликтует "
-                        "с актуальным main, а rebase недоступен (у App нет права "
-                        "`pulls: write`) или не помог."
+                        "с актуальным main, а rebase-retry (`update-branch`) не помог "
+                        f"(ответ API: {result['reason'][:200]})."
                     )
                     if author.endswith("[bot]"):
                         body += (
