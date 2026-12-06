@@ -23,10 +23,14 @@
 | `scripts/apply.py` | применяет `settings.yml`: защита веток, ветки задач, Pages |
 | `scripts/app_permissions.py` | самопроверка фактических прав App по манифесту и публикация отчёта |
 | `scripts/repo_bootstrap.py` | CLI создания и удаления репозиториев (`manage / repo-new`) |
+| `scripts/spec_merge.py` | доверенный merge SPEC PR (data-файл) |
+| `scripts/harness_edit_merge.py` | доверенный merge meta-edit PR (правка базового харнеса, P-H2.7c) |
 | `scripts/gh.py` | минимальный REST-клиент GitHub, только stdlib |
 | `.github/workflows/manage.yml` | `manage / settings`: cron `*/30 * * * *` и `workflow_dispatch` |
 | `.github/workflows/app-permissions.yml` | `manage / app-permissions`: cron `17 5 * * *` (ежедневно) и `workflow_dispatch` |
 | `.github/workflows/repo-new.yml` | `manage / repo-new`: только `workflow_dispatch` |
+| `.github/workflows/spec-merge.yml` | `manage / spec-merge`: только `workflow_dispatch` |
+| `.github/workflows/harness-edit-merge.yml` | `manage / harness-edit-merge`: только `workflow_dispatch` |
 | `tests/` | юнит-тесты без сети |
 
 ## Желаемое состояние
@@ -156,6 +160,41 @@ python3 scripts/app_permissions.py \
 | 403 на чтении branch protection в приватном репо бесплатной org («Upgrade to GitHub Pro») | `apply.py` пропускает такой репозиторий и продолжает прогон |
 | `create-github-app-token` падает целиком при запросе невыданного `permission-*` | Поэтому в `repo-new`/`app-permissions` список прав не задаётся, а Pages в `manage.yml` получает отдельный необязательный токен |
 
+## Доверенный merge meta-edit PR: `manage / harness-edit-merge`
+
+Мета-редактор (`core / harness-edit`) создаёт PR в `harness-work` с label
+`harness:meta-edit`, но **не merge'ит** его. Merge выполняет только этот
+процесс — он живёт в репозитории доверенных настроек, куда у ворка агента нет
+пути (см. `tests/test_immunity.py`).
+
+Workflow `.github/workflows/harness-edit-merge.yml` запускается только вручную.
+Инпуты: `repo` (по умолчанию `free-autonomy-harness/harness-work`), `pr`.
+Токен — Admin App (без `permission-*`, как в `spec-merge`): нужен
+`Administration: write`, чтобы обойти branch protection (`enforce_admins=false`
+в целевых репо).
+
+Двойной гейт (`scripts/harness_edit_merge.py`):
+
+1. **review** — на head SHA PR есть check run `meta-review` с conclusion
+   `success` (его ставит независимый LLM-ревьюер в `harness-verify`, P-H2.7b);
+2. **guard** — PR несёт label `harness:meta-edit`, меняет ровно один файл из
+   allow-list мета-редактора (`scripts/prompt.md` или `memory/playbook.md`),
+   и kill switch `HARNESS_META_EDIT_PAUSE` не выключен.
+
+Kill switch: repo variable `HARNESS_META_EDIT_PAUSE` — в репозитории настроек
+(через `vars.*`) и/или в целевом репозитории. Значение `"true"` (регистр не
+важен) → merger пишет комментарий в PR и выходит **без merge**. Отсутствие
+переменной = «не на паузе»; невозможность прочитать переменную (403) —
+fail-closed: merge запрещён, потому что состояние kill switch неизвестно.
+
+Конфликт с `main` — один rebase-retry (`update-branch`), как в `spec-merge`.
+После rebase merger сверяет отпечаток самой правки (added/removed строки
+patch'а): если содержимое изменилось, вердикт ревьюера больше не применим и
+merge запрещён (нужен новый review).
+
+Ошибки — в stderr, JSON-лог — в step summary (и артефактом
+`harness-edit-merge-result`).
+
 ## Создание репо под задачу: `manage / repo-new`
 
 Workflow `.github/workflows/repo-new.yml` запускается только вручную. Инпуты:
@@ -255,7 +294,7 @@ app-permissions` и запишет результат в дневник.
 ## Локальная проверка
 
 ```bash
-python3 -m py_compile scripts/gh.py scripts/apply.py scripts/app_permissions.py scripts/repo_bootstrap.py bootstrap/manifest_url.py
+python3 -m py_compile scripts/gh.py scripts/apply.py scripts/app_permissions.py scripts/repo_bootstrap.py scripts/spec_merge.py scripts/harness_edit_merge.py bootstrap/manifest_url.py
 python3 -m unittest discover -s tests
 python3 - <<'PY'
 from pathlib import Path

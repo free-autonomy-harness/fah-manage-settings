@@ -1,0 +1,109 @@
+name: manage / harness-edit-merge
+
+# P-H2.7c: доверенный merge meta-edit PR (правка базового харнеса).
+#
+# Зачем: мета-редактор (`core / harness-edit`) только создаёт PR в
+# harness-work и НЕ merge'ит его. Merge выполняет только этот процесс —
+# он живёт в репозитории доверенных настроек, куда у ворка агента нет пути.
+#
+# Двойной гейт:
+#   1. независимый LLM-ревьюер в harness-verify поставил check run
+#      `meta-review` на head SHA PR с conclusion success;
+#   2. guard merger'а: label `harness:meta-edit`, ровно один файл из
+#      allow-list мета-редактора, kill switch HARNESS_META_EDIT_PAUSE != true.
+#
+# Обход branch protection возможен, потому что у Admin App есть
+# `Administration: write`, а в целевых репо `enforce_admins=false`.
+on:
+  workflow_dispatch:
+    inputs:
+      repo:
+        description: "owner/name work-репозитория (по умолчанию free-autonomy-harness/harness-work)"
+        required: false
+        type: string
+        default: "free-autonomy-harness/harness-work"
+      pr:
+        description: "номер PR мета-редактора"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: manage-harness-edit-merge-${{ inputs.repo }}-${{ inputs.pr }}
+  cancel-in-progress: false
+
+jobs:
+  merge:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # Намеренно БЕЗ permission-*: токен берёт все права установки App
+      # (Administration: write нужен, чтобы обойти branch protection).
+      - name: Admin App token
+        id: app
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ secrets.MANAGE_APP_ID }}
+          private-key: ${{ secrets.MANAGE_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+
+      - name: Merge meta-edit PR
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          MERGE_REPO: ${{ inputs.repo }}
+          MERGE_PR: ${{ inputs.pr }}
+          # Kill switch: repo variable репозитория настроек. Пусто = не задана;
+          # дополнительно merger проверяет переменную в целевом репозитории.
+          META_EDIT_PAUSE: ${{ vars.HARNESS_META_EDIT_PAUSE }}
+        run: |
+          python3 scripts/harness_edit_merge.py \
+            --repo "$MERGE_REPO" \
+            --pr "$MERGE_PR" \
+            --pause-value "$META_EDIT_PAUSE" \
+            --out harness-edit-merge-result.json
+
+      - name: Append result to step summary
+        if: always()
+        run: |
+          if [ -f harness-edit-merge-result.json ]; then
+            {
+              echo "## manage / harness-edit-merge"
+              python3 - <<'PY'
+          import json
+          r = json.load(open("harness-edit-merge-result.json", encoding="utf-8"))
+          print(f"- PR: `{r.get('repo')}#{r.get('pr')}`")
+          print(f"- merged: `{r.get('merged')}`")
+          if r.get("paused"):
+              print(f"- paused: `true` ({r.get('pause_source')})")
+          if r.get("file"):
+              print(f"- file: `{r.get('file')}`")
+          if r.get("review"):
+              print(f"- review: {r.get('review')}")
+          if r.get("rebase_attempted"):
+              print("- rebase: attempted")
+          if r.get("reason"):
+              print(f"- reason: {r.get('reason')}")
+          PY
+            } >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "## manage / harness-edit-merge" >> "$GITHUB_STEP_SUMMARY"
+            echo "- result: rejected or failed before the JSON report" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload result
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: harness-edit-merge-result
+          path: harness-edit-merge-result.json
+          if-no-files-found: warn

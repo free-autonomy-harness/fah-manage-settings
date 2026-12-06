@@ -36,6 +36,7 @@ default_permissions:
   actions: write
   pages: write
   variables: write
+  checks: read
   metadata: read
 
 # Права, без которых харнес не работает: если проверка их не нашла —
