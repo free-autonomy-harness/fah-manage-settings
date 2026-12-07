@@ -8,20 +8,26 @@ name: manage / harness-edit-merge
 #
 # Двойной гейт:
 #   1. независимый LLM-ревьюер в harness-verify поставил check run
-#      `meta-review` на head SHA PR с conclusion success;
+#      `meta-review` на head SHA PR с conclusion success, причём check run
+#      создан App ревьюера (секрет REVIEWER_APP_ID — merger аутентифицирует
+#      вердикт по App id и отклоняет чужие/анонимные check runs);
 #   2. guard merger'а: label `harness:meta-edit`, ровно один файл из
-#      allow-list мета-редактора, kill switch HARNESS_META_EDIT_PAUSE != true.
+#      allow-list мета-редактора (literal exact path, textual-правка),
+#      kill switch HARNESS_META_EDIT_PAUSE != true.
 #
 # Обход branch protection возможен, потому что у Admin App есть
 # `Administration: write`, а в целевых репо `enforce_admins=false`.
+#
+# Hardening (security review P-H2.7c):
+#   * M-02: input `repo` удалён — target repo захардкожен; запуск разрешён
+#     только оператору (actor-гейт по var HARNESS_OPERATOR, fail-closed);
+#   * M-02/n-02: concurrency без сырых inputs — один общий serialization-
+#     group для всех meta-edit merge'ей;
+#   * B-01: вердикт ревьюера аутентифицируется по App id (REVIEWER_APP_ID),
+#     preflight проверяет, что это не merger App.
 on:
   workflow_dispatch:
     inputs:
-      repo:
-        description: "owner/name work-репозитория (по умолчанию free-autonomy-harness/harness-work)"
-        required: false
-        type: string
-        default: "free-autonomy-harness/harness-work"
       pr:
         description: "номер PR мета-редактора"
         required: true
@@ -30,8 +36,10 @@ on:
 permissions:
   contents: read
 
+# Один merge meta-edit за раз: admin-bypass merge не должен идти параллельно
+# (включая два разных PR). Без сырых inputs (n-02).
 concurrency:
-  group: manage-harness-edit-merge-${{ inputs.repo }}-${{ inputs.pr }}
+  group: manage-harness-edit-merge
   cancel-in-progress: false
 
 jobs:
@@ -47,8 +55,42 @@ jobs:
         with:
           python-version: "3.12"
 
+      # M-02: actor-гейт. Run разрешён только оператору, чей логин записан в
+      # repo/org variable HARNESS_OPERATOR. Переменная не задана или не
+      # совпадает → шаг падает, merge не выполняется (fail-closed, и это
+      # видно красным, а не тихим skip).
+      - name: Operator gate
+        env:
+          OPERATOR: ${{ vars.HARNESS_OPERATOR }}
+          ACTOR: ${{ github.actor }}
+        run: |
+          if [ -z "$OPERATOR" ]; then
+            echo "::error::var HARNESS_OPERATOR не задана — actor-гейт fail-closed: задайте логин оператора в переменной репозитория/организации"
+            exit 1
+          fi
+          if [ "$ACTOR" != "$OPERATOR" ]; then
+            echo "::error::actor '$ACTOR' не является оператором ('$OPERATOR') — запуск harness-edit-merge запрещён"
+            exit 1
+          fi
+
+      # B-01/M-03 preflight: reviewer App id задан и это НЕ merger App.
+      - name: Preflight reviewer App id
+        env:
+          MERGE_APP_ID: ${{ secrets.MANAGE_APP_ID }}
+          REVIEW_APP_ID: ${{ secrets.REVIEWER_APP_ID }}
+        run: |
+          if [ -z "$REVIEW_APP_ID" ]; then
+            echo "::error::secret REVIEWER_APP_ID не задан — вердикт meta-review нельзя аутентифицировать (B-01)"
+            exit 1
+          fi
+          if [ -n "$MERGE_APP_ID" ] && [ "$REVIEW_APP_ID" = "$MERGE_APP_ID" ]; then
+            echo "::error::REVIEWER_APP_ID совпадает с MANAGE_APP_ID — reviewer и merger должны быть разными App"
+            exit 1
+          fi
+
       # Намеренно БЕЗ permission-*: токен берёт все права установки App
       # (Administration: write нужен, чтобы обойти branch protection).
+      # `repositories` сужает токен до целевого репо (M-03, частично).
       - name: Admin App token
         id: app
         uses: actions/create-github-app-token@v2
@@ -56,20 +98,27 @@ jobs:
           app-id: ${{ secrets.MANAGE_APP_ID }}
           private-key: ${{ secrets.MANAGE_APP_PRIVATE_KEY }}
           owner: ${{ github.repository_owner }}
+          repositories: harness-work
 
       - name: Merge meta-edit PR
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
-          MERGE_REPO: ${{ inputs.repo }}
+          # M-02: target repo зафиксирован, input `repo` удалён.
+          MERGE_REPO: free-autonomy-harness/harness-work
           MERGE_PR: ${{ inputs.pr }}
           # Kill switch: repo variable репозитория настроек. Пусто = не задана;
           # дополнительно merger проверяет переменную в целевом репозитории.
           META_EDIT_PAUSE: ${{ vars.HARNESS_META_EDIT_PAUSE }}
+          # B-01: числовой ID GitHub App независимого ревьюера (harness-verify).
+          META_REVIEW_APP_ID: ${{ secrets.REVIEWER_APP_ID }}
+          MERGE_APP_ID: ${{ secrets.MANAGE_APP_ID }}
         run: |
           python3 scripts/harness_edit_merge.py \
             --repo "$MERGE_REPO" \
             --pr "$MERGE_PR" \
             --pause-value "$META_EDIT_PAUSE" \
+            --review-app-id "$META_REVIEW_APP_ID" \
+            --manage-app-id "$MERGE_APP_ID" \
             --out harness-edit-merge-result.json
 
       - name: Append result to step summary
