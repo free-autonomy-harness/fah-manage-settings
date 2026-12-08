@@ -210,7 +210,8 @@ Repository permissions → `Pull requests: read & write`, `Checks: read & write`
 ## Создание репо под задачу: `manage / repo-new`
 
 Workflow `.github/workflows/repo-new.yml` запускается только вручную. Инпуты:
-`mode` (`test`, `create`, `delete`), `name`, `alias`, `description`, `private`
+`mode` (`test`, `create`, `delete`), `name`, `alias`, `template`
+(`vite` — по умолчанию, `leaf` — служебный лист), `description`, `private`
 (по умолчанию `true`). Он чекаутит `harness-core` в `core-checkout` и вызывает
 `scripts/repo_bootstrap.py`; библиотека создания репо находится в core
 (`core-checkout/scripts/repo_new.py`) и подключается через `--core-scripts`.
@@ -219,6 +220,7 @@ Workflow `.github/workflows/repo-new.yml` запускается только в
 |---|---|
 | `test` | Смоук: создаёт приватный `harness-test-<UTC-timestamp>`, ставит лейблы `harness:task`, `harness:backlog`, `harness:active`, переменную `HARNESS_TARGET` и issue «Harness: тест создания репо», затем удаляет репозиторий тем же токеном. При ошибке в середине репозиторий всё равно удаляется: сироты `harness-test-*` в org не остаются. Ошибка — exit 1 |
 | `create` | Рабочее репо под задачу. Обязательны `name` и `alias`; имя валидируется библиотекой core. План `plan_repo_bootstrap` печатается в лог, затем создаётся репозиторий и применяются шаги плана: settings (`PATCH /repos/{full}`) → labels → variables → первое issue. **Первое issue создаётся в `harness-core`** с `harness:task` и `target:<alias>`, а не в новом target-репо: dispatcher читает очередь только в core. Репозиторий не удаляется |
+| `create` + `template=leaf` | Служебный лист (хроника, интеграции): репозиторий **public** с `auto_init` (default-ветка с README) + Pages «Deploy from a branch» (ветка `main`, путь `/`). Без первого issue, без target-лейблов/variables и без манифеста `core/targets/<alias>.yml`: у листа нет очереди задач, контент публикуется только доверенными PR из core. `alias` необязателен, `private` игнорируется (лист публичный) |
 | `delete` | Удаляет репозиторий по `name` (`DELETE /repos/{org}/{name}`); префикс `org/` в имени отбрасывается. Используется для чистки сирот |
 
 Режим `test` — намеренное исключение: его временное smoke-issue создаётся во
@@ -234,7 +236,11 @@ scaffold fail-closed). Поэтому Done when первого issue — тол�
 Репо очереди задач задаёт сам план core (дефолт `<org>/harness-core`), а
 `apply_plan` берёт его из шага `first_issue` (`step["repo"]`). Если checkout
 core устарел (в `plan_repo_bootstrap` нет параметра `issue_repo`), bootstrap
-падает с понятной ошибкой, а не молча создаёт issue в target-репо.
+падает с понятной ошибкой, а не молча создаёт issue в target-репо. Для
+`template=leaf` проверки свои: checkout core без шаблона `leaf`, без
+`auto_init` в `create_repo` и без метода `enable_pages_from_branch` —
+понятная ошибка до создания репозитория (иначе получился бы target-репо
+вместо листа или лист без default-ветки).
 
 Для создания/удаления и настроек нужны `administration: write`, для issue —
 `issues: write`. Переменные репозитория требуют отдельного репозиторного права

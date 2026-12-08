@@ -25,6 +25,14 @@ on:
         type: string
         required: false
         default: ""
+      template:
+        description: "Тип репо (mode=create): vite — target-репо под задачу; leaf — служебный лист (public + Pages «Deploy from a branch»)"
+        type: choice
+        options:
+          - vite
+          - leaf
+        default: vite
+        required: false
       description:
         description: "Описание репозитория (mode=create)"
         type: string
@@ -86,6 +94,7 @@ jobs:
           BOOTSTRAP_MODE: ${{ inputs.mode }}
           BOOTSTRAP_NAME: ${{ inputs.name }}
           BOOTSTRAP_ALIAS: ${{ inputs.alias }}
+          BOOTSTRAP_TEMPLATE: ${{ inputs.template }}
           BOOTSTRAP_DESCRIPTION: ${{ inputs.description }}
           BOOTSTRAP_PRIVATE: ${{ inputs.private }}
         run: |
@@ -96,6 +105,7 @@ jobs:
             --mode "$BOOTSTRAP_MODE" \
             --name "$BOOTSTRAP_NAME" \
             --alias "$BOOTSTRAP_ALIAS" \
+            --template "$BOOTSTRAP_TEMPLATE" \
             --description "$BOOTSTRAP_DESCRIPTION" \
             --private "$BOOTSTRAP_PRIVATE"
 

@@ -18,6 +18,11 @@
   создаётся в очереди harness (core), а не в новом репо: target-репо
   содержит только код/PR/SPEC, задачи живут в core
   (`<org>/harness-core` — дефолт плана).
+  `--template leaf` — служебный лист (хроника, интеграции): репо public с
+  auto_init (default-ветка с README) + Pages «Deploy from a branch»
+  (main, /). Без первого issue, без target-лейблов/variables и без
+  манифеста target'а; alias необязателен, `--private` игнорируется (лист
+  публичный).
 - `--mode delete` — удаление репо по имени (чистка сирот, например
   `harness-test-*`, оставшихся после упавшего смоука). Требует
   Administration: write.
@@ -99,7 +104,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default="",
         help="описание репозитория (mode=create; пусто — шаблон из core)",
     )
-    parser.add_argument("--template", default="vite", help="scaffold-шаблон (mode=create)")
+    parser.add_argument(
+        "--template",
+        default="vite",
+        help=(
+            "тип репо (mode=create): vite — target-репо под задачу; "
+            "leaf — служебный лист (public + Pages «Deploy from a branch»)"
+        ),
+    )
     parser.add_argument(
         "--private",
         default="false",
@@ -188,6 +200,37 @@ def supports_initial_commit(rn: Any) -> bool:
     SHA (тот самый живой баг). Падаем с понятной ошибкой, а не молча.
     """
     return callable(getattr(rn, "create_initial_commit", None))
+
+
+def supports_leaf_template(rn: Any) -> bool:
+    """Умеет ли библиотека core шаблон `leaf` (служебный лист).
+
+    Старый checkout core не знает шаблона leaf и молча построил бы vite-план
+    (target-репо с issue и лейблами) — ровно то, чего лист не должен иметь.
+    Тогда падаем с понятной ошибкой, а не создаём не то репо.
+    """
+    return str(getattr(rn, "TEMPLATE_LEAF", "")) == "leaf"
+
+
+def supports_auto_init(rn: Any) -> bool:
+    """Умеет ли клиент core создавать репо с auto_init (default-ветка сразу).
+
+    Leaf-репо требует auto_init: без него репо пустое и Pages «Deploy from
+    a branch» не включается (ветки нет). Старый checkout core — понятная
+    ошибка, а не молчаливый пустой лист.
+    """
+    try:
+        params = inspect.signature(rn.GitHub.create_repo).parameters
+    except (AttributeError, TypeError, ValueError):  # pragma: no cover
+        return False
+    if "auto_init" in params:
+        return True
+    return any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
+
+
+def supports_pages_branch(gh: Any) -> bool:
+    """Есть ли у клиента core включение Pages «Deploy from a branch»."""
+    return callable(getattr(gh, "enable_pages_from_branch", None))
 
 
 def put_variable_soft(
@@ -284,32 +327,73 @@ def run_create(
     target содержит код/PR/SPEC, задачи — только core. Репо очереди задаёт
     сам план core (дефолт `<org>/harness-core`), а apply_plan берёт его из
     шага `first_issue` (`step["repo"]`).
+
+    `--template leaf` — служебный лист (хроника, интеграции): репо public с
+    auto_init (default-ветка с README) + Pages «Deploy from a branch»
+    (main, /). Ни первого issue, ни target-лейблов/variables, ни манифеста
+    target'а; alias необязателен, `--private` игнорируется (лист публичный).
     """
     org = resolve_org(args)
     if not str(args.name or "").strip():
         raise BootstrapError("--name обязателен в --mode create")
-    if not str(args.alias or "").strip():
+    template = str(args.template or "").strip() or "vite"
+    alias = str(args.alias or "").strip()
+    if template != "leaf" and not alias:
         raise BootstrapError("--alias обязателен в --mode create")
     name = rn.validate_repo_name(args.name)
-    template = str(args.template or "").strip() or "vite"
     private = parse_private(args.private)
 
-    if not supports_issue_repo(rn):
-        raise BootstrapError(
-            "устаревший checkout core: scripts/repo_new.py без параметра "
-            "issue_repo — обновите core, иначе задача снова уйдёт в target-репо"
-        )
-    if not supports_initial_commit(rn):
-        raise BootstrapError(
-            "устаревший checkout core: scripts/repo_new.py без функции "
-            "create_initial_commit — обновите core, иначе репо останется "
-            "пустым (без default-ветки: protection/Pages → 404 «Branch not "
-            "found»)"
-        )
-    plan = rn.plan_repo_bootstrap(name, org=org, alias=args.alias, template=template)
+    if template == "leaf":
+        # Лист: проверки старого core — свои (issue_repo/initial_commit
+        # листу не нужны, зато нужны auto_init и шаг Pages).
+        if not supports_leaf_template(rn):
+            raise BootstrapError(
+                "устаревший checkout core: scripts/repo_new.py без шаблона "
+                "leaf — обновите core, иначе создался бы target-репо "
+                "(с issue и лейблами) вместо служебного листа"
+            )
+    else:
+        if not supports_issue_repo(rn):
+            raise BootstrapError(
+                "устаревший checkout core: scripts/repo_new.py без параметра "
+                "issue_repo — обновите core, иначе задача снова уйдёт в target-репо"
+            )
+        if not supports_initial_commit(rn):
+            raise BootstrapError(
+                "устаревший checkout core: scripts/repo_new.py без функции "
+                "create_initial_commit — обновите core, иначе репо останется "
+                "пустым (без default-ветки: protection/Pages → 404 «Branch not "
+                "found»)"
+            )
+    plan = rn.plan_repo_bootstrap(name, org=org, alias=alias, template=template)
     full_name = plan["full_name"]
     plan_steps = [step["id"] for step in plan["steps"]]
-    if "initial_commit" not in plan_steps:
+    plan_template = str(plan.get("template") or "")
+    if template == "leaf" and plan_template != "leaf":
+        raise BootstrapError(
+            "план core без шаблона leaf — обновите checkout core, иначе "
+            "создался бы target-репо вместо служебного листа"
+        )
+    if plan_template == "leaf":
+        if "pages_branch" not in plan_steps:
+            raise BootstrapError(
+                "план core без шага pages_branch — обновите checkout core, "
+                "иначе Pages листа не включатся"
+            )
+        if not supports_auto_init(rn):
+            raise BootstrapError(
+                "устаревший checkout core: scripts/repo_new.py без auto_init в "
+                "create_repo — обновите core, иначе лист останется без "
+                "default-ветки (Pages «Deploy from a branch» не включается)"
+            )
+        if not supports_pages_branch(gh):
+            raise BootstrapError(
+                "устаревший checkout core: scripts/repo_new.py без метода "
+                "enable_pages_from_branch — обновите core, иначе Pages листа "
+                "не включатся"
+            )
+        private = False  # лист публичный: его содержимое смотрит Pages
+    elif "initial_commit" not in plan_steps:
         raise BootstrapError(
             "план core без шага initial_commit — обновите checkout core, "
             "иначе репо останется без default-ветки (protection/Pages → "
@@ -327,21 +411,41 @@ def run_create(
     description = str(args.description or "").strip() or str(
         plan["steps"][0]["description"]
     )
-    gh.create_repo(name, description=description, private=private, org=org)
+    create_step = next(
+        (step for step in plan["steps"] if step["id"] == "create_repo"), {}
+    )
+    auto_init = bool(create_step.get("auto_init"))
+    if auto_init:
+        gh.create_repo(
+            name, description=description, private=private, org=org, auto_init=True
+        )
+    else:
+        gh.create_repo(name, description=description, private=private, org=org)
 
-    applied = apply_plan(gh, plan, state, include_initial_commit=True, rn=rn)
+    applied = apply_plan(
+        gh,
+        plan,
+        state,
+        include_initial_commit="initial_commit" in plan_steps,
+        rn=rn,
+    )
     state["labels"] = [item["name"] for item in applied["labels"]]
     state["variables"] = [item["name"] for item in applied["variables"]]
     state["issue"] = applied["issue"]
     state["issue_repo"] = applied["issue_repo"]
     state["initial_commit"] = applied["initial_commit"]
-    return {
+    if applied.get("pages"):
+        state["pages"] = applied["pages"]
+    result = {
         "repo": full_name,
         "issue": applied["issue"],
         "issue_repo": applied["issue_repo"],
         "plan_steps": plan_steps,
         "initial_commit": applied["initial_commit"],
     }
+    if applied.get("pages"):
+        result["pages"] = applied["pages"]
+    return result
 
 
 def run_delete(
@@ -374,13 +478,17 @@ def apply_plan(
 ) -> dict[str, Any]:
     """Применить план (кроме шага create_repo — репо создан выше).
 
-    Порядок как в плане: settings → initial_commit → labels → variables →
-    first_issue. `initial_commit` применяется только с флагом
+    Порядок как в плане: settings → initial_commit → pages_branch → labels
+    → variables → first_issue. `initial_commit` применяется только с флагом
     `include_initial_commit=True` (mode=create): README.md через Contents
     API создаёт default-ветку пустого репо — без неё protection и Pages
     получают 404 «Branch not found». В mode=test флаг не ставится, README
     не создаётся. Функция берётся из подключённой библиотеки core (`rn`);
     нет её или шага в плане — BootstrapError (старый checkout, fail-closed).
+
+    `pages_branch` (шаблон leaf) — Pages «Deploy from a branch»: ветка и
+    путь из шага; клиент core умеет `enable_pages_from_branch`, нет —
+    BootstrapError (старый checkout, fail-closed).
 
     Переменные — fail-soft: нет права Variables → пропуск с причиной
     (bootstrap не падает, недостающее право рапортует app-permissions).
@@ -388,10 +496,11 @@ def apply_plan(
     Issue создаётся в репо из шага `first_issue` (`step["repo"]`) — это
     очередь harness (core), а не новый target-репо: target содержит только
     код/PR/SPEC, задачи — только core. Fallback на target full_name —
-    только для старых планов без поля `repo` в шаге.
+    только для старых планов без поля `repo` в шаге. Плана без issue
+    (служебный лист) — issue не создаётся вовсе.
 
     Возвращает applied-сводку с initial_commit ('created'/'exists'),
-    результатами, номером issue и репо задачи.
+    результатами, номером issue, репо задачи и результатом Pages.
     """
     state = state if state is not None else {}
     full_name = plan["full_name"]
@@ -417,6 +526,22 @@ def apply_plan(
                 "без default-ветки"
             )
         initial_commit = str(rn.create_initial_commit(gh, full_name, step))
+    pages: str | None = None
+    pages_step = next(
+        (s for s in plan.get("steps", []) if s.get("id") == "pages_branch"), None
+    )
+    if pages_step is not None:
+        source = pages_step.get("source") or {}
+        branch = str(source.get("branch") or "main")
+        path = str(source.get("path") or "/")
+        enable = getattr(gh, "enable_pages_from_branch", None)
+        if not callable(enable):
+            raise BootstrapError(
+                "устаревший checkout core: scripts/repo_new.py без метода "
+                "enable_pages_from_branch — обновите core, иначе Pages листа "
+                "не включатся"
+            )
+        pages = str(enable(full_name, branch, path))
     labels = [
         {
             "name": item["name"],
@@ -440,18 +565,23 @@ def apply_plan(
         {},
     )
     issue = dict(plan.get("first_issue") or {})
-    for key in ("title", "body", "labels"):
-        if key in issue_step:
-            issue[key] = issue_step[key]
-    issue_repo = str(issue_step.get("repo") or full_name).strip() or full_name
-    payload = gh.create_issue(
-        issue_repo, issue["title"], issue["body"], labels=issue.get("labels") or []
-    )
+    issue_number = 0
+    issue_repo = ""
+    if issue_step or issue:
+        for key in ("title", "body", "labels"):
+            if key in issue_step:
+                issue[key] = issue_step[key]
+        issue_repo = str(issue_step.get("repo") or full_name).strip() or full_name
+        payload = gh.create_issue(
+            issue_repo, issue["title"], issue["body"], labels=issue.get("labels") or []
+        )
+        issue_number = int(payload.get("number") or 0)
     return {
         "initial_commit": initial_commit,
+        "pages": pages,
         "labels": labels,
         "variables": variables,
-        "issue": int(payload.get("number") or 0),
+        "issue": issue_number,
         "issue_repo": issue_repo,
     }
 

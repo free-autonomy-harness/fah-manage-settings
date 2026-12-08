@@ -32,11 +32,15 @@ WORKFLOW = ROOT / ".github" / "workflows" / "repo-new.yml"
 
 # ------------------------------------------------------------------ fakes
 class FakeRepoNew(types.SimpleNamespace):
-    """Модуль-двойка core: помнит, какой issue_repo передан в план."""
+    """Модуль-двойка core: помнит, какой issue_repo/template передан в план."""
 
     @property
     def issue_repo_seen(self) -> str:
         return str(self.holder.get("issue_repo") or "")
+
+    @property
+    def template_seen(self) -> str:
+        return str(self.holder.get("template") or "")
 
 
 def fake_repo_new() -> FakeRepoNew:
@@ -63,6 +67,38 @@ def fake_repo_new() -> FakeRepoNew:
         template: str = "vite",
         issue_repo: str = "",
     ) -> dict:
+        holder["template"] = template
+        if template == "leaf":
+            # Служебный лист: public + auto_init + Pages «Deploy from a
+            # branch»; без issue, лейблов и variables.
+            return {
+                "name": name,
+                "full_name": f"{org}/{name}",
+                "org": org,
+                "alias": alias or name,
+                "template": "leaf",
+                "issue_repo": "",
+                "steps": [
+                    {
+                        "id": "create_repo",
+                        "summary": "Создать репозиторий (public, auto_init)",
+                        "repo": f"{org}/{name}",
+                        "description": "leaf description",
+                        "private": False,
+                        "auto_init": True,
+                    },
+                    {
+                        "id": "pages_branch",
+                        "summary": "Pages: Deploy from a branch",
+                        "repo": f"{org}/{name}",
+                        "source": {"branch": "main", "path": "/"},
+                    },
+                ],
+                "labels": [],
+                "variables": [],
+                "first_issue": {},
+                "initial_commit": {},
+            }
         description = f"desc {alias} {template}"
         # Как в core: очередь задач — core, target-репо только код/PR/SPEC.
         issue_repo = issue_repo or f"{org}/harness-core"
@@ -145,6 +181,7 @@ def fake_repo_new() -> FakeRepoNew:
         LABELS=[dict(x) for x in labels],
         GitHub=FakeGH,
         holder=holder,
+        TEMPLATE_LEAF="leaf",
     )
 
 
@@ -154,10 +191,18 @@ class FakeGH:
     def __init__(self, token: str | None = None) -> None:
         self.token = token
         self.calls: list[tuple] = []
+        self.auto_inits: list[bool] = []
 
-    def create_repo(self, name, *, description="", private=False, org=""):
+    def create_repo(
+        self, name, *, description="", private=False, org="", auto_init=False
+    ):
         self.calls.append(("create_repo", name, description, private, org))
+        self.auto_inits.append(auto_init)
         return {"full_name": f"{org}/{name}"}
+
+    def enable_pages_from_branch(self, full_name, branch="main", path="/"):
+        self.calls.append(("pages", full_name, branch, path))
+        return "created"
 
     def get_repo(self, full_name):
         self.calls.append(("get_repo", full_name))
@@ -494,6 +539,115 @@ class RunCreateModeTest(unittest.TestCase):
         self.assertFalse([c for c in self.gh.calls if c[0] == "create_repo"])
 
 
+class LeafTemplateTest(unittest.TestCase):
+    """template=leaf: служебный лист — public + auto_init + Pages, без issue."""
+
+    def setUp(self) -> None:
+        self.gh = FakeGH()
+        self.rn = fake_repo_new()
+
+    def run_leaf(self, *extra: str) -> dict:
+        return run_mode(
+            "create",
+            self.gh,
+            self.rn,
+            "--name",
+            "harness-chronicle",
+            "--template",
+            "leaf",
+            *extra,
+        )
+
+    def test_template_is_passed_to_core_plan(self) -> None:
+        self.run_leaf("--alias", "chronicle")
+        self.assertEqual(self.rn.template_seen, "leaf")
+
+    def test_plan_steps_are_create_repo_and_pages(self) -> None:
+        result = self.run_leaf("--alias", "chronicle")
+        self.assertEqual(result["plan_steps"], ["create_repo", "pages_branch"])
+
+    def test_repo_created_public_with_auto_init(self) -> None:
+        self.run_leaf("--alias", "chronicle")
+        create = self.gh.calls[0]
+        self.assertEqual(create[0], "create_repo")
+        self.assertIs(create[3], False)  # private=False — лист публичный
+        self.assertEqual(self.gh.auto_inits, [True])
+
+    def test_private_flag_is_ignored_for_leaf(self) -> None:
+        # Лист публичный по плану: --private не должен делать его приватным.
+        self.run_leaf("--alias", "chronicle", "--private", "true")
+        self.assertIs(self.gh.calls[0][3], False)
+
+    def test_pages_branch_applied_with_main_root(self) -> None:
+        self.run_leaf("--alias", "chronicle")
+        pages = [c for c in self.gh.calls if c[0] == "pages"]
+        self.assertEqual(pages, [("pages", "acme/harness-chronicle", "main", "/")])
+
+    def test_no_labels_variables_or_issue(self) -> None:
+        # У листа нет очереди задач: ни лейблов, ни variables, ни issue.
+        result = self.run_leaf("--alias", "chronicle")
+        self.assertFalse(
+            [c for c in self.gh.calls if c[0] in ("label", "variable", "issue")]
+        )
+        self.assertEqual(result["issue"], 0)
+        self.assertEqual(result["issue_repo"], "")
+
+    def test_no_initial_commit_put_for_leaf(self) -> None:
+        # default-ветку создаёт сам GitHub (auto_init) — README через
+        # Contents API не кладём.
+        result = self.run_leaf("--alias", "chronicle")
+        self.assertFalse([c for c in self.gh.calls if c[0] == "put"])
+        self.assertIsNone(result["initial_commit"])
+
+    def test_alias_is_optional_for_leaf(self) -> None:
+        result = self.run_leaf()
+        self.assertEqual(result["repo"], "acme/harness-chronicle")
+
+    def test_missing_alias_still_rejected_for_vite(self) -> None:
+        with self.assertRaisesRegex(rb.BootstrapError, "--alias"):
+            run_mode("create", self.gh, self.rn, "--name", "app-vite")
+
+    def test_old_core_without_leaf_template_is_rejected(self) -> None:
+        # Старый checkout core не знает шаблона leaf: без проверки создался
+        # бы target-репо (с issue и лейблами) вместо листа.
+        old = fake_repo_new()
+        del old.TEMPLATE_LEAF
+        with self.assertRaisesRegex(rb.BootstrapError, "leaf"):
+            self.run_leaf_with(old, "--alias", "chronicle")
+        self.assertFalse([c for c in self.gh.calls if c[0] == "create_repo"])
+
+    def test_old_core_without_pages_method_is_rejected(self) -> None:
+        class LegacyGH(FakeGH):
+            enable_pages_from_branch = None
+
+        gh = LegacyGH()
+        with self.assertRaisesRegex(rb.BootstrapError, "enable_pages_from_branch"):
+            run_mode(
+                "create",
+                gh,
+                self.rn,
+                "--name",
+                "harness-chronicle",
+                "--template",
+                "leaf",
+                "--alias",
+                "chronicle",
+            )
+        self.assertFalse([c for c in gh.calls if c[0] == "create_repo"])
+
+    def run_leaf_with(self, rn, *extra: str) -> dict:
+        return run_mode(
+            "create",
+            self.gh,
+            rn,
+            "--name",
+            "harness-chronicle",
+            "--template",
+            "leaf",
+            *extra,
+        )
+
+
 class InitialCommitApplyTest(unittest.TestCase):
     """initial_commit применяется только в mode=create — до labels/issue."""
 
@@ -625,6 +779,55 @@ class RealCoreInitialCommitTest(unittest.TestCase):
         applied = rb.apply_plan(gh, self.plan)
         self.assertIsNone(applied["initial_commit"])
         self.assertFalse([c for c in gh.calls if c[0] == "put"])
+
+
+@unittest.skipUnless(CORE_PRESENT, f"нет {CORE_SCRIPTS}")
+class RealCoreLeafTest(unittest.TestCase):
+    """Настоящая библиотека core: план leaf применяется без сети."""
+
+    def setUp(self) -> None:
+        self.rn = rb.load_repo_module(CORE_SCRIPTS)
+        self.plan = self.rn.plan_repo_bootstrap(
+            "harness-chronicle", org="acme", alias="chronicle", template="leaf"
+        )
+
+    def test_real_leaf_plan_has_two_steps(self) -> None:
+        self.assertEqual(
+            [s["id"] for s in self.plan["steps"]], ["create_repo", "pages_branch"]
+        )
+
+    def test_real_leaf_apply_enables_pages_and_skips_issue(self) -> None:
+        gh = FakeGH()
+        applied = rb.apply_plan(gh, self.plan)
+        self.assertEqual(applied["pages"], "created")
+        self.assertEqual(applied["issue"], 0)
+        self.assertEqual(applied["issue_repo"], "")
+        self.assertFalse([c for c in gh.calls if c[0] == "issue"])
+        pages = next(c for c in gh.calls if c[0] == "pages")
+        self.assertEqual(pages[1:], ("acme/harness-chronicle", "main", "/"))
+
+    def test_real_core_leaf_run_create_end_to_end(self) -> None:
+        # Настоящий план core + CLI manage-settings: репо public с auto_init,
+        # Pages из ветки, ни issue, ни лейблов, ни variables.
+        gh = FakeGH()
+        args = rb.parse_args([
+            "--mode", "create",
+            "--org", "acme",
+            "--name", "harness-chronicle",
+            "--template", "leaf",
+        ])
+        state: dict = {}
+        result = rb.run_create(args, gh, self.rn, state)
+        self.assertEqual(result["repo"], "acme/harness-chronicle")
+        self.assertEqual(result["plan_steps"], ["create_repo", "pages_branch"])
+        self.assertEqual(result["pages"], "created")
+        self.assertEqual(result["issue"], 0)
+        self.assertEqual(result["issue_repo"], "")
+        self.assertIs(gh.calls[0][3], False)  # public
+        self.assertEqual(gh.auto_inits, [True])
+        self.assertFalse(
+            [c for c in gh.calls if c[0] in ("label", "variable", "issue", "put")]
+        )
 
 
 class ApplyPlanTest(unittest.TestCase):
@@ -784,6 +987,13 @@ class WorkflowYamlTest(unittest.TestCase):
         for key in ("name", "alias", "description"):
             self.assertEqual(inputs[key]["type"], "string")
 
+    def test_dispatch_input_template(self) -> None:
+        # Тип репо: vite (target-репо под задачу) или leaf (служебный лист).
+        inputs = self.dispatch["inputs"]
+        self.assertEqual(inputs["template"]["type"], "choice")
+        self.assertEqual(inputs["template"]["options"], ["vite", "leaf"])
+        self.assertEqual(inputs["template"]["default"], "vite")
+
     def test_concurrency_and_timeout(self) -> None:
         self.assertEqual(self.doc["concurrency"]["group"], "manage-repo-new")
         self.assertIs(self.doc["concurrency"]["cancel-in-progress"], False)
@@ -814,6 +1024,16 @@ class WorkflowYamlTest(unittest.TestCase):
         self.assertEqual(len(runs), 1)
         self.assertIn("--core-scripts core-checkout/scripts", runs[0]["run"])
         self.assertIn("GH_TOKEN", runs[0]["env"])
+
+    def test_run_step_passes_template_from_env(self) -> None:
+        # Инпут template идёт в env (без интерполяции в run) и пробрасывается
+        # в CLI: --template "$BOOTSTRAP_TEMPLATE".
+        runs = [s for s in self.job["steps"]
+                if "run" in s and "repo_bootstrap.py" in s["run"]]
+        self.assertEqual(len(runs), 1)
+        run = runs[0]
+        self.assertEqual(run["env"]["BOOTSTRAP_TEMPLATE"], "${{ inputs.template }}")
+        self.assertIn('--template "$BOOTSTRAP_TEMPLATE"', run["run"])
 
     def test_result_uploaded_always(self) -> None:
         uploads = [s for s in self.job["steps"]
