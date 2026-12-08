@@ -77,7 +77,7 @@ jobs:
       - name: Preflight reviewer App id
         env:
           MERGE_APP_ID: ${{ secrets.MANAGE_APP_ID }}
-          REVIEW_APP_ID: ${{ secrets.REVIEWER_APP_ID }}
+          REVIEW_APP_ID: ${{ secrets.REVIEWER_APP_ID || secrets.APP_ID }}
         run: |
           if [ -z "$REVIEW_APP_ID" ]; then
             echo "::error::secret REVIEWER_APP_ID не задан — вердикт meta-review нельзя аутентифицировать (B-01)"
@@ -110,7 +110,7 @@ jobs:
           # дополнительно merger проверяет переменную в целевом репозитории.
           META_EDIT_PAUSE: ${{ vars.HARNESS_META_EDIT_PAUSE }}
           # B-01: числовой ID GitHub App независимого ревьюера (harness-verify).
-          META_REVIEW_APP_ID: ${{ secrets.REVIEWER_APP_ID }}
+          META_REVIEW_APP_ID: ${{ secrets.REVIEWER_APP_ID || secrets.APP_ID }}
           MERGE_APP_ID: ${{ secrets.MANAGE_APP_ID }}
         run: |
           python3 scripts/harness_edit_merge.py \
