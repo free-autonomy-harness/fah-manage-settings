@@ -83,6 +83,13 @@ repositories:
       enforce_admins: false
       allow_force_pushes: false
       allow_deletions: false
+  # P4.4: homepage = Pages URL для сайтов (fain и хроника публикуются из ветки).
+  - repo: free-autonomy-harness/harness-fain
+    branch: main
+    homepage: https://free-autonomy-harness.github.io/harness-fain/
+  - repo: free-autonomy-harness/harness-chronicle
+    branch: main
+    homepage: https://free-autonomy-harness.github.io/harness-chronicle/
 
 # Соответствие alias из target:<alias> / [alias] и репозитория.
 targets:

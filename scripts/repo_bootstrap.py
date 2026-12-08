@@ -415,12 +415,17 @@ def run_create(
         (step for step in plan["steps"] if step["id"] == "create_repo"), {}
     )
     auto_init = bool(create_step.get("auto_init"))
+    homepage = f"https://{org}.github.io/{name}/" if org else ""
     if auto_init:
         gh.create_repo(
-            name, description=description, private=private, org=org, auto_init=True
+            name, description=description, private=private, org=org,
+            auto_init=True, homepage=homepage,
         )
     else:
-        gh.create_repo(name, description=description, private=private, org=org)
+        gh.create_repo(
+            name, description=description, private=private, org=org,
+            homepage=homepage,
+        )
 
     applied = apply_plan(
         gh,

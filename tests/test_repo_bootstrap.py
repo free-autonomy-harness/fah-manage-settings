@@ -194,10 +194,13 @@ class FakeGH:
         self.auto_inits: list[bool] = []
 
     def create_repo(
-        self, name, *, description="", private=False, org="", auto_init=False
+        self, name, *, description="", private=False, org="", auto_init=False,
+        homepage="",
     ):
         self.calls.append(("create_repo", name, description, private, org))
         self.auto_inits.append(auto_init)
+        self.homepages = getattr(self, "homepages", [])
+        self.homepages.append(homepage)
         return {"full_name": f"{org}/{name}"}
 
     def enable_pages_from_branch(self, full_name, branch="main", path="/"):

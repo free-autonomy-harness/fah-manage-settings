@@ -224,6 +224,43 @@ def apply_pages(api: GitHub, manifest: dict[str, Any]) -> int:
     return changed
 
 
+def apply_homepage(api: GitHub, manifest: dict[str, Any]) -> int:
+    """P4.4: homepage репозитория = ссылка на его GitHub Pages (для сайтов).
+
+    Явный `homepage` в манифесте приоритетен; иначе выводится из
+    `pages.enabled` как `https://<owner>.github.io/<repo>/`. Идемпотентно:
+    PATCH только при расхождении.
+    """
+    owner = str(manifest.get("owner") or "")
+    changed = 0
+    for entry in manifest["repositories"]:
+        repo = str(entry["repo"])
+        name = repo.rsplit("/", 1)[-1]
+        pages = entry.get("pages") or {}
+        explicit = str(entry.get("homepage") or "").strip()
+        if not explicit and not (isinstance(pages, dict) and _enabled(pages)):
+            continue
+        expected = explicit or (f"https://{owner}.github.io/{name}/" if owner else "")
+        if not expected:
+            continue
+        try:
+            current = api.get(f"/repos/{repo}")
+        except GitHubError as exc:
+            log(f"homepage skipped: {repo}: {exc}")
+            continue
+        if str(current.get("homepage") or "") == expected:
+            log(f"homepage ok: {repo}")
+            continue
+        try:
+            api.patch(f"/repos/{repo}", {"homepage": expected})
+        except GitHubError as exc:
+            log(f"homepage skipped: {repo}: {exc}")
+            continue
+        changed += 1
+        log(f"homepage applied: {repo} -> {expected}")
+    return changed
+
+
 def target_alias(manifest: dict[str, Any], issue: dict[str, Any]) -> str | None:
     prefix = str(manifest.get("target_label_prefix", "target:"))
     for label in issue.get("labels", []):
@@ -318,11 +355,12 @@ def main(argv: list[str] | None = None) -> int:
 
     changed = 0 if args.no_protection else apply_protection(api, manifest)
     pages_changed = 0 if args.no_pages else apply_pages(api, manifest)
+    homepage_changed = 0 if args.only_pages else apply_homepage(api, manifest)
     created, skipped = (0, 0) if args.only_pages else task_branches(api, manifest)
     removed = 0 if args.only_pages else cleanup_branches(api, manifest)
     log(
-        f"done: protection={changed} pages={pages_changed} branches_created={created} "
-        f"skipped={skipped} cleaned={removed}"
+        f"done: protection={changed} pages={pages_changed} homepage={homepage_changed} "
+        f"branches_created={created} skipped={skipped} cleaned={removed}"
     )
     return 0
 
