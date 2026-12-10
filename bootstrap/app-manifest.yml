@@ -19,7 +19,7 @@ redirect_url: https://github.com/free-autonomy-harness/manage-settings
 #   GET /installation для installation-токена НЕ существует (404) — именно
 #   поэтому источник факта — JWT (плюс практические пробы как запасной).
 
-# Выданные App права (ожидаемые). Реально выдано в UI на 2026-12-05:
+# Ожидаемые App права. Базовый набор выдан 2026-12-05:
 # "Read and write access to actions, actions variables, administration, code,
 #  issues, pages, and variables" + "Read access to metadata".
 # Право Variables (репозиторное) выдано 2026-12-04 и подтверждено фактом:
@@ -29,16 +29,18 @@ redirect_url: https://github.com/free-autonomy-harness/manage-settings
 # GitHub не отдаёт его там; поэтому проверка подтверждает variables практической
 # пробой, а не по карте.
 #
-# P-H2.7c добавляет два права, которых в App ещё нет (живой факт: run
-# 47566486105 — update-branch отвечал 403 "Must have admin rights"):
+# P-H2.7c: pull_requests/checks write подтверждены живыми прогонами
+# 2026-12-08 (merge мета-правки, run 48067435843); окончательный факт
+# снимает manage / app-permissions:
 #   * pull_requests: write — merge PR мета-редактора + update-branch (rebase);
 #   * checks: write       — ревьюер ставит check run `meta-review`, merger его
 #                           читает (write включает read; одного read мало —
 #                           живой факт run 47694129282: токен не выдавался).
 # Их нужно выдать владельцу руками в UI (Org -> Apps ->
 # free-autonomy-harness-settings -> Repository permissions: Pull requests:
-# read & write, Checks: read). До этого App-permissions проверка fail-closed
-# (missing), а merger meta-edit PR отказывается сливать PR с комментарием.
+# read & write, Checks: read & write). Факт подтверждает
+# manage / app-permissions; без write проверка fail-closed (missing), а
+# merger meta-edit PR не видит вердикт ревьюера.
 # Имена ключей — как в GitHub API карты прав установки: pull_requests, checks.
 default_permissions:
   administration: write
@@ -64,7 +66,9 @@ required_permissions:
   issues: write
   variables: write
   # P-H2.7c: без них доверенный merger meta-edit PR не может ни прочитать
-  # вердикт ревьюера, ни слить PR. Пока не выданы — проверка падает (fail-closed).
+  # вердикт ревьюера, ни слить PR. Оба права выданы и подтверждены живыми
+  # прогонами 2026-12-08; факт добирает manage / app-permissions (fail-closed,
+  # если карта установки разойдётся с манифестом).
   pull_requests: write
   checks: write
 
@@ -74,7 +78,7 @@ permission_usage:
   contents: "чтение кода, ветки, коммиты, PR"
   issues: "issue в новом репо, комментарии в дневник harness-core#15"
   variables: "переменные репо (PUT /repos/{repo}/actions/variables) — отдельное право!"
-  pull_requests: "merge PR мета-редактора (P-H2.7c) и update-branch (rebase) в spec-merge; пока не выдано в UI — 403 (живой run 47566486105), тогда spec-merge закрывает SPEC-PR бота как устаревший. Выдать: Org -> Apps -> free-autonomy-harness-settings -> Pull requests: read & write (разовый шаг владельца)"
+  pull_requests: "merge PR мета-редактора (P-H2.7c) и update-branch (rebase) в spec-merge; выдано и подтверждено живым прогоном (run 47627002710)"
   checks: "ревьюер ставит check run `meta-review` на head SHA (P-H2.7b), merger читает его перед merge (P-H2.7c); нужен Checks: write (read недостаточно — живой run 47694129282: токен не выдавался), без права merger не видит вердикт и не сливает PR (fail-closed)"
   actions: "запуск workflow, артефакты, отмена прогонов"
   pages: "build_type=workflow для Pages (P0.2), статус сборки"
