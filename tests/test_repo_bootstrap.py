@@ -185,6 +185,15 @@ def fake_repo_new() -> FakeRepoNew:
     )
 
 
+class FakeRepoError(RuntimeError):
+    """Ошибка GitHub API-двойки: статус/тело как у core.RepoError."""
+
+    def __init__(self, message: str, *, status: int = 0, body: str = "") -> None:
+        super().__init__(message)
+        self.status = status
+        self.body = body
+
+
 class FakeGH:
     """GitHub-клиент-двойка: только запись вызовов, сети нет."""
 
@@ -192,14 +201,23 @@ class FakeGH:
         self.token = token
         self.calls: list[tuple] = []
         self.auto_inits: list[bool] = []
+        self.homepages: list[str] = []
+        # Идемпотентный exists-режим: имя → ошибка create_repo, payload
+        # существующего репо и его ветки.
+        self.create_errors: dict[str, Exception] = {}
+        self.existing: dict[str, dict] = {}
+        self.branches: dict[str, list] = {}
 
     def create_repo(
         self, name, *, description="", private=False, org="", auto_init=False,
         homepage="",
     ):
+        error = self.create_errors.get(name)
+        if error is not None:
+            self.calls.append(("create_repo", name, description, private, org))
+            raise error
         self.calls.append(("create_repo", name, description, private, org))
         self.auto_inits.append(auto_init)
-        self.homepages = getattr(self, "homepages", [])
         self.homepages.append(homepage)
         return {"full_name": f"{org}/{name}"}
 
@@ -209,7 +227,16 @@ class FakeGH:
 
     def get_repo(self, full_name):
         self.calls.append(("get_repo", full_name))
+        if full_name in self.existing:
+            return dict(self.existing[full_name])
         return {"default_branch": "main"}
+
+    def get(self, path):
+        self.calls.append(("get", path))
+        match = re.match(r"^/repos/([^/]+/[^/]+)/branches", path)
+        if match:
+            return list(self.branches.get(match.group(1), []))
+        return {}
 
     def ensure_label(self, full_name, name, color, description=""):
         self.calls.append(("label", full_name, name, color))
@@ -382,6 +409,7 @@ class RunCreateModeTest(unittest.TestCase):
             "--name", "app-vite", "--alias", "vite-app",
         )
         self.assertEqual(result["repo"], "acme/app-vite")
+        self.assertEqual(result["repo_status"], "created")
         self.assertEqual(result["issue"], 7)
         self.assertEqual(
             result["plan_steps"],
@@ -395,6 +423,21 @@ class RunCreateModeTest(unittest.TestCase):
             ],
         )
         self.assertEqual(result["initial_commit"], "created")
+
+    def test_fresh_create_marks_repo_created(self) -> None:
+        # Обычное создание не задето exists-режимом: status created, никаких
+        # homepage-PATCH (homepage ушёл в create_repo) и есть initial_commit.
+        result = run_mode("create", self.gh, self.rn,
+                          "--name", "app-vite", "--alias", "vite-app")
+        self.assertEqual(result["repo_status"], "created")
+        self.assertNotIn("homepage", result)
+        self.assertEqual(result["initial_commit"], "created")
+        homepage_patches = [
+            c for c in self.gh.calls
+            if c[0] == "settings" and c[1] == "/repos/acme/app-vite"
+            and c[2] == ("homepage",)
+        ]
+        self.assertFalse(homepage_patches)
 
     def test_labels_and_variables_applied_from_plan(self) -> None:
         run_mode("create", self.gh, self.rn,
@@ -785,6 +828,54 @@ class RealCoreInitialCommitTest(unittest.TestCase):
 
 
 @unittest.skipUnless(CORE_PRESENT, f"нет {CORE_SCRIPTS}")
+class RealCoreRepoExistsTest(unittest.TestCase):
+    """Настоящий core.RepoError: 422 exists распознаётся и не роняет run."""
+
+    def setUp(self) -> None:
+        self.rn = rb.load_repo_module(CORE_SCRIPTS)
+
+    def test_real_repo_error_422_exists_is_detected(self) -> None:
+        exc = self.rn.RepoError.api(
+            422,
+            '{"message": "Repository creation failed.", "errors": '
+            '[{"field": "name", "message": "name already exists on this account"}]}',
+            "u",
+        )
+        self.assertTrue(rb.repo_exists_error(exc))
+
+    def test_real_repo_error_other_422_is_not_exists(self) -> None:
+        exc = self.rn.RepoError.api(422, '{"message": "invalid name"}', "u")
+        self.assertFalse(rb.repo_exists_error(exc))
+
+    def test_real_core_422_exists_run_create_continues(self) -> None:
+        gh = FakeGH()
+        gh.create_errors["app-vite"] = self.rn.RepoError.api(
+            422,
+            '{"message": "Repository creation failed.", "errors": '
+            '[{"field": "name", "message": "name already exists on this account"}]}',
+            "u",
+        )
+        gh.existing["acme/app-vite"] = {
+            "name": "app-vite",
+            "full_name": "acme/app-vite",
+            "owner": {"login": "acme"},
+            "homepage": "https://acme.github.io/app-vite/",
+            "default_branch": "main",
+        }
+        gh.branches["acme/app-vite"] = [{"name": "main"}]
+        args = rb.parse_args([
+            "--mode", "create", "--org", "acme",
+            "--name", "app-vite", "--alias", "vite-app",
+        ])
+        state: dict = {}
+        result = rb.run_create(args, gh, self.rn, state)
+        self.assertEqual(result["repo_status"], "exists")
+        self.assertEqual(result["initial_commit"], "skipped: repo already exists")
+        self.assertEqual(result["issue"], 7)
+        self.assertEqual(state["repo_status"], "exists")
+
+
+@unittest.skipUnless(CORE_PRESENT, f"нет {CORE_SCRIPTS}")
 class RealCoreLeafTest(unittest.TestCase):
     """Настоящая библиотека core: план leaf применяется без сети."""
 
@@ -831,6 +922,156 @@ class RealCoreLeafTest(unittest.TestCase):
         self.assertFalse(
             [c for c in gh.calls if c[0] in ("label", "variable", "issue", "put")]
         )
+
+
+class RepoExistsIdempotencyTest(unittest.TestCase):
+    """Повторный repo-new: 422 «name already exists» → success, не падение."""
+
+    def setUp(self) -> None:
+        self.gh = FakeGH()
+        self.rn = fake_repo_new()
+        self.full_name = "acme/fah-integrations"
+        self.gh.create_errors["fah-integrations"] = FakeRepoError(
+            "GitHub API 422: name already exists on this account",
+            status=422,
+            body=(
+                '{"message": "Repository creation failed.", "errors": '
+                '[{"resource": "Repository", "field": "name", '
+                '"message": "name already exists on this account"}]}'
+            ),
+        )
+        self.gh.existing[self.full_name] = {
+            "name": "fah-integrations",
+            "full_name": self.full_name,
+            "owner": {"login": "acme"},
+            "homepage": f"https://acme.github.io/fah-integrations/",
+            "default_branch": "main",
+        }
+        self.gh.branches[self.full_name] = [{"name": "main"}]
+
+    def create(self, *extra: str) -> dict:
+        return run_mode(
+            "create",
+            self.gh,
+            self.rn,
+            "--name",
+            "fah-integrations",
+            "--alias",
+            "integrations",
+            *extra,
+        )
+
+    def test_exists_is_success_not_failure(self) -> None:
+        result = self.create()
+        self.assertEqual(result["repo"], self.full_name)
+        self.assertEqual(result["repo_status"], "exists")
+
+    def test_exists_logs_explicit_message(self) -> None:
+        err = io.StringIO()
+        with redirect_stderr(err):
+            self.create()
+        self.assertIn(
+            "repo already exists, continuing with idempotent settings",
+            err.getvalue(),
+        )
+
+    def test_exists_continues_idempotent_settings(self) -> None:
+        # После 422 идём дальше: settings PATCH, лейблы, variables, issue.
+        result = self.create()
+        kinds = [c[0] for c in self.gh.calls]
+        self.assertIn("settings", kinds)
+        self.assertIn("label", kinds)
+        self.assertIn("variable", kinds)
+        self.assertIn("issue", kinds)
+        self.assertEqual(result["issue"], 7)
+        self.assertEqual(result["issue_repo"], "acme/harness-core")
+
+    def test_existing_repo_with_branches_never_rewrites_code(self) -> None:
+        # README уже есть: Contents API PUT не делаем вовсе (без sha он
+        # упал бы 422, с sha затёр бы чужой файл).
+        result = self.create()
+        self.assertFalse([c for c in self.gh.calls if c[0] == "put"])
+        self.assertTrue(result["initial_commit"].startswith("skipped"))
+        self.assertIn("repo already exists", result["initial_commit"])
+
+    def test_existing_empty_repo_still_gets_initial_commit(self) -> None:
+        # Репо есть, но веток нет (прошлый запуск упал до README): README
+        # надо создать, иначе агент не сможет checkoutнуть base SHA.
+        self.gh.branches[self.full_name] = []
+        result = self.create()
+        puts = [c for c in self.gh.calls if c[0] == "put"]
+        self.assertEqual(len(puts), 1)
+        self.assertEqual(puts[0][2], f"/repos/{self.full_name}/contents/README.md")
+        self.assertEqual(result["initial_commit"], "created")
+
+    def test_existing_repo_unknown_branches_is_safe_skip(self) -> None:
+        # Ветки проверить не удалось — не рискуем затирать код.
+        def boom(path):
+            raise FakeRepoError("GitHub API 500", status=500)
+
+        self.gh.get = boom
+        result = self.create()
+        self.assertFalse([c for c in self.gh.calls if c[0] == "put"])
+        self.assertIn("branches unknown", result["initial_commit"])
+
+    def test_homepage_updated_for_existing_repo(self) -> None:
+        self.gh.existing[self.full_name]["homepage"] = ""
+        result = self.create()
+        self.assertEqual(result["homepage"], "updated")
+        patch = next(c for c in self.gh.calls if c[0] == "settings")
+        self.assertEqual(patch[1], f"/repos/{self.full_name}")
+        self.assertEqual(patch[2], ("homepage",))
+
+    def test_homepage_already_set_is_not_rewritten(self) -> None:
+        result = self.create()
+        self.assertEqual(result["homepage"], "exists")
+        self.assertFalse(
+            [
+                c
+                for c in self.gh.calls
+                if c[0] == "settings"
+                and c[1] == f"/repos/{self.full_name}"
+                and c[2] == ("homepage",)
+            ]
+        )
+
+    def test_other_owner_is_fail_closed(self) -> None:
+        self.gh.existing[self.full_name]["owner"] = {"login": "someone-else"}
+        with self.assertRaisesRegex(rb.BootstrapError, "fail-closed"):
+            self.create()
+        self.assertFalse(
+            [c for c in self.gh.calls if c[0] in ("label", "variable", "issue")]
+        )
+
+    def test_other_repo_name_is_fail_closed(self) -> None:
+        self.gh.existing[self.full_name]["name"] = "other-repo"
+        with self.assertRaisesRegex(rb.BootstrapError, "fail-closed"):
+            self.create()
+        self.assertFalse([c for c in self.gh.calls if c[0] == "label"])
+
+    def test_unreadable_repo_is_fail_closed(self) -> None:
+        def missing(full_name):
+            raise FakeRepoError("GitHub API 404", status=404, body="Not Found")
+
+        self.gh.get_repo = missing
+        with self.assertRaisesRegex(rb.BootstrapError, "не читается"):
+            self.create()
+        self.assertFalse([c for c in self.gh.calls if c[0] == "label"])
+
+    def test_422_that_is_not_name_exists_still_fails(self) -> None:
+        self.gh.create_errors["fah-integrations"] = FakeRepoError(
+            "GitHub API 422: invalid name", status=422, body='{"message": "invalid"}'
+        )
+        with self.assertRaises(FakeRepoError):
+            self.create()
+        self.assertFalse([c for c in self.gh.calls if c[0] == "label"])
+
+    def test_leaf_exists_continues_pages_without_issue(self) -> None:
+        result = self.create("--template", "leaf")
+        self.assertEqual(result["repo_status"], "exists")
+        pages = [c for c in self.gh.calls if c[0] == "pages"]
+        self.assertEqual(pages, [("pages", self.full_name, "main", "/")])
+        self.assertFalse([c for c in self.gh.calls if c[0] == "issue"])
 
 
 class ApplyPlanTest(unittest.TestCase):

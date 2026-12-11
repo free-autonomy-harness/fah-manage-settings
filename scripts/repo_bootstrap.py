@@ -14,7 +14,14 @@
   план из plan_repo_bootstrap (печатается в лог), применение settings/
   initial_commit (README.md через Contents API — создаёт default-ветку
   пустого репо; без неё protection/Pages дают 404 «Branch not found»),
-  labels/variables и первое issue. Репо не удаляется. Первое issue
+  labels/variables и первое issue. Репо не удаляется.
+  Повторный запуск идемпотентен: 422 «name already exists» не ошибка —
+  проверяем, что существующий репо наш (владелец/имя совпадают, иначе
+  fail-closed), пишем `repo already exists, continuing with idempotent
+  settings` и догоняем настройки (settings/homepage/Pages/labels/
+  variables) без перезаписи чужого кода: initial_commit не трогаем, если
+  в репо уже есть ветки. В результате `repo_status` различает
+  created/exists. Первое issue
   создаётся в очереди harness (core), а не в новом репо: target-репо
   содержит только код/PR/SPEC, задачи живут в core
   (`<org>/harness-core` — дефолт плана).
@@ -233,6 +240,93 @@ def supports_pages_branch(gh: Any) -> bool:
     return callable(getattr(gh, "enable_pages_from_branch", None))
 
 
+# ------------------------------------------------------------------ exists
+def repo_exists_error(exc: Exception) -> bool:
+    """Похоже ли исключение на 422 «name already exists» от GitHub.
+
+    POST /orgs/{org}/repos для занятого имени отвечает 422 с телом
+    `{"message": "Repository creation failed.", "errors": [{"field":
+    "name", "message": "name already exists on this account"}]}`. Прочие
+    422 (невалидное имя и т.п.) к этому случаю не относятся — их
+    пробрасываем, чтобы не «продолжать настройки» у несуществующего репо.
+    """
+    if int(getattr(exc, "status", 0) or 0) != 422:
+        return False
+    body = str(getattr(exc, "body", "") or str(exc)).lower().replace("_", " ")
+    return "already exist" in body
+
+
+def verify_existing_repo(
+    gh: Any, org: str, name: str, full_name: str
+) -> dict[str, Any]:
+    """Убедиться, что репо из 422-exists — ожидаемый target, а не чужой.
+
+    422 «name already exists» приходит и когда имя занято репозиторием
+    другого владельца (в аккаунте пользователя) — тогда продолжать
+    настройки нельзя: можно перезаписать чужой репо. Fail-closed:
+    сверяем owner.login и name с ожидаемыми, иначе BootstrapError.
+    Возвращает payload репозитория (для homepage/веток).
+    """
+    try:
+        repo = gh.get_repo(full_name) or {}
+    except Exception as exc:  # noqa: BLE001 — 404 и любая ошибка чтения
+        raise BootstrapError(
+            f"{full_name}: GitHub ответил 422 «name already exists», но "
+            f"репозиторий не читается ({str(exc)[:200]}) — имя занято не "
+            "нашим target'ом или токену он не виден; fail-closed, чужой "
+            "репозиторий не трогаем"
+        ) from exc
+    owner = str((repo.get("owner") or {}).get("login") or "").strip()
+    actual_name = str(repo.get("name") or "").strip()
+    if not owner:
+        raise BootstrapError(
+            f"{full_name}: 422 «name already exists», но ответ API без "
+            "owner — не можем подтвердить, что это наш target; fail-closed"
+        )
+    if owner.lower() != org.lower() or (
+        actual_name and actual_name.lower() != name.lower()
+    ):
+        raise BootstrapError(
+            f"{full_name}: 422 «name already exists», но существующий "
+            f"репозиторий — {owner}/{actual_name or '?'}, ожидался "
+            f"{full_name}; fail-closed, чужой репозиторий не перезаписываем"
+        )
+    return repo
+
+
+def repo_has_branches(gh: Any, full_name: str) -> bool | None:
+    """Есть ли в репо хотя бы одна ветка (None — проверить не удалось)."""
+    path = f"/repos/{full_name}/branches?per_page=1"
+    try:
+        getter = getattr(gh, "get", None)
+        if callable(getter):
+            branches = getter(path)
+        else:  # клиент без get() — универсальный request()
+            branches = gh.request("GET", path)
+    except Exception:  # noqa: BLE001 — проверка не критична (см. политику ниже)
+        return None
+    if isinstance(branches, list):
+        return bool(branches)
+    return None
+
+
+def initial_commit_skip_reason(gh: Any, full_name: str) -> str:
+    """Причина не трогать initial_commit в уже существующем репо ('' — можно).
+
+    Пустой репо (ни одной ветки) — дописываем README, как при создании.
+    Есть ветки — значит, в репо уже лежит чужой код: Contents API без sha
+    вернул бы 422 (sha wasn't supplied), с sha перезаписал бы чужой
+    README. Поэтому пропуск; не удалось проверить ветки — тоже пропуск
+    (fail-safe: лучше не создать README, чем затереть код).
+    """
+    has_branches = repo_has_branches(gh, full_name)
+    if has_branches is False:
+        return ""
+    if has_branches is None:
+        return "skipped: repo already exists (branches unknown)"
+    return "skipped: repo already exists"
+
+
 def put_variable_soft(
     gh: Any,
     full_name: str,
@@ -332,6 +426,12 @@ def run_create(
     auto_init (default-ветка с README) + Pages «Deploy from a branch»
     (main, /). Ни первого issue, ни target-лейблов/variables, ни манифеста
     target'а; alias необязателен, `--private` игнорируется (лист публичный).
+
+    Идемпотентность: если репо уже существует (422 «name already exists»),
+    это не ошибка — verify_existing_repo подтверждает, что owner/name наши
+    (иначе fail-closed), и применяются только идемпотентные шаги настроек.
+    initial_commit не накатывается на репо с ветками (чужой README не
+    перезаписываем); `repo_status` в результате — created/exists.
     """
     org = resolve_org(args)
     if not str(args.name or "").strip():
@@ -416,24 +516,74 @@ def run_create(
     )
     auto_init = bool(create_step.get("auto_init"))
     homepage = f"https://{org}.github.io/{name}/" if org else ""
-    if auto_init:
-        gh.create_repo(
-            name, description=description, private=private, org=org,
-            auto_init=True, homepage=homepage,
+    # Идемпотентность: 422 «name already exists» — не failure. Повторный
+    # `manage / repo-new` для того же target'а должен догнать настройки у
+    # уже существующего репо, а не падать. Чужой репо (другой владелец/
+    # имя) — fail-closed в verify_existing_repo.
+    created = True
+    repo: dict[str, Any] = {}
+    try:
+        if auto_init:
+            gh.create_repo(
+                name, description=description, private=private, org=org,
+                auto_init=True, homepage=homepage,
+            )
+        else:
+            gh.create_repo(
+                name, description=description, private=private, org=org,
+                homepage=homepage,
+            )
+    except Exception as exc:  # noqa: BLE001 — различаем только 422 exists
+        if not repo_exists_error(exc):
+            raise
+        repo = verify_existing_repo(gh, org, name, full_name)
+        created = False
+        print(
+            "repo_bootstrap: repo already exists, continuing with idempotent "
+            f"settings ({full_name})",
+            file=sys.stderr,
         )
-    else:
-        gh.create_repo(
-            name, description=description, private=private, org=org,
-            homepage=homepage,
-        )
+    repo_status = "created" if created else "exists"
+    state["repo_status"] = repo_status
+    state["repo_created"] = created
+
+    # homepage задаётся при создании; у существующего репо его догоняем
+    # отдельным PATCH (только если реально отличается — идемпотентно).
+    homepage_result: str | None = None
+    if not created and homepage:
+        current_homepage = str(repo.get("homepage") or "").rstrip("/")
+        if current_homepage == homepage.rstrip("/"):
+            homepage_result = "exists"
+        else:
+            gh.patch(f"/repos/{full_name}", {"homepage": homepage})
+            homepage_result = "updated"
+            print(
+                f"repo_bootstrap: homepage обновлён → {homepage}", file=sys.stderr
+            )
+    if homepage_result:
+        state["homepage"] = homepage_result
+
+    include_initial_commit = "initial_commit" in plan_steps
+    skipped_initial_commit = ""
+    if include_initial_commit and not created:
+        skipped_initial_commit = initial_commit_skip_reason(gh, full_name)
+        if skipped_initial_commit:
+            include_initial_commit = False
+            print(
+                f"repo_bootstrap: initial_commit {skipped_initial_commit} "
+                f"({full_name}) — чужой код не перезаписываем",
+                file=sys.stderr,
+            )
 
     applied = apply_plan(
         gh,
         plan,
         state,
-        include_initial_commit="initial_commit" in plan_steps,
+        include_initial_commit=include_initial_commit,
         rn=rn,
     )
+    if skipped_initial_commit:
+        applied["initial_commit"] = skipped_initial_commit
     state["labels"] = [item["name"] for item in applied["labels"]]
     state["variables"] = [item["name"] for item in applied["variables"]]
     state["issue"] = applied["issue"]
@@ -443,6 +593,7 @@ def run_create(
         state["pages"] = applied["pages"]
     result = {
         "repo": full_name,
+        "repo_status": repo_status,
         "issue": applied["issue"],
         "issue_repo": applied["issue_repo"],
         "plan_steps": plan_steps,
@@ -450,6 +601,8 @@ def run_create(
     }
     if applied.get("pages"):
         result["pages"] = applied["pages"]
+    if homepage_result:
+        result["homepage"] = homepage_result
     return result
 
 

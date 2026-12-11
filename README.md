@@ -258,6 +258,17 @@ Workflow `.github/workflows/repo-new.yml` запускается только в
 | `create` + `template=leaf` | Служебный лист (хроника, интеграции): репозиторий **public** с `auto_init` (default-ветка с README) + Pages «Deploy from a branch» (ветка `main`, путь `/`). Без первого issue, без target-лейблов/variables и без манифеста `core/targets/<alias>.yml`: у листа нет очереди задач, контент публикуется только доверенными PR из core. `alias` необязателен, `private` игнорируется (лист публичный) |
 | `delete` | Удаляет репозиторий по `name` (`DELETE /repos/{org}/{name}`); префикс `org/` в имени отбрасывается. Используется для чистки сирот |
 
+`create` идемпотентен: повторный запуск для уже существующего репо не падает.
+GitHub отвечает 422 «name already exists» — bootstrap пишет `repo already
+exists, continuing with idempotent settings`, проверяет, что owner/name
+совпадают с ожидаемым target'ом (иначе **fail-closed**: чужой репозиторий не
+трогаем), и применяет только идемпотентные шаги (settings, homepage, Pages,
+labels, variables). `initial_commit` в существующем репо с ветками
+пропускается (`skipped: repo already exists`) — чужой README не
+перезаписывается; пустой репо без веток README всё ещё получает. В
+результате `repo_status` различает `created` и `exists`, а `homepage` —
+`updated`/`exists`.
+
 Режим `test` — намеренное исключение: его временное smoke-issue создаётся во
 временном репозитории, чтобы проверить право Issues перед удалением. Боевые
 задачи всегда живут в `harness-core`; target-репозиторий хранит код, PR и
