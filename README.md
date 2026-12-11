@@ -207,6 +207,41 @@ merge запрещён (нужен новый review).
 Выдать: Org → Settings → GitHub Apps → `free-autonomy-harness-settings` →
 Repository permissions → `Pull requests: read & write`, `Checks: read & write`.
 
+## Доверенный merge kernel PR: `manage / kernel-merge`
+
+Kernel PR в `harness-core` (ветка `harness/issue-*`, затрагивает kernel-пути:
+`guard/`, `publish/`, `verify/`, `.github/`, …) раньше ждали ручного approve.
+Теперь `core/publish` при `requires_approval` dispatch'ит два события:
+`meta-review` в harness-verify (независимый AI-ревьюер ставит check run
+`meta-review` на head SHA) и `kernel-merge` сюда — доверенный мерджер сливает
+PR, только если ВСЕ гейты зелёные:
+
+1. review: check run `meta-review` на head SHA = `success`, создан App
+   ревьюера (`REVIEWER_APP_ID`, должен отличаться от `MANAGE_APP_ID`);
+2. PR идёт из `harness/issue-*` того же репозитория, base = `main`,
+   mergeable (при конфликте — один rebase + повтор всех гейтов и fingerprint
+   diff: содержимое изменилось → нужен свежий review);
+3. commit statuses `harness/verify` + `external/verify` = `success` и
+   нативный check (`test`) = `success`;
+4. kill switches `HARNESS_META_EDIT_PAUSE` и `HARNESS_PAUSED` не включены
+   (в репозитории настроек И в целевом репозитории; fail-closed на ошибке
+   чтения);
+5. PR не трогает immune-пути `manage-settings/` и `verify/`; multi-file PR
+   разрешены.
+
+Actor-гейт: автоматический `repository_dispatch` — только от App harness'а
+(`free-autonomy-harness-bot[bot]`, переопределяется переменной
+`HARNESS_BOT_ACTOR`), ручной запуск (`workflow_dispatch`) — только от
+`HARNESS_OPERATOR`; любой другой actor = fail-closed. Merge выполняется
+Admin App (как у meta-edit мерджера); Admin App должен иметь те же права,
+что для `harness-edit-merge` (`Pull requests: write`, `Checks: write`).
+
+Выключатель всего контура: переменная `HARNESS_KERNEL_AUTO_MERGE=false` в
+core (`vars` publish workflow). Если dispatch невозможен (нет
+`MANAGE_TOKEN`/`VERIFY_TOKEN`) или не удался — publish откатывается на
+прежний `harness:needs-approval`. Выключатель
+`HARNESS_KERNEL_AUTO_MERGE` применяется только к новым dispatch'ам.
+
 ## Создание репо под задачу: `manage / repo-new`
 
 Workflow `.github/workflows/repo-new.yml` запускается только вручную. Инпуты:

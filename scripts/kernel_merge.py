@@ -1,0 +1,620 @@
+#!/usr/bin/env python3
+"""Доверенный merge kernel PR (core) после независимого AI-review.
+
+Зачем: PR в harness-core, задевающий kernel-пути (guard/verify/publish/...),
+не может мержиться ворком агента и раньше требовал ручного approve владельца.
+Этот процесс — доверенный мерджер: живёт в репозитории доверенных настроек,
+куда у ворка агента нет пути.
+
+Гейты (все обязательны, fail-closed):
+
+1. review: на head SHA PR есть check run ``meta-review`` с conclusion
+   ``success``, созданный строго App независимого ревьюера (``--review-app-id``;
+   чужой/анонимный check run вердиктом не считается, ``--review-app-id`` не
+   может совпадать с ``--manage-app-id``);
+2. PR идёт из ветки ``harness/issue-*`` того же репозитория, base = ``main``,
+   mergeable (пытаемся rebase один раз при конфликте);
+3. commit statuses ``harness/verify`` и ``external/verify`` = success на head
+   SHA + нативный check (по умолчанию ``test``) = success;
+4. kill switches ``HARNESS_META_EDIT_PAUSE`` и ``HARNESS_PAUSED`` не включены
+   (в репозитории настроек И в целевом репозитории; fail-closed на ошибке
+   чтения);
+5. PR не трогает immune-пути ``manage-settings/`` и ``verify/`` (defense in
+   depth: kernel-PR физически не может изменить доверенный слой).
+
+Multi-file PR разрешены: kernel-правки по определению многофайловые. После
+rebase вердикт ревьюера переносится только при неизменном содержимом diff
+(fingerprint added/removed строк) — иначе нужно свежее ревью.
+
+Actor-гейт живёт в workflow (manual — только ``HARNESS_OPERATOR``, automatic —
+``free-autonomy-harness-bot[bot]``), как в harness-edit-merge.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import sys
+import time
+import urllib.parse
+from pathlib import Path
+from typing import Any
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from gh import GitHub, GitHubError  # noqa: E402
+from harness_edit_merge import (  # noqa: E402
+    HarnessEditMergeError,
+    _pr_changed_files_count,
+    changed_files,
+    check_pr_scope,
+    comment_on_pr,
+    diff_fingerprint,
+    looks_like_conflict,
+    merge_pr,
+    normalize_path,
+    pause_state,
+    rebase_pr,
+    review_verdict,
+)
+
+KernelMergeError = HarnessEditMergeError
+
+DEFAULT_REPO = "free-autonomy-harness/harness-core"
+# M-02-стиль: target repo — deny by default, только harness-core.
+ALLOWED_REPOS = frozenset({DEFAULT_REPO})
+# Ветки, которые harness создаёт под задачи: harness/issue-<N>,
+# harness/issue-<N>-<run_id>, harness/issue-<N>-continue.
+BRANCH_RE = re.compile(r"^harness/issue-\d+(-[A-Za-z0-9_.-]+)*$")
+
+CHECK_NAME = "meta-review"
+PAUSE_VARIABLE = "HARNESS_META_EDIT_PAUSE"
+HARD_PAUSE_VARIABLE = "HARNESS_PAUSED"
+REQUIRED_STATUSES = ("harness/verify", "external/verify")
+DEFAULT_NATIVE_CHECK = "test"
+
+# Immune-пути (репозитории доверенного слоя): kernel PR не должен их трогать.
+IMMUNE_PATH_EXACT = frozenset({"manage-settings", "verify"})
+IMMUNE_PATH_PREFIXES = ("manage-settings/", "verify/")
+
+MAX_CHECK_RUN_PAGES = 50
+MERGEABLE_POLL_SECONDS = 2.0
+MERGEABLE_WAIT_SECONDS = 30.0
+
+
+# --------------------------------------------------------------------- files
+def check_immune_paths(files: list[str]) -> None:
+    """Гейт: PR не трогает immune-пути (manage-settings/, verify/)."""
+    if not files:
+        raise KernelMergeError("PR пустой — нечего мержить")
+    offenders: list[str] = []
+    for name in files:
+        norm = normalize_path(name)
+        lowered = norm.lower()
+        if lowered in IMMUNE_PATH_EXACT or any(
+            lowered.startswith(prefix) for prefix in IMMUNE_PATH_PREFIXES
+        ):
+            offenders.append(norm)
+    if offenders:
+        raise KernelMergeError(
+            "PR затрагивает immune-пути (manage-settings/verify): "
+            + ", ".join(sorted(offenders))
+            + " — merge запрещён"
+        )
+
+
+def check_branch(pr: dict[str, Any]) -> str:
+    head = pr.get("head") or {}
+    ref = str(head.get("ref") or "")
+    if not BRANCH_RE.fullmatch(ref):
+        raise KernelMergeError(
+            f"ветка {ref!r} не похожа на harness/issue-* — merge запрещён"
+        )
+    return ref
+
+
+# -------------------------------------------------------------------- status
+def latest_statuses(gh: Any, repo: str, sha: str) -> dict[str, dict[str, Any]]:
+    """Combined status для SHA; для каждого context возвращаем новейший."""
+    data = gh.get(f"/repos/{repo}/commits/{sha}/status") or {}
+    if not isinstance(data, dict):
+        raise KernelMergeError("GitHub вернул неожиданный payload combined status")
+    latest: dict[str, dict[str, Any]] = {}
+    for item in data.get("statuses") or []:
+        if not isinstance(item, dict):
+            continue
+        context = str(item.get("context") or "")
+        if not context:
+            continue
+        created = str(item.get("created_at") or "")
+        current = latest.get(context)
+        if current is None or str(current.get("created_at") or "") <= created:
+            latest[context] = item
+    return latest
+
+
+def latest_check_run(gh: Any, repo: str, sha: str, name: str) -> dict[str, Any] | None:
+    """Самый поздний check run с данным именем на SHA (или None)."""
+    runs: list[dict[str, Any]] = []
+    page = 1
+    query = urllib.parse.quote(name, safe="")
+    while True:
+        data = gh.get(
+            f"/repos/{repo}/commits/{sha}/check-runs"
+            f"?check_name={query}&per_page=100&page={page}"
+        ) or {}
+        if not isinstance(data, dict):
+            raise KernelMergeError("GitHub вернул неожиданный payload check runs")
+        page_runs = data.get("check_runs") or []
+        if not isinstance(page_runs, list):
+            raise KernelMergeError("GitHub вернул неожиданный payload check runs")
+        runs.extend(run for run in page_runs if isinstance(run, dict))
+        if len(page_runs) < 100:
+            break
+        page += 1
+        if page > MAX_CHECK_RUN_PAGES:
+            raise KernelMergeError("слишком много страниц check runs — merge запрещён")
+    if not runs:
+        return None
+    return max(runs, key=lambda run: int(run.get("id") or 0))
+
+
+# -------------------------------------------------------------------- gates
+def evaluate_gates(
+    gh: Any,
+    repo: str,
+    head_sha: str,
+    *,
+    review_app_id: int,
+    native_check: str,
+) -> tuple[bool, str, dict[str, Any], bool]:
+    """Один проход по гейтам (a)+(c).
+
+    Возвращает (ok, reason, details, terminal). ``terminal`` — неуспех, который
+    не исправится ожиданием (status/check явно failure): ждать дальше смысла
+    нет, нужен человек.
+    """
+    details: dict[str, Any] = {}
+    pending: list[str] = []
+    failed: list[str] = []
+
+    statuses = latest_statuses(gh, repo, head_sha)
+    for context in REQUIRED_STATUSES:
+        state = str((statuses.get(context) or {}).get("state") or "missing")
+        details[f"status:{context}"] = state
+        if state == "success":
+            continue
+        if state in ("failure", "error"):
+            failed.append(f"{context}={state}")
+        else:
+            pending.append(f"{context}={state}")
+
+    run = latest_check_run(gh, repo, head_sha, native_check)
+    if run is None:
+        details[f"check:{native_check}"] = "missing"
+        pending.append(f"check {native_check!r} отсутствует")
+    else:
+        status = str(run.get("status") or "")
+        conclusion = str(run.get("conclusion") or "")
+        details[f"check:{native_check}"] = f"{status}/{conclusion or '-'}"
+        if status != "completed":
+            pending.append(f"check {native_check!r} не завершён ({status})")
+        elif conclusion != "success":
+            failed.append(f"check {native_check!r}={conclusion or 'none'}")
+
+    review_ok, review_reason, review_run = review_verdict(
+        gh, repo, head_sha, check_name=CHECK_NAME, expected_app_id=review_app_id
+    )
+    details[f"check:{CHECK_NAME}"] = review_reason
+    if review_ok:
+        pass
+    elif review_run and str((review_run or {}).get("status") or "") == "completed":
+        # Ревьюер завершил проверку неуспехом — ждать дальше нечего.
+        failed.append(f"{CHECK_NAME}: {review_reason}")
+    else:
+        pending.append(f"{CHECK_NAME}: {review_reason}")
+
+    if failed:
+        return False, "; ".join(failed), details, True
+    if pending:
+        return False, "; ".join(pending), details, False
+    return True, "все гейты зелёные", details, False
+
+
+def wait_for_gates(
+    gh: Any,
+    repo: str,
+    head_sha: str,
+    *,
+    review_app_id: int,
+    native_check: str,
+    timeout: float,
+    poll: float,
+) -> tuple[bool, str, dict[str, Any]]:
+    deadline = time.monotonic() + max(0.0, timeout)
+    while True:
+        ok, reason, details, terminal = evaluate_gates(
+            gh, repo, head_sha, review_app_id=review_app_id, native_check=native_check
+        )
+        if ok or terminal:
+            return ok, reason, details
+        if time.monotonic() >= deadline:
+            return False, f"таймаут ожидания гейтов ({int(timeout)}с): {reason}", details
+        time.sleep(max(0.2, poll))
+
+
+def kernel_pause_state(
+    gh: Any,
+    repo: str,
+    *,
+    pause_value: str | None,
+    paused_value: str | None,
+) -> tuple[bool, str]:
+    """Оба kill switch'а; любой «true» (или неизвестное состояние) = пауза."""
+    paused = False
+    sources: list[str] = []
+    for variable, explicit in (
+        (PAUSE_VARIABLE, pause_value),
+        (HARD_PAUSE_VARIABLE, paused_value),
+    ):
+        current, description = pause_state(
+            gh, repo, variable=variable, explicit_value=explicit
+        )
+        sources.append(description)
+        paused = paused or current
+    return paused, "; ".join(sources)
+
+
+def wait_until_mergeable(gh: Any, repo: str, pr_number: int) -> dict[str, Any]:
+    """Дождаться вычисления mergeable (GitHub считает его лениво)."""
+    deadline = time.monotonic() + MERGEABLE_WAIT_SECONDS
+    pr: dict[str, Any] = {}
+    while True:
+        pr = gh.get(f"/repos/{repo}/pulls/{pr_number}") or {}
+        if not isinstance(pr, dict):
+            raise KernelMergeError(f"GitHub вернул неожиданный payload PR #{pr_number}")
+        if pr.get("mergeable") is not None:
+            return pr
+        if time.monotonic() >= deadline:
+            return pr
+        time.sleep(MERGEABLE_POLL_SECONDS)
+
+
+# -------------------------------------------------------------------- merge
+def merge_kernel_pr(
+    gh: Any,
+    repo: str,
+    pr_number: int,
+    *,
+    head_sha_hint: str = "",
+    review_app_id: int,
+    method: str = "squash",
+    title: str = "",
+    message: str = "",
+    pause_value: str | None = None,
+    paused_value: str | None = None,
+    native_check: str = DEFAULT_NATIVE_CHECK,
+    wait_seconds: float = 2400.0,
+    poll_interval: float = 15.0,
+    notes: list[str] | None = None,
+) -> dict[str, Any]:
+    """Проверить все гейты и (если всё зелёное) слить kernel PR."""
+    result: dict[str, Any] = {
+        "mode": "kernel-merge",
+        "repo": repo,
+        "pr": pr_number,
+        "merged": False,
+        "paused": False,
+        "rebase_attempted": False,
+    }
+    pr = gh.get(f"/repos/{repo}/pulls/{pr_number}") or {}
+    if not isinstance(pr, dict):
+        raise KernelMergeError(f"GitHub вернул неожиданный payload PR #{pr_number}")
+
+    state = str(pr.get("state") or "")
+    if pr.get("merged") or (state == "closed" and pr.get("merged_at")):
+        result["merged"] = True
+        result["already_merged"] = True
+        result["reason"] = "PR уже смержен"
+        return result
+    if state != "open":
+        raise KernelMergeError(f"PR не открыт (state={state}) — merge запрещён")
+
+    head = pr.get("head") or {}
+    head_sha = str(head.get("sha") or "")
+    result["head_sha"] = head_sha
+    if not head_sha:
+        raise KernelMergeError("у PR нет head SHA")
+    if head_sha_hint and head_sha_hint != head_sha:
+        raise KernelMergeError(
+            f"stale dispatch: ожидался head {head_sha_hint[:12]}, "
+            f"фактический {head_sha[:12]} — merge запрещён"
+        )
+
+    # Гейт (d): kill switches — первыми, они останавливают merge при любых
+    # остальных зелёных гейтах.
+    paused, pause_source = kernel_pause_state(
+        gh, repo, pause_value=pause_value, paused_value=paused_value
+    )
+    result["pause_source"] = pause_source
+    result["paused"] = paused
+    if paused:
+        result["reason"] = f"kill switch: {pause_source}"
+        comment_on_pr(gh, repo, pr_number, _comment_body(result["reason"], repo=repo, pr_number=pr_number))
+        return result
+
+    # Гейт (b): ветка / base / чужой репозиторий.
+    check_pr_scope(pr, repo)
+    result["branch"] = check_branch(pr)
+
+    # Гейт (e): immune-пути.
+    files = changed_files(gh, repo, pr_number, expected_count=_pr_changed_files_count(pr))
+    file_names = [str(item.get("filename") or "") for item in files]
+    result["files"] = file_names
+    check_immune_paths(file_names)
+    fingerprint = diff_fingerprint(files)
+
+    # Гейты (a)+(c): harness/verify, external/verify, native CI, meta-review.
+    ok, reason, details = wait_for_gates(
+        gh,
+        repo,
+        head_sha,
+        review_app_id=review_app_id,
+        native_check=native_check,
+        timeout=wait_seconds,
+        poll=poll_interval,
+    )
+    result["gates"] = details
+    if not ok:
+        result["reason"] = reason
+        comment_on_pr(gh, repo, pr_number, _comment_body(reason, repo=repo, pr_number=pr_number))
+        return result
+
+    # Свежий kill switch непосредственно перед merge (TOCTOU).
+    paused, pause_source = kernel_pause_state(
+        gh, repo, pause_value=pause_value, paused_value=paused_value
+    )
+    result["pause_source"] = pause_source
+    if paused:
+        result["paused"] = True
+        result["reason"] = f"kill switch включился перед merge: {pause_source}"
+        comment_on_pr(gh, repo, pr_number, _comment_body(result["reason"], repo=repo, pr_number=pr_number))
+        return result
+
+    pr = wait_until_mergeable(gh, repo, pr_number)
+    mergeable_state = str(pr.get("mergeable_state") or "")
+    result["mergeable_state"] = mergeable_state
+
+    data: dict[str, Any] = {}
+    if mergeable_state not in ("dirty",):
+        data = merge_pr(
+            gh, repo, pr_number, head_sha=head_sha, method=method,
+            title=title, message=message,
+        )
+
+    if not data.get("merged"):
+        conflict_like = (not data) or looks_like_conflict(str(data.get("message") or ""))
+        if conflict_like:
+            # Конфликт с main: один rebase-retry, затем полный перезапуск гейтов.
+            result["rebase_attempted"] = True
+            if data:
+                result["merge_message"] = str(data.get("message") or "")
+            rebased = rebase_pr(gh, repo, pr_number, head_sha, notes=notes)
+            if not rebased:
+                result["reason"] = "конфликт с main, rebase (update-branch) не помог"
+                comment_on_pr(gh, repo, pr_number, _comment_body(result["reason"], repo=repo, pr_number=pr_number))
+                return result
+            pr_after = gh.get(f"/repos/{repo}/pulls/{pr_number}") or {}
+            check_pr_scope(pr_after, repo)
+            check_branch(pr_after)
+            head_after = str((pr_after.get("head") or {}).get("sha") or "")
+            if not head_after:
+                result["reason"] = "после rebase у PR нет head SHA"
+                return result
+            files_after = changed_files(
+                gh, repo, pr_number, expected_count=_pr_changed_files_count(pr_after)
+            )
+            names_after = [str(item.get("filename") or "") for item in files_after]
+            result["files"] = names_after
+            check_immune_paths(names_after)
+            if diff_fingerprint(files_after) != fingerprint:
+                # Содержимое правки изменилось — вердикт ревьюера неприменим.
+                result["reason"] = "после rebase изменилось содержимое правки — нужно новое ревью"
+                comment_on_pr(gh, repo, pr_number, _comment_body(result["reason"], repo=repo, pr_number=pr_number))
+                return result
+            paused, pause_source = kernel_pause_state(
+                gh, repo, pause_value=pause_value, paused_value=paused_value
+            )
+            result["pause_source"] = pause_source
+            if paused:
+                result["paused"] = True
+                result["reason"] = f"kill switch включился после rebase: {pause_source}"
+                comment_on_pr(gh, repo, pr_number, _comment_body(result["reason"], repo=repo, pr_number=pr_number))
+                return result
+            ok, reason, details = wait_for_gates(
+                gh,
+                repo,
+                head_after,
+                review_app_id=review_app_id,
+                native_check=native_check,
+                timeout=wait_seconds,
+                poll=poll_interval,
+            )
+            result["gates"] = details
+            if not ok:
+                result["reason"] = f"после rebase гейты не зелёные: {reason}"
+                comment_on_pr(gh, repo, pr_number, _comment_body(result["reason"], repo=repo, pr_number=pr_number))
+                return result
+            result["head_sha"] = head_after
+            data = merge_pr(
+                gh, repo, pr_number, head_sha=head_after, method=method,
+                title=title, message=message,
+            )
+        else:
+            result["reason"] = str(data.get("message") or "GitHub не слил PR")
+            comment_on_pr(gh, repo, pr_number, _comment_body(result["reason"], repo=repo, pr_number=pr_number))
+            result["message"] = data.get("message")
+            return result
+
+    result["merged"] = bool(data.get("merged"))
+    result["sha"] = data.get("sha")
+    result["message"] = data.get("message")
+    if result["merged"]:
+        result["reason"] = "kernel PR слит после независимого AI-review"
+        comment_on_pr(
+            gh,
+            repo,
+            pr_number,
+            _comment_body(
+                "merge выполнен доверенным мерджером: независимое AI-ревью "
+                "(check run `meta-review`) зелёное, все гейты пройдены",
+                repo=repo,
+                pr_number=pr_number,
+                merged=True,
+            ),
+        )
+    else:
+        result["reason"] = str(data.get("message") or "GitHub не слил PR")
+        comment_on_pr(gh, repo, pr_number, _comment_body(result["reason"], repo=repo, pr_number=pr_number))
+    return result
+
+
+def _comment_body(reason: str, *, repo: str, pr_number: int, merged: bool = False) -> str:
+    verdict = "merge выполнен" if merged else "merge не выполнен"
+    return "\n".join(
+        [
+            f"## manage / kernel-merge: {verdict}",
+            "",
+            f"- PR: `{repo}#{pr_number}`",
+            f"- Детали: {reason}",
+            "",
+            "Контур: независимый AI-ревьюер (`verify / meta-review`, check run",
+            "`meta-review` на head SHA) → доверенный merge (`manage / kernel-merge`).",
+            "Если ревью отклонило PR или упал гейт — merge не выполняется;",
+            "после rebase нужен свежий check run `meta-review` на новом head SHA.",
+            "",
+        ]
+    )
+
+
+def _parse_app_id(raw: str | None, *, flag: str) -> int:
+    text = str(raw or "").strip()
+    if not text:
+        return 0
+    try:
+        value = int(text, 10)
+    except ValueError as exc:
+        raise KernelMergeError(f"{flag}: не число: {raw!r}") from exc
+    return value
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--repo", default=DEFAULT_REPO, help="owner/repo (только harness-core)")
+    parser.add_argument("--pr", required=True, type=int, help="номер PR")
+    parser.add_argument("--head-sha", default="", help="ожидаемый head SHA (из dispatch)")
+    parser.add_argument("--merge-method", default="squash", choices=["squash", "merge", "rebase"])
+    parser.add_argument("--title", default="")
+    parser.add_argument("--message", default="")
+    parser.add_argument("--pause-value", default=None,
+                        help="явное значение HARNESS_META_EDIT_PAUSE (vars репозитория настроек)")
+    parser.add_argument("--paused-value", default=None,
+                        help="явное значение HARNESS_PAUSED (vars репозитория настроек)")
+    parser.add_argument("--native-check", default=DEFAULT_NATIVE_CHECK,
+                        help="имя нативного check run (required native test)")
+    parser.add_argument("--wait-seconds", type=float, default=2400.0,
+                        help="сколько ждать зелёных гейтов (default 2400)")
+    parser.add_argument("--poll-interval", type=float, default=15.0)
+    parser.add_argument("--review-app-id", default="",
+                        help="числовой GitHub App ID независимого ревьюера (verify)")
+    parser.add_argument("--manage-app-id", default="",
+                        help="числовой GitHub App ID мерджера (manage-settings)")
+    parser.add_argument("--out", default="", help="куда писать JSON-результат")
+    args = parser.parse_args(argv)
+
+    if args.repo not in ALLOWED_REPOS:
+        parser.error(
+            f"repo {args.repo!r} не входит в allow-list ({', '.join(sorted(ALLOWED_REPOS))})"
+        )
+
+    try:
+        review_app_id = _parse_app_id(args.review_app_id, flag="--review-app-id")
+        manage_app_id = _parse_app_id(args.manage_app_id, flag="--manage-app-id")
+    except KernelMergeError as exc:
+        print(f"kernel_merge: {exc}", file=sys.stderr)
+        return 1
+    if review_app_id <= 0:
+        print(
+            "kernel_merge: --review-app-id не задан — вердикт ревьюера нельзя "
+            "аутентифицировать, merge запрещён",
+            file=sys.stderr,
+        )
+        return 1
+    if manage_app_id and manage_app_id == review_app_id:
+        print(
+            "kernel_merge: --review-app-id совпадает с --manage-app-id — "
+            "reviewer и merger должны быть разными App",
+            file=sys.stderr,
+        )
+        return 1
+
+    token = os.environ.get("GH_TOKEN", "").strip()
+    if not token:
+        print("kernel_merge: env GH_TOKEN не задан", file=sys.stderr)
+        return 1
+    gh = GitHub(token=token)
+
+    result: dict[str, Any] = {
+        "mode": "kernel-merge",
+        "repo": args.repo,
+        "pr": args.pr,
+        "merged": False,
+        "paused": False,
+    }
+    notes: list[str] = []
+    try:
+        result = merge_kernel_pr(
+            gh,
+            args.repo,
+            args.pr,
+            head_sha_hint=args.head_sha.strip(),
+            review_app_id=review_app_id,
+            method=args.merge_method,
+            title=args.title,
+            message=args.message,
+            pause_value=args.pause_value,
+            paused_value=args.paused_value,
+            native_check=args.native_check,
+            wait_seconds=args.wait_seconds,
+            poll_interval=args.poll_interval,
+            notes=notes,
+        )
+    except KernelMergeError as exc:
+        result["reason"] = str(exc)
+        print(f"kernel_merge: {exc}", file=sys.stderr)
+        comment_on_pr(
+            gh,
+            args.repo,
+            args.pr,
+            _comment_body(str(exc), repo=args.repo, pr_number=args.pr),
+        )
+    except Exception as exc:  # noqa: BLE001
+        result["reason"] = f"{type(exc).__name__}: {str(exc)[:400]}"
+        print(f"kernel_merge: ошибка: {result['reason']}", file=sys.stderr)
+    if notes:
+        result["rebase_notes"] = notes
+
+    if args.out:
+        Path(args.out).write_text(
+            json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+        )
+    print(json.dumps(result, ensure_ascii=False))
+    if result.get("merged"):
+        return 0
+    # kill switch — намеренная остановка, а не сбой: отдельный exit code.
+    return 3 if result.get("paused") else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

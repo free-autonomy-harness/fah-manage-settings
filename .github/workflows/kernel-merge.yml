@@ -1,0 +1,203 @@
+name: manage / kernel-merge
+
+# Доверенный merge kernel PR (core) после независимого AI-review.
+#
+# Зачем: PR в harness-core, задевающий kernel-пути (guard/verify/publish/...),
+# раньше требовал ручного approve владельца. Теперь контур замкнут:
+#   1. core/publish dispatch'ит `meta-review` в harness-verify (независимый
+#      AI-ревьюер ставит check run `meta-review` на head SHA);
+#   2. core/publish dispatch'ит `kernel-merge` сюда;
+#   3. этот workflow сливает PR, только если ВСЕ гейты зелёные:
+#      - check run `meta-review` = success, создан App ревьюера
+#        (REVIEWER_APP_ID != MANAGE_APP_ID);
+#      - PR из ветки `harness/issue-*` того же репозитория, base = main,
+#        mergeable (при конфликте — один rebase + повторные гейты);
+#      - `harness/verify` + `external/verify` (commit statuses) и нативный
+#        check `test` = success;
+#      - kill switches HARNESS_META_EDIT_PAUSE / HARNESS_PAUSED не включены;
+#      - PR не трогает immune-пути `manage-settings/` и `verify/`.
+#
+# Actor-гейт: автоматический вызов разрешён только от `free-autonomy-harness-bot[bot]`
+# (роль harness App; можно переопределить переменной HARNESS_BOT_ACTOR),
+# ручной workflow_dispatch — только от HARNESS_OPERATOR. Любой другой actor —
+# fail-closed. Merge выполняется Admin App'ом (Administration: write),
+# `enforce_admins=false` в целевых репо; PR multi-file — разрешён.
+on:
+  repository_dispatch:
+    types: [kernel-merge]
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: "номер kernel PR в harness-core"
+        required: true
+        type: string
+      head_sha:
+        description: "ожидаемый head SHA PR (необязательно)"
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+# Один kernel-merge за раз: admin-bypass merge не должен идти параллельно.
+concurrency:
+  group: manage-kernel-merge
+  cancel-in-progress: false
+
+jobs:
+  merge:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # Actor-гейт: automation — только от harness-бота, ручной запуск —
+      # только от оператора. Иначе fail-closed.
+      - name: Actor gate
+        env:
+          ACTOR: ${{ github.actor }}
+          OPERATOR: ${{ vars.HARNESS_OPERATOR }}
+          BOT_ACTOR: ${{ vars.HARNESS_BOT_ACTOR || 'free-autonomy-harness-bot[bot]' }}
+        run: |
+          if [ "$ACTOR" = "$BOT_ACTOR" ]; then
+            echo "actor '$ACTOR' — harness bot (автоматический kernel-merge)"
+            exit 0
+          fi
+          if [ -n "$OPERATOR" ] && [ "$ACTOR" = "$OPERATOR" ]; then
+            echo "actor '$ACTOR' — оператор"
+            exit 0
+          fi
+          echo "::error::actor '$ACTOR' не вправе запускать kernel-merge (ожидается '$BOT_ACTOR' или HARNESS_OPERATOR)"
+          exit 1
+
+      # Preflight: reviewer App id задан и это НЕ merger App (B-01).
+      - name: Preflight reviewer App id
+        env:
+          MERGE_APP_ID: ${{ secrets.MANAGE_APP_ID }}
+          REVIEW_APP_ID: ${{ secrets.REVIEWER_APP_ID || secrets.APP_ID }}
+        run: |
+          if [ -z "$REVIEW_APP_ID" ]; then
+            echo "::error::secret REVIEWER_APP_ID не задан — вердикт meta-review нельзя аутентифицировать (B-01)"
+            exit 1
+          fi
+          if [ -n "$MERGE_APP_ID" ] && [ "$REVIEW_APP_ID" = "$MERGE_APP_ID" ]; then
+            echo "::error::REVIEWER_APP_ID совпадает с MANAGE_APP_ID — reviewer и merger должны быть разными App"
+            exit 1
+          fi
+
+      # Намеренно БЕЗ permission-*: токен берёт все права установки App
+      # (Administration: write нужен, чтобы обойти branch protection).
+      # `repositories` сужает токен до harness-core.
+      - name: Admin App token
+        id: app
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ secrets.MANAGE_APP_ID }}
+          private-key: ${{ secrets.MANAGE_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: harness-core
+
+      - name: Resolve PR coordinates
+        id: pr
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          DISPATCH_REPO: ${{ github.event.client_payload.repo }}
+          DISPATCH_PR: ${{ github.event.client_payload.pr }}
+          DISPATCH_SHA: ${{ github.event.client_payload.head_sha }}
+          MANUAL_PR: ${{ inputs.pr }}
+          MANUAL_SHA: ${{ inputs.head_sha }}
+        run: |
+          if [ "$EVENT_NAME" = "repository_dispatch" ]; then
+            repo="${DISPATCH_REPO:-free-autonomy-harness/harness-core}"
+            pr="$DISPATCH_PR"
+            sha="$DISPATCH_SHA"
+          else
+            repo="free-autonomy-harness/harness-core"
+            pr="$MANUAL_PR"
+            sha="$MANUAL_SHA"
+          fi
+          case "$repo" in
+            free-autonomy-harness/harness-core) ;;
+            *) echo "::error::kernel-merge работает только с free-autonomy-harness/harness-core, got '$repo'"; exit 1 ;;
+          esac
+          case "$pr" in
+            ''|*[!0-9]*) echo "::error::pr должен быть числом, got '$pr'"; exit 1 ;;
+          esac
+          echo "repo=$repo" >> "$GITHUB_OUTPUT"
+          echo "pr=$pr" >> "$GITHUB_OUTPUT"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
+      - name: Merge kernel PR
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          MERGE_REPO: ${{ steps.pr.outputs.repo }}
+          MERGE_PR: ${{ steps.pr.outputs.pr }}
+          MERGE_SHA: ${{ steps.pr.outputs.sha }}
+          # Kill switches: repo variables репозитория настроек. Пусто = не заданы;
+          # дополнительно merger проверяет переменные в целевом репозитории.
+          META_EDIT_PAUSE: ${{ vars.HARNESS_META_EDIT_PAUSE }}
+          HARD_PAUSE: ${{ vars.HARNESS_PAUSED }}
+          # B-01: числовой ID GitHub App независимого ревьюера (harness-verify).
+          META_REVIEW_APP_ID: ${{ secrets.REVIEWER_APP_ID || secrets.APP_ID }}
+          MANAGE_APP_ID: ${{ secrets.MANAGE_APP_ID }}
+        run: |
+          args=(
+            --repo "$MERGE_REPO"
+            --pr "$MERGE_PR"
+            --pause-value "$META_EDIT_PAUSE"
+            --paused-value "$HARD_PAUSE"
+            --review-app-id "$META_REVIEW_APP_ID"
+            --manage-app-id "$MANAGE_APP_ID"
+            --out kernel-merge-result.json
+          )
+          if [ -n "$MERGE_SHA" ]; then
+            args+=(--head-sha "$MERGE_SHA")
+          fi
+          python3 scripts/kernel_merge.py "${args[@]}"
+
+      - name: Append result to step summary
+        if: always()
+        run: |
+          if [ -f kernel-merge-result.json ]; then
+            {
+              echo "## manage / kernel-merge"
+              python3 - <<'PY'
+          import json
+          r = json.load(open("kernel-merge-result.json", encoding="utf-8"))
+          print(f"- PR: `{r.get('repo')}#{r.get('pr')}`")
+          print(f"- merged: `{r.get('merged')}`")
+          if r.get("paused"):
+              print(f"- paused: `true` ({r.get('pause_source')})")
+          if r.get("branch"):
+              print(f"- branch: `{r.get('branch')}`")
+          if r.get("files"):
+              print(f"- files: {', '.join(r['files'])}")
+          if r.get("mergeable_state"):
+              print(f"- mergeable_state: `{r.get('mergeable_state')}`")
+          if r.get("rebase_attempted"):
+              print("- rebase: attempted")
+          for name, value in (r.get("gates") or {}).items():
+              print(f"- gate {name}: `{value}`")
+          if r.get("reason"):
+              print(f"- reason: {r.get('reason')}")
+          PY
+            } >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "## manage / kernel-merge" >> "$GITHUB_STEP_SUMMARY"
+            echo "- result: rejected or failed before the JSON report" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload result
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kernel-merge-result
+          path: kernel-merge-result.json
+          if-no-files-found: warn
