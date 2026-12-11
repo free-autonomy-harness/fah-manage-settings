@@ -59,9 +59,9 @@ repositories:
   - repo: free-autonomy-harness/harness-fain
     branch: main
     homepage: https://free-autonomy-harness.github.io/harness-fain/
-  - repo: free-autonomy-harness/harness-chronicle
+  - repo: free-autonomy-harness/fah-chronicle
     branch: main
-    homepage: https://free-autonomy-harness.github.io/harness-chronicle/
+    homepage: https://free-autonomy-harness.github.io/fah-chronicle/
 
 # Соответствие alias из target:<alias> / [alias] и репозитория.
 targets:

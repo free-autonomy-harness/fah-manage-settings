@@ -555,7 +555,7 @@ class LeafTemplateTest(unittest.TestCase):
             self.gh,
             self.rn,
             "--name",
-            "harness-chronicle",
+            "fah-chronicle",
             "--template",
             "leaf",
             *extra,
@@ -584,7 +584,7 @@ class LeafTemplateTest(unittest.TestCase):
     def test_pages_branch_applied_with_main_root(self) -> None:
         self.run_leaf("--alias", "chronicle")
         pages = [c for c in self.gh.calls if c[0] == "pages"]
-        self.assertEqual(pages, [("pages", "acme/harness-chronicle", "main", "/")])
+        self.assertEqual(pages, [("pages", "acme/fah-chronicle", "main", "/")])
 
     def test_no_labels_variables_or_issue(self) -> None:
         # У листа нет очереди задач: ни лейблов, ни variables, ни issue.
@@ -604,7 +604,7 @@ class LeafTemplateTest(unittest.TestCase):
 
     def test_alias_is_optional_for_leaf(self) -> None:
         result = self.run_leaf()
-        self.assertEqual(result["repo"], "acme/harness-chronicle")
+        self.assertEqual(result["repo"], "acme/fah-chronicle")
 
     def test_missing_alias_still_rejected_for_vite(self) -> None:
         with self.assertRaisesRegex(rb.BootstrapError, "--alias"):
@@ -630,7 +630,7 @@ class LeafTemplateTest(unittest.TestCase):
                 gh,
                 self.rn,
                 "--name",
-                "harness-chronicle",
+                "fah-chronicle",
                 "--template",
                 "leaf",
                 "--alias",
@@ -644,7 +644,7 @@ class LeafTemplateTest(unittest.TestCase):
             self.gh,
             rn,
             "--name",
-            "harness-chronicle",
+            "fah-chronicle",
             "--template",
             "leaf",
             *extra,
@@ -791,7 +791,7 @@ class RealCoreLeafTest(unittest.TestCase):
     def setUp(self) -> None:
         self.rn = rb.load_repo_module(CORE_SCRIPTS)
         self.plan = self.rn.plan_repo_bootstrap(
-            "harness-chronicle", org="acme", alias="chronicle", template="leaf"
+            "fah-chronicle", org="acme", alias="chronicle", template="leaf"
         )
 
     def test_real_leaf_plan_has_two_steps(self) -> None:
@@ -807,7 +807,7 @@ class RealCoreLeafTest(unittest.TestCase):
         self.assertEqual(applied["issue_repo"], "")
         self.assertFalse([c for c in gh.calls if c[0] == "issue"])
         pages = next(c for c in gh.calls if c[0] == "pages")
-        self.assertEqual(pages[1:], ("acme/harness-chronicle", "main", "/"))
+        self.assertEqual(pages[1:], ("acme/fah-chronicle", "main", "/"))
 
     def test_real_core_leaf_run_create_end_to_end(self) -> None:
         # Настоящий план core + CLI manage-settings: репо public с auto_init,
@@ -816,12 +816,12 @@ class RealCoreLeafTest(unittest.TestCase):
         args = rb.parse_args([
             "--mode", "create",
             "--org", "acme",
-            "--name", "harness-chronicle",
+            "--name", "fah-chronicle",
             "--template", "leaf",
         ])
         state: dict = {}
         result = rb.run_create(args, gh, self.rn, state)
-        self.assertEqual(result["repo"], "acme/harness-chronicle")
+        self.assertEqual(result["repo"], "acme/fah-chronicle")
         self.assertEqual(result["plan_steps"], ["create_repo", "pages_branch"])
         self.assertEqual(result["pages"], "created")
         self.assertEqual(result["issue"], 0)
