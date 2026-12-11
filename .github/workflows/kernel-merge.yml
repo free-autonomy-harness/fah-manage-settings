@@ -36,6 +36,11 @@ on:
         required: false
         type: string
         default: ""
+      issue:
+        description: "номер queue-issue для финализации после merge (необязательно)"
+        required: false
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -111,17 +116,21 @@ jobs:
           DISPATCH_REPO: ${{ github.event.client_payload.repo }}
           DISPATCH_PR: ${{ github.event.client_payload.pr }}
           DISPATCH_SHA: ${{ github.event.client_payload.head_sha }}
+          DISPATCH_ISSUE: ${{ github.event.client_payload.issue }}
           MANUAL_PR: ${{ inputs.pr }}
           MANUAL_SHA: ${{ inputs.head_sha }}
+          MANUAL_ISSUE: ${{ inputs.issue }}
         run: |
           if [ "$EVENT_NAME" = "repository_dispatch" ]; then
             repo="${DISPATCH_REPO:-free-autonomy-harness/harness-core}"
             pr="$DISPATCH_PR"
             sha="$DISPATCH_SHA"
+            issue="$DISPATCH_ISSUE"
           else
             repo="free-autonomy-harness/harness-core"
             pr="$MANUAL_PR"
             sha="$MANUAL_SHA"
+            issue="$MANUAL_ISSUE"
           fi
           case "$repo" in
             free-autonomy-harness/harness-core) ;;
@@ -130,9 +139,14 @@ jobs:
           case "$pr" in
             ''|*[!0-9]*) echo "::error::pr должен быть числом, got '$pr'"; exit 1 ;;
           esac
+          case "$issue" in
+            '') ;;
+            *[!0-9]*) echo "::error::issue должен быть числом, got '$issue'"; exit 1 ;;
+          esac
           echo "repo=$repo" >> "$GITHUB_OUTPUT"
           echo "pr=$pr" >> "$GITHUB_OUTPUT"
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "issue=$issue" >> "$GITHUB_OUTPUT"
 
       - name: Merge kernel PR
         env:
@@ -140,6 +154,7 @@ jobs:
           MERGE_REPO: ${{ steps.pr.outputs.repo }}
           MERGE_PR: ${{ steps.pr.outputs.pr }}
           MERGE_SHA: ${{ steps.pr.outputs.sha }}
+          MERGE_ISSUE: ${{ steps.pr.outputs.issue }}
           # Kill switches: repo variables репозитория настроек. Пусто = не заданы;
           # дополнительно merger проверяет переменные в целевом репозитории.
           META_EDIT_PAUSE: ${{ vars.HARNESS_META_EDIT_PAUSE }}
@@ -159,6 +174,9 @@ jobs:
           )
           if [ -n "$MERGE_SHA" ]; then
             args+=(--head-sha "$MERGE_SHA")
+          fi
+          if [ -n "$MERGE_ISSUE" ]; then
+            args+=(--issue "$MERGE_ISSUE")
           fi
           python3 scripts/kernel_merge.py "${args[@]}"
 

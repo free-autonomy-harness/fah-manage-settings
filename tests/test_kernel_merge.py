@@ -25,6 +25,8 @@ from pathlib import Path
 from unittest import mock
 from urllib.parse import parse_qs, urlparse
 
+import yaml
+
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 
@@ -32,6 +34,8 @@ import kernel_merge as km  # noqa: E402
 from gh import GitHubError  # noqa: E402
 
 REPO = "free-autonomy-harness/harness-core"
+ROOT = Path(__file__).resolve().parents[1]
+KERNEL_WORKFLOW = ROOT / ".github" / "workflows" / "kernel-merge.yml"
 HEAD_SHA = "a" * 40
 NEW_HEAD_SHA = "c" * 40
 REVIEW_APP_ID = 424242
@@ -111,6 +115,10 @@ class FakeGH:
         head_repo: str = REPO,
         base_ref: str = "main",
         pr_changed_files: int | None = None,
+        issue_number: int = 51,
+        issue_state: str = "open",
+        issue_labels: list[str] | None = None,
+        labels_error: bool = False,
     ) -> None:
         self.state = state
         self.merged = merged
@@ -139,10 +147,30 @@ class FakeGH:
         self.head_repo = head_repo
         self.base_ref = base_ref
         self.pr_changed_files = pr_changed_files
+        self.issue_number = issue_number
+        self.issue_state = issue_state
+        self.issue_labels = list(
+            issue_labels
+            if issue_labels is not None
+            else [
+                "harness:needs-approval",
+                "harness:active",
+                "harness:task",
+                "harness:continue",
+                "harness:dry-run",
+                "harness:failed",
+            ]
+        )
+        self.labels_error = labels_error
         self.merge_calls: list[tuple[str, dict]] = []
         self.update_branch_calls: list[dict] = []
         self.comments: list[str] = []
         self.status_queries: list[str] = []
+        self.issue_comments: list[str] = []
+        self.added_labels: list[list[str]] = []
+        self.removed_labels: list[str] = []
+        self.issue_patches: list[dict] = []
+        self.closed_issues: list[int] = []
 
     # helpers ------------------------------------------------------------
     def _rebased(self) -> bool:
@@ -201,6 +229,12 @@ class FakeGH:
             if name in self.variables:
                 return {"name": name, "value": self.variables[name]}
             raise GitHubError(404, "Not Found", path)
+        if "/issues/" in path:
+            return {
+                "number": self.issue_number,
+                "state": self.issue_state,
+                "labels": [{"name": name} for name in self.issue_labels],
+            }
         if "/pulls/" in path:
             return {
                 "number": 7,
@@ -251,9 +285,43 @@ class FakeGH:
     # POST ----------------------------------------------------------------
     def post(self, path: str, data: dict | None = None):
         if "/comments" in path:
-            self.comments.append(str((data or {}).get("body") or ""))
+            body = str((data or {}).get("body") or "")
+            if f"/issues/{self.issue_number}/comments" in path:
+                self.issue_comments.append(body)
+            else:
+                self.comments.append(body)
             return {"id": 1}
+        if path.endswith("/labels"):
+            labels = [str(name) for name in (data or {}).get("labels") or []]
+            if self.labels_error:
+                raise GitHubError(500, "label service failed", path)
+            self.added_labels.append(labels)
+            self.issue_labels.extend(
+                label for label in labels if label not in self.issue_labels
+            )
+            return [{"name": name} for name in labels]
         raise AssertionError(f"unexpected POST {path}")
+
+    # DELETE / PATCH ------------------------------------------------------
+    def delete(self, path: str):
+        self.removed_labels.append(path.rsplit("/", 1)[-1])
+        name = path.rsplit("/", 1)[-1]
+        if name.startswith("harness%3A"):
+            self.issue_labels = [
+                label for label in self.issue_labels
+                if label != name.replace("%3A", ":")
+            ]
+        return []
+
+    def patch(self, path: str, data: dict | None = None):
+        payload = data or {}
+        self.issue_patches.append(payload)
+        if "labels" in payload:
+            self.issue_labels = [str(name) for name in payload.get("labels") or []]
+        if payload.get("state") == "closed":
+            self.closed_issues.append(self.issue_number)
+            self.issue_state = "closed"
+        return {"number": self.issue_number, "state": self.issue_state}
 
 
 def merge(gh: FakeGH, **kwargs):
@@ -526,6 +594,118 @@ class RebaseTest(unittest.TestCase):
         self.assertIn("rebase", result["reason"])
 
 
+class IssueFinalizationTest(unittest.TestCase):
+    def test_success_marks_issue_done_removes_stale_labels_and_closes(self) -> None:
+        gh = FakeGH()
+        result = merge(gh, issue_number=51)
+        self.assertTrue(result["merged"])
+        self.assertEqual(result["issue"], 51)
+        self.assertEqual(result["issue_finalization"]["issue_repo"], REPO)
+        self.assertEqual(gh.added_labels, [["harness:done"]])
+        self.assertEqual(gh.issue_labels, ["harness:done"])
+        self.assertEqual(
+            gh.removed_labels,
+            [
+                "harness%3Aneeds-approval",
+                "harness%3Aactive",
+                "harness%3Atask",
+                "harness%3Acontinue",
+                "harness%3Adry-run",
+                "harness%3Afailed",
+            ],
+        )
+        self.assertEqual(gh.closed_issues, [51])
+        self.assertTrue(gh.issue_comments)
+        self.assertIn(
+            "https://github.com/free-autonomy-harness/harness-core/pull/7",
+            gh.issue_comments[0],
+        )
+
+    def test_merge_without_issue_keeps_old_behavior(self) -> None:
+        gh = FakeGH()
+        result = merge(gh)
+        self.assertTrue(result["merged"])
+        self.assertNotIn("issue", result)
+        self.assertEqual(gh.added_labels, [])
+        self.assertEqual(gh.removed_labels, [])
+        self.assertEqual(gh.closed_issues, [])
+        self.assertEqual(gh.issue_comments, [])
+
+    def test_labels_error_does_not_cancel_merge(self) -> None:
+        gh = FakeGH(labels_error=True)
+        with redirect_stderr(io.StringIO()) as stderr:
+            result = merge(gh, issue_number=51)
+        self.assertTrue(result["merged"])
+        self.assertTrue(result["warnings"])
+        self.assertIn("cannot add label", stderr.getvalue())
+        self.assertEqual(gh.closed_issues, [51])
+
+    def test_failed_merge_does_not_finalize_issue(self) -> None:
+        gh = FakeGH(
+            merge_responses=[
+                {"merged": False, "message": "Required status check failed"},
+            ]
+        )
+        result = merge(gh, issue_number=51)
+        self.assertFalse(result["merged"])
+        self.assertEqual(gh.added_labels, [])
+        self.assertEqual(gh.removed_labels, [])
+        self.assertEqual(gh.closed_issues, [])
+        self.assertEqual(gh.issue_comments, [])
+
+    def test_unexpected_finalization_error_does_not_cancel_merge(self) -> None:
+        gh = FakeGH()
+        with mock.patch.object(
+            km, "finalize_issue", side_effect=RuntimeError("unexpected failure")
+        ), redirect_stderr(io.StringIO()) as stderr:
+            result = merge(gh, issue_number=51)
+        self.assertTrue(result["merged"])
+        self.assertTrue(result["warnings"])
+        self.assertIn("cannot finalize issue", stderr.getvalue())
+
+    def test_remove_label_uses_patch_fallback_on_500(self) -> None:
+        class Delete500GH(FakeGH):
+            def delete(self, path: str):
+                raise GitHubError(500, "label service failed", path)
+
+        gh = Delete500GH()
+        with redirect_stderr(io.StringIO()):
+            result = merge(gh, issue_number=51)
+        self.assertTrue(result["merged"])
+        self.assertFalse(result["warnings"])
+        self.assertTrue(gh.issue_patches)
+        self.assertNotIn(
+            "harness:needs-approval",
+            gh.issue_patches[0].get("labels", []),
+        )
+        self.assertIn("harness:done", gh.issue_patches[0].get("labels", []))
+        self.assertEqual(gh.closed_issues, [51])
+
+    def test_already_closed_issue_is_not_closed_again(self) -> None:
+        gh = FakeGH(issue_state="closed")
+        result = merge(gh, issue_number=51)
+        self.assertTrue(result["merged"])
+        self.assertEqual(gh.closed_issues, [])
+
+
+class KernelMergeWorkflowTest(unittest.TestCase):
+    def test_dispatch_issue_is_passed_to_merger(self) -> None:
+        doc = yaml.safe_load(KERNEL_WORKFLOW.read_text(encoding="utf-8")) or {}
+        text = KERNEL_WORKFLOW.read_text(encoding="utf-8")
+        self.assertIn("github.event.client_payload.issue", text)
+        self.assertIn("--issue", text)
+        merge_step = next(
+            step
+            for step in doc["jobs"]["merge"]["steps"]
+            if step.get("name") == "Merge kernel PR"
+        )
+        self.assertEqual(
+            merge_step["env"]["MERGE_ISSUE"],
+            "${{ steps.pr.outputs.issue }}",
+        )
+        self.assertIn('args+=(--issue "$MERGE_ISSUE")', merge_step["run"])
+
+
 class MiscTest(unittest.TestCase):
     def test_already_merged_short_circuits(self) -> None:
         gh = FakeGH(state="closed", merged=True)
@@ -555,6 +735,19 @@ class MiscTest(unittest.TestCase):
         ]
         with mock.patch.dict("os.environ", {"GH_TOKEN": "t"}, clear=False):
             self.assertEqual(km.main(argv), 1)
+
+    def test_main_accepts_optional_issue(self) -> None:
+        argv = [
+            "--pr", "7",
+            "--issue", "51",
+            "--review-app-id", str(REVIEW_APP_ID),
+        ]
+        gh = FakeGH()
+        with mock.patch.dict("os.environ", {"GH_TOKEN": "t"}, clear=False), \
+             mock.patch.object(km, "GitHub", return_value=gh), \
+             redirect_stdout(io.StringIO()):
+            self.assertEqual(km.main(argv), 0)
+        self.assertEqual(gh.closed_issues, [51])
 
 
 if __name__ == "__main__":

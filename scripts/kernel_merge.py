@@ -74,6 +74,19 @@ HARD_PAUSE_VARIABLE = "HARNESS_PAUSED"
 REQUIRED_STATUSES = ("harness/verify", "external/verify")
 DEFAULT_NATIVE_CHECK = "test"
 
+# Финализация queue-issue после успешного kernel merge. Метки terminal-состояния
+# снимаем явно: `Closes` в PR закрывает issue, но не приводит его label-состояние
+# к `harness:done`.
+DONE_ISSUE_LABEL = "harness:done"
+STALE_ISSUE_LABELS = (
+    "harness:needs-approval",
+    "harness:active",
+    "harness:task",
+    "harness:continue",
+    "harness:dry-run",
+    "harness:failed",
+)
+
 # Immune-пути (репозитории доверенного слоя): kernel PR не должен их трогать.
 IMMUNE_PATH_EXACT = frozenset({"manage-settings", "verify"})
 IMMUNE_PATH_PREFIXES = ("manage-settings/", "verify/")
@@ -281,6 +294,137 @@ def wait_until_mergeable(gh: Any, repo: str, pr_number: int) -> dict[str, Any]:
         time.sleep(MERGEABLE_POLL_SECONDS)
 
 
+# --------------------------------------------------------------- issue final
+def _issue_comment_body(
+    *, repo: str, pr_number: int, issue_number: int, merge_sha: str
+) -> str:
+    """Итоговый комментарий queue-issue со ссылкой на merge."""
+    merge_url = f"https://github.com/{repo}/pull/{pr_number}"
+    sha_line = f"- Merge SHA: `{merge_sha}`\n" if merge_sha else ""
+    return "\n".join(
+        [
+            "## Harness: kernel PR смержен",
+            "",
+            f"- Issue: `{repo}#{issue_number}`",
+            f"- PR: {merge_url}",
+            sha_line.rstrip(),
+            "",
+            "Kernel PR прошёл независимый AI-review и все гейты доверенного merger'а.",
+            "",
+        ]
+    )
+
+
+def _remove_label(gh: Any, repo: str, number: int, label: str) -> None:
+    """Снять issue-label; на GitHub 5xx используем PATCH списка labels.
+
+    GitHub иногда отдаёт 500 на DELETE label с ':' в имени. Fallback повторяет
+    живой fix из core (`scripts/common.py`): перечитываем issue и PATCH'им список
+    labels без снимаемой метки. Ошибки 4xx не скрываем.
+    """
+    quoted = urllib.parse.quote(label, safe="")
+    try:
+        gh.delete(f"/repos/{repo}/issues/{number}/labels/{quoted}")
+        return
+    except GitHubError as exc:
+        if exc.status == 404:
+            return
+        if exc.status < 500:
+            raise
+    issue = gh.get(f"/repos/{repo}/issues/{number}") or {}
+    if not isinstance(issue, dict):
+        raise KernelMergeError(f"GitHub вернул неожиданный payload issue #{number}")
+    labels = [
+        item["name"]
+        for item in (issue.get("labels") or [])
+        if isinstance(item, dict) and item.get("name") != label
+    ]
+    gh.patch(f"/repos/{repo}/issues/{number}", {"labels": labels})
+
+
+def finalize_issue(
+    gh: Any,
+    repo: str,
+    issue_number: int,
+    *,
+    pr_number: int,
+    merge_sha: str = "",
+) -> dict[str, Any]:
+    """Финализировать queue-issue после merge; ошибки не отменяют merge.
+
+    Каждая операция best-effort: comment/labels/close не должны превращать уже
+    состоявшийся merge в неуспешный процесс. Все ошибки возвращаются warning'ами
+    и печатаются в stderr.
+    """
+    result: dict[str, Any] = {
+        "issue": issue_number,
+        "issue_repo": repo,
+        "commented": False,
+        "labeled": False,
+        "closed": False,
+        "warnings": [],
+    }
+    warnings: list[str] = result["warnings"]
+
+    try:
+        gh.post(
+            f"/repos/{repo}/issues/{issue_number}/comments",
+            {
+                "body": _issue_comment_body(
+                    repo=repo,
+                    pr_number=pr_number,
+                    issue_number=issue_number,
+                    merge_sha=merge_sha,
+                )
+            },
+        )
+        result["commented"] = True
+    except Exception as exc:  # noqa: BLE001 — merge уже состоялся
+        warning = f"cannot comment issue #{issue_number}: {exc}"
+        warnings.append(warning)
+        print(f"kernel_merge: warning: {warning}", file=sys.stderr)
+
+    try:
+        gh.post(
+            f"/repos/{repo}/issues/{issue_number}/labels",
+            {"labels": [DONE_ISSUE_LABEL]},
+        )
+        result["labeled"] = True
+    except Exception as exc:  # noqa: BLE001 — merge уже состоялся
+        warning = f"cannot add label {DONE_ISSUE_LABEL!r} to issue #{issue_number}: {exc}"
+        warnings.append(warning)
+        print(f"kernel_merge: warning: {warning}", file=sys.stderr)
+
+    for label in STALE_ISSUE_LABELS:
+        try:
+            _remove_label(gh, repo, issue_number, label)
+        except Exception as exc:  # noqa: BLE001 — merge уже состоялся
+            warning = f"cannot remove label {label!r} from issue #{issue_number}: {exc}"
+            warnings.append(warning)
+            print(f"kernel_merge: warning: {warning}", file=sys.stderr)
+
+    try:
+        issue = gh.get(f"/repos/{repo}/issues/{issue_number}") or {}
+        if not isinstance(issue, dict):
+            raise KernelMergeError(
+                f"GitHub вернул неожиданный payload issue #{issue_number}"
+            )
+        if str(issue.get("state") or "").lower() == "open":
+            gh.patch(
+                f"/repos/{repo}/issues/{issue_number}",
+                {"state": "closed", "state_reason": "completed"},
+            )
+            result["closed"] = True
+        else:
+            result["closed"] = True
+    except Exception as exc:  # noqa: BLE001 — merge уже состоялся
+        warning = f"cannot close issue #{issue_number}: {exc}"
+        warnings.append(warning)
+        print(f"kernel_merge: warning: {warning}", file=sys.stderr)
+
+    return result
+
+
 # -------------------------------------------------------------------- merge
 def merge_kernel_pr(
     gh: Any,
@@ -297,6 +441,7 @@ def merge_kernel_pr(
     native_check: str = DEFAULT_NATIVE_CHECK,
     wait_seconds: float = 2400.0,
     poll_interval: float = 15.0,
+    issue_number: int = 0,
     notes: list[str] | None = None,
 ) -> dict[str, Any]:
     """Проверить все гейты и (если всё зелёное) слить kernel PR."""
@@ -474,6 +619,29 @@ def merge_kernel_pr(
                 merged=True,
             ),
         )
+        if issue_number > 0:
+            try:
+                issue_result = finalize_issue(
+                    gh,
+                    repo,
+                    issue_number,
+                    pr_number=pr_number,
+                    merge_sha=str(result.get("sha") or ""),
+                )
+            except Exception as exc:  # noqa: BLE001 — merge уже состоялся
+                warning = f"cannot finalize issue #{issue_number}: {exc}"
+                print(f"kernel_merge: warning: {warning}", file=sys.stderr)
+                issue_result = {
+                    "issue": issue_number,
+                    "issue_repo": repo,
+                    "commented": False,
+                    "labeled": False,
+                    "closed": False,
+                    "warnings": [warning],
+                }
+            result["issue"] = issue_result["issue"]
+            result["issue_finalization"] = issue_result
+            result["warnings"] = issue_result["warnings"]
     else:
         result["reason"] = str(data.get("message") or "GitHub не слил PR")
         comment_on_pr(gh, repo, pr_number, _comment_body(result["reason"], repo=repo, pr_number=pr_number))
@@ -514,6 +682,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--repo", default=DEFAULT_REPO, help="owner/repo (только harness-core)")
     parser.add_argument("--pr", required=True, type=int, help="номер PR")
     parser.add_argument("--head-sha", default="", help="ожидаемый head SHA (из dispatch)")
+    parser.add_argument(
+        "--issue",
+        type=int,
+        default=0,
+        help="номер queue-issue для финализации после merge (0 = не финализировать)",
+    )
     parser.add_argument("--merge-method", default="squash", choices=["squash", "merge", "rebase"])
     parser.add_argument("--title", default="")
     parser.add_argument("--message", default="")
@@ -588,6 +762,7 @@ def main(argv: list[str] | None = None) -> int:
             native_check=args.native_check,
             wait_seconds=args.wait_seconds,
             poll_interval=args.poll_interval,
+            issue_number=args.issue,
             notes=notes,
         )
     except KernelMergeError as exc:
