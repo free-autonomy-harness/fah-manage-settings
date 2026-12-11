@@ -4,7 +4,7 @@ name: manage / kernel-merge
 #
 # Зачем: PR в harness-core, задевающий kernel-пути (guard/verify/publish/...),
 # раньше требовал ручного approve владельца. Теперь контур замкнут:
-#   1. core/publish dispatch'ит `meta-review` в harness-verify (независимый
+#   1. core/publish dispatch'ит `meta-review` в fah-verify (независимый
 #      AI-ревьюер ставит check run `meta-review` на head SHA);
 #   2. core/publish dispatch'ит `kernel-merge` сюда;
 #   3. этот workflow сливает PR, только если ВСЕ гейты зелёные:
@@ -12,6 +12,10 @@ name: manage / kernel-merge
 #        (REVIEWER_APP_ID != MANAGE_APP_ID);
 #      - PR из ветки `harness/issue-*` того же репозитория, base = main,
 #        mergeable (при конфликте — один rebase + повторные гейты);
+#        при изменившемся после rebase содержимом diff мерджер сам
+#        dispatch'ит `meta-review` в fah-verify и ждёт свежий вердикт
+#        (переменная KERNEL_MERGE_REVIEW_WAIT_SECONDS, default 1200);
+#        при reject/timeout/недоступном dispatch — merge отклоняется;
 #      - `harness/verify` + `external/verify` (commit statuses) и нативный
 #        check `test` = success;
 #      - kill switches HARNESS_META_EDIT_PAUSE / HARNESS_PAUSED не включены;
@@ -99,7 +103,11 @@ jobs:
 
       # Намеренно БЕЗ permission-*: токен берёт все права установки App
       # (Administration: write нужен, чтобы обойти branch protection).
-      # `repositories` сужает токен до harness-core.
+      # `repositories` сужает токен до harness-core и fah-verify: fah-verify
+      # нужен, чтобы после rebase с изменившимся diff автоматически отправить
+      # `repository_dispatch meta-review` (contents:write). Если установке App
+      # не хватает доступа на fah-verify, dispatch вернёт 403/404 и мерджер
+      # отклонит PR (fail-closed) с комментарием — merge не выполняется.
       - name: Admin App token
         id: app
         uses: actions/create-github-app-token@v2
@@ -107,7 +115,7 @@ jobs:
           app-id: ${{ secrets.MANAGE_APP_ID }}
           private-key: ${{ secrets.MANAGE_APP_PRIVATE_KEY }}
           owner: ${{ github.repository_owner }}
-          repositories: harness-core
+          repositories: harness-core,fah-verify
 
       - name: Resolve PR coordinates
         id: pr
@@ -159,9 +167,12 @@ jobs:
           # дополнительно merger проверяет переменные в целевом репозитории.
           META_EDIT_PAUSE: ${{ vars.HARNESS_META_EDIT_PAUSE }}
           HARD_PAUSE: ${{ vars.HARNESS_PAUSED }}
-          # B-01: числовой ID GitHub App независимого ревьюера (harness-verify).
+          # B-01: числовой ID GitHub App независимого ревьюера (fah-verify).
           META_REVIEW_APP_ID: ${{ secrets.REVIEWER_APP_ID || secrets.APP_ID }}
           MANAGE_APP_ID: ${{ secrets.MANAGE_APP_ID }}
+          # Сколько ждать свежий meta-review после rebase (секунды, default 1200).
+          REVIEW_WAIT: ${{ vars.KERNEL_MERGE_REVIEW_WAIT_SECONDS || '1200' }}
+          VERIFY_REPO: ${{ vars.KERNEL_MERGE_VERIFY_REPO || 'free-autonomy-harness/fah-verify' }}
         run: |
           args=(
             --repo "$MERGE_REPO"
@@ -170,6 +181,8 @@ jobs:
             --paused-value "$HARD_PAUSE"
             --review-app-id "$META_REVIEW_APP_ID"
             --manage-app-id "$MANAGE_APP_ID"
+            --verify-repo "$VERIFY_REPO"
+            --review-wait-seconds "$REVIEW_WAIT"
             --out kernel-merge-result.json
           )
           if [ -n "$MERGE_SHA" ]; then

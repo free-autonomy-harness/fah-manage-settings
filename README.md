@@ -176,7 +176,7 @@ Workflow `.github/workflows/harness-edit-merge.yml` запускается то�
 Двойной гейт (`scripts/harness_edit_merge.py`):
 
 1. **review** — на head SHA PR есть check run `meta-review` с conclusion
-   `success` (его ставит независимый LLM-ревьюер в `harness-verify`, P-H2.7b);
+   `success` (его ставит независимый LLM-ревьюер в `fah-verify`, P-H2.7b);
 2. **guard** — PR несёт label `harness:meta-edit`, меняет ровно один файл из
    allow-list мета-редактора (`scripts/prompt.md` или `memory/playbook.md`),
    и kill switch `HARNESS_META_EDIT_PAUSE` не выключен.
@@ -212,7 +212,7 @@ Repository permissions → `Pull requests: read & write`, `Checks: read & write`
 Kernel PR в `harness-core` (ветка `harness/issue-*`, затрагивает kernel-пути:
 `guard/`, `publish/`, `verify/`, `.github/`, …) раньше ждали ручного approve.
 Теперь `core/publish` при `requires_approval` dispatch'ит два события:
-`meta-review` в harness-verify (независимый AI-ревьюер ставит check run
+`meta-review` в fah-verify (независимый AI-ревьюер ставит check run
 `meta-review` на head SHA) и `kernel-merge` сюда — доверенный мерджер сливает
 PR, только если ВСЕ гейты зелёные:
 
@@ -220,7 +220,14 @@ PR, только если ВСЕ гейты зелёные:
    ревьюера (`REVIEWER_APP_ID`, должен отличаться от `MANAGE_APP_ID`);
 2. PR идёт из `harness/issue-*` того же репозитория, base = `main`,
    mergeable (при конфликте — один rebase + повтор всех гейтов и fingerprint
-   diff: содержимое изменилось → нужен свежий review);
+   diff). Если содержимое diff после rebase изменилось, merger сам
+   dispatch'ит `meta-review` в fah-verify (`repository_dispatch`, payload
+   `repo`/`pr`/`head_sha`) и ждёт свежий check run на новом head
+   (`--review-wait-seconds`, default 20 минут; в workflow — переменная
+   `KERNEL_MERGE_REVIEW_WAIT_SECONDS`). success от reviewer App → merge
+   продолжается; reject/timeout или недоступный dispatch (403/404) →
+   merge отклоняется с комментарием (fail-closed). Если fingerprint
+   не изменился — dispatch не отправляется, действует прежний путь;
 3. commit statuses `harness/verify` + `external/verify` = `success` и
    нативный check (`test`) = `success`;
 4. kill switches `HARNESS_META_EDIT_PAUSE` и `HARNESS_PAUSED` не включены
@@ -234,7 +241,10 @@ Actor-гейт: автоматический `repository_dispatch` — толь�
 `HARNESS_BOT_ACTOR`), ручной запуск (`workflow_dispatch`) — только от
 `HARNESS_OPERATOR`; любой другой actor = fail-closed. Merge выполняется
 Admin App (как у meta-edit мерджера); Admin App должен иметь те же права,
-что для `harness-edit-merge` (`Pull requests: write`, `Checks: write`).
+что для `harness-edit-merge` (`Pull requests: write`, `Checks: write`), и
+быть установленным на `fah-verify` с `Contents: write` — иначе авто-dispatch
+`meta-review` после rebase получит 403/404 и merge будет fail-closed отклонён
+с комментарием (workflow выдаёт токену `repositories: harness-core,fah-verify`).
 
 Выключатель всего контура: переменная `HARNESS_KERNEL_AUTO_MERGE=false` в
 core (`vars` publish workflow). Если dispatch невозможен (нет

@@ -11,6 +11,10 @@ harness-core) мержится ТОЛЬКО когда все гейты зел�
 - kill switches HARNESS_META_EDIT_PAUSE / HARNESS_PAUSED не включены;
 - PR не трогает immune-пути manage-settings/ и verify/.
 
+После rebase при изменённом fingerprint'е diff мерджер сам dispatch'ит
+`meta-review` в fah-verify и ждёт свежий вердикт (fail-closed при
+403/404/reject/timeout); при неизменном fingerprint dispatch не делается.
+
 Любой отказ → merge не выполняется, причина в stderr/JSON-логе, PR получает
 комментарий. Все гейты fail-closed.
 """
@@ -106,6 +110,7 @@ class FakeGH:
         variables: dict[str, str] | None = None,
         variables_after_rebase: dict[str, str] | None = None,
         merge_responses: list[dict] | None = None,
+        dispatch_error: GitHubError | None = None,
         mergeable_state: str = "clean",
         mergeable: bool | None = True,
         head_sha: str = HEAD_SHA,
@@ -138,6 +143,8 @@ class FakeGH:
         self.variables = variables if variables is not None else {}
         self.variables_after_rebase = variables_after_rebase
         self.merge_responses = merge_responses
+        self.dispatch_error = dispatch_error
+        self.dispatches: list[dict] = []
         self.mergeable_state = mergeable_state
         self.mergeable = mergeable
         self.head_sha = head_sha
@@ -284,6 +291,11 @@ class FakeGH:
 
     # POST ----------------------------------------------------------------
     def post(self, path: str, data: dict | None = None):
+        if path.endswith("/dispatches"):
+            if self.dispatch_error is not None:
+                raise self.dispatch_error
+            self.dispatches.append({"path": path, "data": data or {}})
+            return None  # GitHub отвечает 204 No Content
         if "/comments" in path:
             body = str((data or {}).get("body") or "")
             if f"/issues/{self.issue_number}/comments" in path:
@@ -328,6 +340,8 @@ def merge(gh: FakeGH, **kwargs):
     kwargs.setdefault("review_app_id", REVIEW_APP_ID)
     kwargs.setdefault("wait_seconds", 0.0)
     kwargs.setdefault("poll_interval", 0.01)
+    kwargs.setdefault("review_wait_seconds", 5.0)
+    kwargs.setdefault("review_poll_seconds", 0.01)
     return km.merge_kernel_pr(gh, REPO, 7, **kwargs)
 
 
@@ -565,8 +579,9 @@ class RebaseTest(unittest.TestCase):
         result = merge(gh, wait_seconds=0.0, poll_interval=0.01)
         self.assertFalse(result["merged"])
         self.assertTrue(gh.comments)
+        self.assertEqual(gh.dispatches, [])  # fingerprint не изменился — без dispatch
 
-    def test_rebase_with_changed_content_blocks(self) -> None:
+    def test_rebase_with_changed_content_dispatches_review_and_merges(self) -> None:
         changed = [
             {"filename": "publish/run.py", "status": "modified", "patch": "@@\n+tampered\n"},
             {"filename": "tests/test_publish.py", "status": "modified", "patch": "@@\n+tampered2\n"},
@@ -581,8 +596,175 @@ class RebaseTest(unittest.TestCase):
             meta_runs_after_rebase=[check_run(id=2, head_sha=NEW_HEAD_SHA)],
         )
         result = merge(gh, wait_seconds=5.0, poll_interval=0.01)
+        self.assertTrue(result["merged"])
+        self.assertEqual(len(gh.dispatches), 1)
+        dispatch = gh.dispatches[0]
+        self.assertTrue(dispatch["path"].endswith("/dispatches"))
+        self.assertEqual(
+            dispatch["data"],
+            {
+                "event_type": "meta-review",
+                "client_payload": {
+                    "repo": REPO,
+                    "pr": 7,
+                    "head_sha": NEW_HEAD_SHA,
+                },
+            },
+        )
+        self.assertEqual(gh.merge_calls[1][1].get("sha"), NEW_HEAD_SHA)
+        self.assertTrue(result["meta_review_dispatched"])
+
+    def test_rebase_with_changed_content_review_rejected_blocks(self) -> None:
+        changed = [
+            {"filename": "publish/run.py", "status": "modified", "patch": "@@\n+tampered\n"},
+            {"filename": "tests/test_publish.py", "status": "modified", "patch": "@@\n+tampered2\n"},
+            {"filename": "guard/check.py", "status": "modified", "patch": "@@\n+tampered3\n"},
+        ]
+        gh = FakeGH(
+            merge_responses=[
+                {"merged": False, "message": "Merge conflict"},
+                {"merged": True, "sha": "deadbeef"},
+            ],
+            files_after_rebase=changed,
+            meta_runs_after_rebase=[
+                check_run(id=2, head_sha=NEW_HEAD_SHA, conclusion="failure")
+            ],
+        )
+        result = merge(gh)
         self.assertFalse(result["merged"])
-        self.assertIn("содержимое", result["reason"])
+        self.assertEqual(len(gh.dispatches), 1)
+        self.assertEqual(len(gh.merge_calls), 1)  # повторного merge не было
+        self.assertTrue(gh.comments)
+        self.assertIn("meta-review", result["reason"])
+
+    def test_rebase_with_changed_content_review_timeout_blocks(self) -> None:
+        changed = [
+            {"filename": "publish/run.py", "status": "modified", "patch": "@@\n+tampered\n"},
+            {"filename": "tests/test_publish.py", "status": "modified", "patch": "@@\n+tampered2\n"},
+            {"filename": "guard/check.py", "status": "modified", "patch": "@@\n+tampered3\n"},
+        ]
+        gh = FakeGH(
+            merge_responses=[
+                {"merged": False, "message": "Merge conflict"},
+                {"merged": True, "sha": "deadbeef"},
+            ],
+            files_after_rebase=changed,
+            meta_runs_after_rebase=[
+                check_run(id=2, head_sha=NEW_HEAD_SHA,
+                          status="in_progress", conclusion=None)
+            ],
+        )
+        result = merge(gh, review_wait_seconds=0.0, review_poll_seconds=0.01)
+        self.assertFalse(result["merged"])
+        self.assertEqual(len(gh.dispatches), 1)
+        self.assertEqual(len(gh.merge_calls), 1)
+        self.assertIn("таймаут", result["reason"])
+        self.assertTrue(gh.comments)
+
+    def test_rebase_with_changed_content_foreign_review_app_blocks(self) -> None:
+        changed = [
+            {"filename": "publish/run.py", "status": "modified", "patch": "@@\n+tampered\n"},
+        ]
+        gh = FakeGH(
+            merge_responses=[
+                {"merged": False, "message": "Merge conflict"},
+                {"merged": True, "sha": "deadbeef"},
+            ],
+            files_after_rebase=changed,
+            meta_runs_after_rebase=[
+                check_run(id=2, head_sha=NEW_HEAD_SHA, app={"id": FOREIGN_APP_ID})
+            ],
+        )
+        result = merge(gh, review_wait_seconds=0.0, review_poll_seconds=0.01)
+        self.assertFalse(result["merged"])
+        self.assertEqual(len(gh.merge_calls), 1)
+
+    def test_rebase_with_changed_content_dispatch_403_fail_closed(self) -> None:
+        changed = [
+            {"filename": "publish/run.py", "status": "modified", "patch": "@@\n+tampered\n"},
+        ]
+        for status in (403, 404):
+            with self.subTest(status=status):
+                gh = FakeGH(
+                    merge_responses=[
+                        {"merged": False, "message": "Merge conflict"},
+                        {"merged": True, "sha": "deadbeef"},
+                    ],
+                    files_after_rebase=changed,
+                    dispatch_error=GitHubError(status, "forbidden", "https://api.github.com/x"),
+                )
+                result = merge(gh)
+                self.assertFalse(result["merged"])
+                self.assertFalse(result["meta_review_dispatched"])
+                self.assertEqual(len(gh.merge_calls), 1)  # повторного merge не было
+                self.assertIn("dispatch", result["reason"].lower())
+                self.assertTrue(gh.comments)
+
+    def test_rebase_changed_content_uses_custom_verify_repo(self) -> None:
+        changed = [
+            {"filename": "publish/run.py", "status": "modified", "patch": "@@\n+tampered\n"},
+        ]
+        gh = FakeGH(
+            merge_responses=[
+                {"merged": False, "message": "Merge conflict"},
+                {"merged": True, "sha": "deadbeef"},
+            ],
+            files_after_rebase=changed,
+            meta_runs_after_rebase=[check_run(id=2, head_sha=NEW_HEAD_SHA)],
+        )
+        result = merge(gh, verify_repo="example-org/verify-mirror")
+        self.assertTrue(result["merged"])
+        self.assertEqual(
+            gh.dispatches[0]["path"], "/repos/example-org/verify-mirror/dispatches"
+        )
+
+    def test_rebase_changed_content_dispatch_network_error_fail_closed(self) -> None:
+        changed = [
+            {"filename": "publish/run.py", "status": "modified", "patch": "@@\n+tampered\n"},
+        ]
+        gh = FakeGH(
+            merge_responses=[
+                {"merged": False, "message": "Merge conflict"},
+                {"merged": True, "sha": "deadbeef"},
+            ],
+            files_after_rebase=changed,
+            dispatch_error=RuntimeError("network error"),
+        )
+        result = merge(gh)
+        self.assertFalse(result["merged"])
+        self.assertFalse(result["meta_review_dispatched"])
+        self.assertEqual(len(gh.merge_calls), 1)
+        self.assertTrue(gh.comments)
+
+    def test_rebase_changed_content_invalid_verify_repo_fails_closed(self) -> None:
+        changed = [
+            {"filename": "publish/run.py", "status": "modified", "patch": "@@\n+tampered\n"},
+        ]
+        gh = FakeGH(
+            merge_responses=[
+                {"merged": False, "message": "Merge conflict"},
+                {"merged": True, "sha": "deadbeef"},
+            ],
+            files_after_rebase=changed,
+        )
+        result = merge(gh, verify_repo="not-a-repo")
+        self.assertFalse(result["merged"])
+        self.assertFalse(result["meta_review_dispatched"])
+        self.assertEqual(gh.dispatches, [])
+        self.assertTrue(gh.comments)
+
+    def test_rebase_unchanged_fingerprint_does_not_dispatch(self) -> None:
+        gh = FakeGH(
+            merge_responses=[
+                {"merged": False, "message": "Merge conflict"},
+                {"merged": True, "sha": "deadbeef"},
+            ],
+            # files_after_rebase=None → fingerprint не изменился
+            meta_runs_after_rebase=[check_run(id=2, head_sha=NEW_HEAD_SHA)],
+        )
+        result = merge(gh, wait_seconds=5.0, poll_interval=0.01)
+        self.assertTrue(result["merged"])
+        self.assertEqual(gh.dispatches, [])
 
     def test_rebase_failure_blocks(self) -> None:
         gh = FakeGH(
@@ -704,6 +886,18 @@ class KernelMergeWorkflowTest(unittest.TestCase):
             "${{ steps.pr.outputs.issue }}",
         )
         self.assertIn('args+=(--issue "$MERGE_ISSUE")', merge_step["run"])
+
+    def test_workflow_grants_verify_dispatch_scope_and_review_wait(self) -> None:
+        text = KERNEL_WORKFLOW.read_text(encoding="utf-8")
+        # Admin App-токен должен видеть fah-verify, иначе dispatch meta-review
+        # после rebase получит 403/404 и merge будет fail-closed отклонён.
+        self.assertIn("repositories: harness-core,fah-verify", text)
+        self.assertIn("--review-wait-seconds", text)
+        self.assertIn("--verify-repo", text)
+
+    def test_default_verify_repo_is_fah_verify(self) -> None:
+        self.assertEqual(km.DEFAULT_VERIFY_REPO, "free-autonomy-harness/fah-verify")
+        self.assertEqual(km.DEFAULT_REVIEW_WAIT_SECONDS, 1200.0)
 
 
 class MiscTest(unittest.TestCase):

@@ -23,8 +23,14 @@
    depth: kernel-PR физически не может изменить доверенный слой).
 
 Multi-file PR разрешены: kernel-правки по определению многофайловые. После
-rebase вердикт ревьюера переносится только при неизменном содержимом diff
-(fingerprint added/removed строк) — иначе нужно свежее ревью.
+rebase при неизменном содержимом diff (fingerprint added/removed строк) merge
+продолжается по обычным гейтам. Если содержимое изменилось, старый вердикт
+ревьюера неприменим: merger сам dispatch'ит ``meta-review`` в fah-verify
+(``repository_dispatch``, payload ``repo``/``pr``/``head_sha``) и ждёт свежий
+check run ``meta-review`` на новом head (``--review-wait-seconds``, default
+20 минут). success от reviewer App → merge продолжается; failure/reject/timeout
+или недоступный dispatch (403/404) → merge отклоняется с комментарием
+(fail-closed).
 
 Actor-гейт живёт в workflow (manual — только ``HARNESS_OPERATOR``, automatic —
 ``free-autonomy-harness-bot[bot]``), как в harness-edit-merge.
@@ -73,6 +79,11 @@ PAUSE_VARIABLE = "HARNESS_META_EDIT_PAUSE"
 HARD_PAUSE_VARIABLE = "HARNESS_PAUSED"
 REQUIRED_STATUSES = ("harness/verify", "external/verify")
 DEFAULT_NATIVE_CHECK = "test"
+DEFAULT_VERIFY_REPO = "free-autonomy-harness/fah-verify"
+VERIFY_REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+# Ожидание свежего meta-review на новом head после rebase (секунд).
+DEFAULT_REVIEW_WAIT_SECONDS = 1200.0
+DEFAULT_REVIEW_POLL_SECONDS = 15.0
 
 # Финализация queue-issue после успешного kernel merge. Метки terminal-состояния
 # снимаем явно: `Closes` в PR закрывает issue, но не приводит его label-состояние
@@ -254,6 +265,77 @@ def wait_for_gates(
             return ok, reason, details
         if time.monotonic() >= deadline:
             return False, f"таймаут ожидания гейтов ({int(timeout)}с): {reason}", details
+        time.sleep(max(0.2, poll))
+
+
+def dispatch_meta_review(
+    gh: Any,
+    verify_repo: str,
+    repo: str,
+    pr_number: int,
+    head_sha: str,
+) -> None:
+    """Запросить свежий meta-review в fah-verify (repository_dispatch).
+
+    Событие ``meta-review`` с client_payload ``repo``/``pr``/``head_sha``.
+    Любая ошибка (403/404 — нет прав/репо недоступно, сеть) — KernelMergeError:
+    вызывающий обязан fail-closed отклонить merge с понятным комментарием.
+    """
+    if not VERIFY_REPO_RE.fullmatch(verify_repo or ""):
+        raise KernelMergeError(
+            f"некорректный репозиторий ревьюера {verify_repo!r} (ожидается owner/repo)"
+        )
+    if not head_sha:
+        raise KernelMergeError("dispatch meta-review: пустой head SHA — merge запрещён")
+    payload = {
+        "event_type": CHECK_NAME,
+        "client_payload": {
+            "repo": repo,
+            "pr": int(pr_number),
+            "head_sha": head_sha,
+        },
+    }
+    try:
+        gh.post(f"/repos/{verify_repo}/dispatches", payload)
+    except GitHubError as exc:
+        raise KernelMergeError(
+            f"dispatch meta-review в {verify_repo} не удался (GitHub {exc.status}): "
+            f"{str(exc.body)[:200]} — reviewer недоступен, merge запрещён (fail-closed)"
+        ) from exc
+    except Exception as exc:  # noqa: BLE001 — fail-closed при любой ошибке транспорта
+        raise KernelMergeError(
+            f"dispatch meta-review в {verify_repo} не удался "
+            f"({type(exc).__name__}: {str(exc)[:200]}) — reviewer недоступен, "
+            "merge запрещён (fail-closed)"
+        ) from exc
+
+
+def wait_for_review(
+    gh: Any,
+    repo: str,
+    head_sha: str,
+    *,
+    review_app_id: int,
+    timeout: float,
+    poll: float,
+) -> tuple[bool, str, dict[str, Any]]:
+    """Ждать свежий check run ``meta-review`` reviewer App на ``head_sha``.
+
+    Терминальные состояния: success → ok; completed с любым другим conclusion →
+    неуспех; timeout → неуспех. Пока reviewer не завершил проверку — ждём.
+    """
+    deadline = time.monotonic() + max(0.0, timeout)
+    while True:
+        ok, reason, run = review_verdict(
+            gh, repo, head_sha, check_name=CHECK_NAME, expected_app_id=review_app_id
+        )
+        if ok:
+            return True, reason, run
+        if isinstance(run, dict) and str(run.get("status") or "") == "completed":
+            # Ревьюер завершил проверку неуспехом — ждать дальше нечего.
+            return False, reason, run
+        if time.monotonic() >= deadline:
+            return False, f"таймаут ожидания meta-review ({int(timeout)}с): {reason}", run
         time.sleep(max(0.2, poll))
 
 
@@ -443,6 +525,9 @@ def merge_kernel_pr(
     poll_interval: float = 15.0,
     issue_number: int = 0,
     notes: list[str] | None = None,
+    verify_repo: str = DEFAULT_VERIFY_REPO,
+    review_wait_seconds: float = DEFAULT_REVIEW_WAIT_SECONDS,
+    review_poll_seconds: float = DEFAULT_REVIEW_POLL_SECONDS,
 ) -> dict[str, Any]:
     """Проверить все гейты и (если всё зелёное) слить kernel PR."""
     result: dict[str, Any] = {
@@ -563,11 +648,6 @@ def merge_kernel_pr(
             names_after = [str(item.get("filename") or "") for item in files_after]
             result["files"] = names_after
             check_immune_paths(names_after)
-            if diff_fingerprint(files_after) != fingerprint:
-                # Содержимое правки изменилось — вердикт ревьюера неприменим.
-                result["reason"] = "после rebase изменилось содержимое правки — нужно новое ревью"
-                comment_on_pr(gh, repo, pr_number, _comment_body(result["reason"], repo=repo, pr_number=pr_number))
-                return result
             paused, pause_source = kernel_pause_state(
                 gh, repo, pause_value=pause_value, paused_value=paused_value
             )
@@ -577,6 +657,44 @@ def merge_kernel_pr(
                 result["reason"] = f"kill switch включился после rebase: {pause_source}"
                 comment_on_pr(gh, repo, pr_number, _comment_body(result["reason"], repo=repo, pr_number=pr_number))
                 return result
+            if diff_fingerprint(files_after) != fingerprint:
+                # Содержимое правки изменилось — старый вердикт неприменим.
+                # Автоматически запрашиваем свежий meta-review на новом head
+                # и ждём вердикт; dispatch недоступен / reject / timeout →
+                # reject с комментарием (fail-closed, merge не выполняется).
+                result["fingerprint_changed"] = True
+                try:
+                    dispatch_meta_review(gh, verify_repo, repo, pr_number, head_after)
+                except KernelMergeError as exc:
+                    result["meta_review_dispatched"] = False
+                    result["reason"] = (
+                        "после rebase изменилось содержимое правки; "
+                        f"не удалось запросить свежий meta-review: {exc}"
+                    )
+                    comment_on_pr(
+                        gh, repo, pr_number,
+                        _comment_body(result["reason"], repo=repo, pr_number=pr_number),
+                    )
+                    return result
+                result["meta_review_dispatched"] = True
+                review_ok, review_reason, _review_run = wait_for_review(
+                    gh,
+                    repo,
+                    head_after,
+                    review_app_id=review_app_id,
+                    timeout=review_wait_seconds,
+                    poll=review_poll_seconds,
+                )
+                if not review_ok:
+                    result["reason"] = (
+                        f"после rebase свежий meta-review не одобрил PR: {review_reason}"
+                    )
+                    comment_on_pr(
+                        gh, repo, pr_number,
+                        _comment_body(result["reason"], repo=repo, pr_number=pr_number),
+                    )
+                    return result
+                result["meta_review_redispatched"] = True
             ok, reason, details = wait_for_gates(
                 gh,
                 repo,
@@ -704,6 +822,14 @@ def main(argv: list[str] | None = None) -> int:
                         help="числовой GitHub App ID независимого ревьюера (verify)")
     parser.add_argument("--manage-app-id", default="",
                         help="числовой GitHub App ID мерджера (manage-settings)")
+    parser.add_argument("--verify-repo", default=DEFAULT_VERIFY_REPO,
+                        help=f"репозиторий ревьюера для repository_dispatch meta-review "
+                             f"(default {DEFAULT_VERIFY_REPO})")
+    parser.add_argument("--review-wait-seconds", type=float, default=DEFAULT_REVIEW_WAIT_SECONDS,
+                        help="сколько ждать свежий meta-review после rebase "
+                             f"(default {int(DEFAULT_REVIEW_WAIT_SECONDS)})")
+    parser.add_argument("--review-poll-interval", type=float, default=DEFAULT_REVIEW_POLL_SECONDS,
+                        help="интервал опроса check run meta-review после dispatch")
     parser.add_argument("--out", default="", help="куда писать JSON-результат")
     args = parser.parse_args(argv)
 
@@ -764,6 +890,9 @@ def main(argv: list[str] | None = None) -> int:
             poll_interval=args.poll_interval,
             issue_number=args.issue,
             notes=notes,
+            verify_repo=args.verify_repo,
+            review_wait_seconds=args.review_wait_seconds,
+            review_poll_seconds=args.review_poll_interval,
         )
     except KernelMergeError as exc:
         result["reason"] = str(exc)
