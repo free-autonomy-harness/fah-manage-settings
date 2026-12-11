@@ -1,9 +1,9 @@
-"""Регрессия: manage.yml обязан checkout'ить harness-verify ДО шага Tests.
+"""Регрессия: manage.yml обязан checkout'ить fah-verify ДО шага Tests.
 
 Инцидент 2026-12-06: workflow manage.yml (управляющий settings-ом) был красным
 с 02:30 до run 47672066699, потому что verify нигде не выкачивался, и
 иммунитет-тест (tests/test_immunity.py::test_authoritative_immunity_test_directories_exist)
-молча skip'ался в CI вместо того, чтобы проверять harness-verify.
+молча skip'ался в CI вместо того, чтобы проверять fah-verify.
 
 Этот тест падает, если шаг исчезает, стоит ПОСЛЕ `python -m unittest`
 или выкачивает verify не в ./verify (иммунитет-тест ищет именно ROOT/verify).
@@ -17,7 +17,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 MANAGE_YML = ROOT / ".github" / "workflows" / "manage.yml"
-VERIFY_REPO = "free-autonomy-harness/harness-verify"
+VERIFY_REPO = "free-autonomy-harness/fah-verify"
 
 
 def _steps():
@@ -65,14 +65,14 @@ class ManageYmlVerifyCheckoutTest(unittest.TestCase):
         self.assertLess(
             checkout_idx,
             unittest_idx,
-            "manage.yml: checkout harness-verify стоит ПОСЛЕ шага `python -m unittest` — "
+            "manage.yml: checkout fah-verify стоит ПОСЛЕ шага `python -m unittest` — "
             "verify не будет доступен при прогоне тестов",
         )
         path = (checkout_step.get("with") or {}).get("path")
         self.assertEqual(
             str(path or ""),
             "verify",
-            "manage.yml: checkout harness-verify без `path: verify` — "
+            "manage.yml: checkout fah-verify без `path: verify` — "
             "tests/test_immunity.py ищет ROOT/verify и снова уйдёт в skip",
         )
 

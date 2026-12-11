@@ -7,7 +7,7 @@ work-репозитории и **не** merge'ит его. Merge выполня�
 
 Двойной гейт (обе части обязательны):
 
-1. независимый LLM-ревьюер в `harness-verify` поставил check run
+1. независимый LLM-ревьюер в `fah-verify` поставил check run
    `meta-review` на **head SHA** этого PR с conclusion `success`, причём
    check run создан **строго его GitHub App** (id передаётся merger'у через
    `--review-app-id`; чужой/анонимный check run вердиктом не считается);

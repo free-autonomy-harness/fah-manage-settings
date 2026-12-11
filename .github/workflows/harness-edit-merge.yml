@@ -7,7 +7,7 @@ name: manage / harness-edit-merge
 # он живёт в репозитории доверенных настроек, куда у ворка агента нет пути.
 #
 # Двойной гейт:
-#   1. независимый LLM-ревьюер в harness-verify поставил check run
+#   1. независимый LLM-ревьюер в fah-verify поставил check run
 #      `meta-review` на head SHA PR с conclusion success, причём check run
 #      создан App ревьюера (секрет REVIEWER_APP_ID — merger аутентифицирует
 #      вердикт по App id и отклоняет чужие/анонимные check runs);
@@ -109,7 +109,7 @@ jobs:
           # Kill switch: repo variable репозитория настроек. Пусто = не задана;
           # дополнительно merger проверяет переменную в целевом репозитории.
           META_EDIT_PAUSE: ${{ vars.HARNESS_META_EDIT_PAUSE }}
-          # B-01: числовой ID GitHub App независимого ревьюера (harness-verify).
+          # B-01: числовой ID GitHub App независимого ревьюера (fah-verify).
           META_REVIEW_APP_ID: ${{ secrets.REVIEWER_APP_ID || secrets.APP_ID }}
           MERGE_APP_ID: ${{ secrets.MANAGE_APP_ID }}
         run: |

@@ -5,7 +5,7 @@
 самого репо (все workflow были только `workflow_dispatch`/`schedule`).
 
 Живая грабля из CV-журнала (2026-12-06, run 47672066699): иммунитет-тест
-`tests/test_immunity.py` требует checkout `harness-verify` рядом, иначе он
+`tests/test_immunity.py` требует checkout `fah-verify` рядом, иначе он
 МОЛЧА skip'ается и ничего не проверяет. Поэтому `ci.yml` обязан класть
 verify до шага с тестами — тот же паттерн, что в `manage.yml`
 (см. `tests/test_manage_yml.py`).
@@ -23,7 +23,7 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 WF_DIR = ROOT / ".github" / "workflows"
 CI_YML = WF_DIR / "ci.yml"
-VERIFY_REPO = "free-autonomy-harness/harness-verify"
+VERIFY_REPO = "free-autonomy-harness/fah-verify"
 
 
 class _StrictLoader(yaml.SafeLoader):
@@ -114,13 +114,13 @@ class ManageSettingsCiWorkflowTest(unittest.TestCase):
         self.assertLess(
             checkout_idx,
             unittest_idx,
-            "ci.yml: checkout harness-verify стоит ПОСЛЕ шага с тестами",
+            "ci.yml: checkout fah-verify стоит ПОСЛЕ шага с тестами",
         )
         path = (checkout_step.get("with") or {}).get("path")
         self.assertEqual(
             str(path or ""),
             "verify",
-            "ci.yml: checkout harness-verify без `path: verify` — "
+            "ci.yml: checkout fah-verify без `path: verify` — "
             "tests/test_immunity.py ищет ROOT/verify и снова уйдёт в skip",
         )
 

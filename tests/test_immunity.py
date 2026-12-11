@@ -1,6 +1,6 @@
 """P-H2.7a: авторитетная регрессия иммунитета reviewer/merger.
 
-``harness-verify`` и ``manage-settings`` — репозитории, куда агент не должен
+``fah-verify`` и ``manage-settings`` — репозитории, куда агент не должен
 попасть ни через target-манифест, ни через карту настроек, ни через task-ветку.
 Этот файл находится в immune-репозитории и потому является авторитетной
 проверкой (в отличие от вспомогательных тестов в ``core/tests``).
@@ -20,9 +20,9 @@ from gh import GitHubError  # noqa: E402
 
 SETTINGS = ROOT / "settings.yml"
 MANAGE_SETTINGS_REPO = "free-autonomy-harness/manage-settings"
-HARNESS_VERIFY_REPO = "free-autonomy-harness/harness-verify"
+HARNESS_VERIFY_REPO = "free-autonomy-harness/fah-verify"
 IMMUNE_REPOS = {MANAGE_SETTINGS_REPO, HARNESS_VERIFY_REPO}
-IMMUNE_ALIASES = {"verify", "harness-verify", "manage-settings"}
+IMMUNE_ALIASES = {"verify", "fah-verify", "manage-settings"}
 
 
 class FakeBranchAPI:
@@ -135,7 +135,7 @@ class SettingsImmunityTest(unittest.TestCase):
         verify_tests = verify_root / "tests"
         test_dirs = {
             "manage-settings": ROOT / "tests",
-            "harness-verify": verify_tests,
+            "fah-verify": verify_tests,
         }
         for name, directory in test_dirs.items():
             with self.subTest(repository=name):

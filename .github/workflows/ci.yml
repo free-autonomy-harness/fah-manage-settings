@@ -23,13 +23,13 @@ jobs:
       # (тихая поломка тестов при смене образа).
       - name: Install dependencies
         run: python -m pip install -r requirements.txt
-      # Иммунитет-тест manage-settings сверяется с harness-verify; кладём его
+      # Иммунитет-тест manage-settings сверяется с fah-verify; кладём его
       # рядом (тот же паттерн, что в manage.yml) — иначе тест молча skip'ается
       # в CI и не проверяет ничего (живой факт 2026-12-06, run 47672066699).
-      - name: Checkout harness-verify (immunity tests)
+      - name: Checkout fah-verify (immunity tests)
         uses: actions/checkout@v4
         with:
-          repository: free-autonomy-harness/harness-verify
+          repository: free-autonomy-harness/fah-verify
           path: verify
       - name: Unit tests
         run: python -m unittest discover -s tests -v
