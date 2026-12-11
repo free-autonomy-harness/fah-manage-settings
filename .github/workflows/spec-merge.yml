@@ -14,7 +14,7 @@ on:
   workflow_dispatch:
     inputs:
       repo:
-        description: "owner/name целевого репо (например free-autonomy-harness/harness-fain)"
+        description: "owner/name целевого репо (например free-autonomy-harness/fain)"
         required: true
         type: string
       pr:

@@ -96,7 +96,7 @@ Workflow `.github/workflows/app-permissions.yml` запускается ежед
   /app/installations?per_page=100`, находит установку организации и читает её
   `permissions`; покрытие репозиториев проверяется через
   `GET /installation/repositories?per_page=1`;
-- независимо делает практические пробы на `free-autonomy-harness/harness-fain`:
+- независимо делает практические пробы на `free-autonomy-harness/fain`:
   `GET /repos/{repo}`, `GET /repos/{repo}/issues?per_page=1` и
   `GET /repos/{repo}/actions/variables`;
 - если JWT-источник недоступен (например, не заданы `MANAGE_APP_ID` или
@@ -123,7 +123,7 @@ GH_TOKEN=<installation-token> \
 MANAGE_APP_ID=<app-id> MANAGE_APP_PRIVATE_KEY=<pem> \
 python3 scripts/app_permissions.py \
   --manifest bootstrap/app-manifest.yml \
-  --repo free-autonomy-harness/harness-fain \
+  --repo free-autonomy-harness/fain \
   --out app-permissions.json
 ```
 

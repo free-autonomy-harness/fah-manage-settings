@@ -39,7 +39,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from gh import GitHub  # noqa: E402  (после sys.path — чтобы работало и из tests)
 
 DEFAULT_MANIFEST = "bootstrap/app-manifest.yml"
-DEFAULT_REPO = "free-autonomy-harness/harness-fain"
+DEFAULT_REPO = "free-autonomy-harness/fain"
 
 # Уровни доступа: read < write < admin.
 LEVELS = {"none": 0, "read": 1, "write": 2, "admin": 3}

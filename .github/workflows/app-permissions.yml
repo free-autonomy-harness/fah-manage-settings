@@ -45,7 +45,7 @@ jobs:
           GH_TOKEN: ${{ steps.app.outputs.token }}
           MANAGE_APP_ID: ${{ secrets.MANAGE_APP_ID }}
           MANAGE_APP_PRIVATE_KEY: ${{ secrets.MANAGE_APP_PRIVATE_KEY }}
-        run: python3 scripts/app_permissions.py --manifest bootstrap/app-manifest.yml --repo free-autonomy-harness/harness-fain --org "${{ github.repository_owner }}" --out app-permissions.json --post-to free-autonomy-harness/harness-core#15 --report
+        run: python3 scripts/app_permissions.py --manifest bootstrap/app-manifest.yml --repo free-autonomy-harness/fain --org "${{ github.repository_owner }}" --out app-permissions.json --post-to free-autonomy-harness/harness-core#15 --report
 
       - name: Append report to step summary
         if: always()
