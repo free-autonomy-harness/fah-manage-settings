@@ -12,7 +12,7 @@ task_branch_prefix: "harness/issue-"
 # default_protection к тем, кого нет в явном списке ниже.
 discover_repositories: true
 exclude_repositories:
-  - free-autonomy-harness/manage-settings
+  - free-autonomy-harness/fah-manage-settings
 # Префиксы имён репо, которые не трогаем: смоук-репо repo-new (harness-test-*)
 # создаются и удаляются за один прогон, им не нужна защита веток.
 exclude_prefixes:
@@ -56,9 +56,9 @@ repositories:
       allow_force_pushes: false
       allow_deletions: false
   # P4.4: homepage = Pages URL для сайтов (fain и хроника публикуются из ветки).
-  - repo: free-autonomy-harness/harness-fain
+  - repo: free-autonomy-harness/fain
     branch: main
-    homepage: https://free-autonomy-harness.github.io/harness-fain/
+    homepage: https://free-autonomy-harness.github.io/fain/
   - repo: free-autonomy-harness/fah-chronicle
     branch: main
     homepage: https://free-autonomy-harness.github.io/fah-chronicle/
@@ -66,4 +66,4 @@ repositories:
 # Соответствие alias из target:<alias> / [alias] и репозитория.
 targets:
   core: free-autonomy-harness/harness-core
-  fain: free-autonomy-harness/harness-fain
+  fain: free-autonomy-harness/fain

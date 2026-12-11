@@ -1,8 +1,8 @@
 name: free-autonomy-harness-settings
-url: https://github.com/free-autonomy-harness/manage-settings
+url: https://github.com/free-autonomy-harness/fah-manage-settings
 description: Apply repository settings and task branches for the free-autonomy-harness org
 public: false
-redirect_url: https://github.com/free-autonomy-harness/manage-settings
+redirect_url: https://github.com/free-autonomy-harness/fah-manage-settings
 
 # Права Admin App free-autonomy-harness-settings в org free-autonomy-harness.
 #

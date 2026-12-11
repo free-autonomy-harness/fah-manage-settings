@@ -19,10 +19,10 @@ from gh import GitHubError  # noqa: E402
 
 
 SETTINGS = ROOT / "settings.yml"
-MANAGE_SETTINGS_REPO = "free-autonomy-harness/manage-settings"
+MANAGE_SETTINGS_REPO = "free-autonomy-harness/fah-manage-settings"
 HARNESS_VERIFY_REPO = "free-autonomy-harness/fah-verify"
 IMMUNE_REPOS = {MANAGE_SETTINGS_REPO, HARNESS_VERIFY_REPO}
-IMMUNE_ALIASES = {"verify", "fah-verify", "manage-settings"}
+IMMUNE_ALIASES = {"verify", "fah-verify", "manage-settings", "fah-manage-settings"}
 
 
 class FakeBranchAPI:
