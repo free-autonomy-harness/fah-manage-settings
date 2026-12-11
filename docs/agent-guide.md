@@ -1,0 +1,90 @@
+# Справочник агента: fah-manage-settings
+
+Компактный рабочий справочник для агента/субагента, работающего с настройками
+GitHub `fah-manage-settings` (декларативная настройка организации:
+защита веток, Pages, создание репозиториев, самопроверка прав Admin App).
+Это **не writer кода** — только настройки GitHub через API.
+
+## Где что лежит
+
+| Путь | Назначение |
+|---|---|
+| `settings.yml` | источник истины для `manage / settings`: защита веток, discovery, targets, Pages |
+| `bootstrap/app-manifest.yml` | файл-источник прав Admin App `free-autonomy-harness-settings` |
+| `bootstrap/manifest_url.py` | одноразовая ссылка создания App по манифесту |
+| `scripts/apply.py` | применяет `settings.yml`: защита веток, ветки задач, Pages |
+| `scripts/app_permissions.py` | самопроверка фактических прав App по манифесту |
+| `scripts/repo_bootstrap.py` | CLI создания/удаления репозиториев (`manage / repo-new`) |
+| `scripts/spec_merge.py` | доверенный merge SPEC PR (data-файл) |
+| `scripts/harness_edit_merge.py` | доверенный merge meta-edit PR (правка базового харнеса) |
+| `scripts/gh.py` | минимальный REST-клиент GitHub (только stdlib) |
+| `.github/workflows/manage.yml` | `manage / settings`: cron `*/30 * * * *` + `workflow_dispatch` |
+| `.github/workflows/app-permissions.yml` | `manage / app-permissions`: cron `17 5 * * *` + ручной |
+| `.github/workflows/repo-new.yml` | `manage / repo-new`: только `workflow_dispatch` |
+| `.github/workflows/spec-merge.yml` | `manage / spec-merge`: только `workflow_dispatch` |
+| `.github/workflows/harness-edit-merge.yml` | `manage / harness-edit-merge`: только `workflow_dispatch` |
+| `tests/` | юнит-тесты без сети |
+
+## Роли
+
+- `work` — единственный, кто пишет код (модель в контейнере, патч артефактом).
+- `core` — выбирает задачу, запускает `work`, проверяет патч, создаёт и мержит PR.
+- `manage-settings` — меняет только настройки GitHub через API. Код не пишет.
+
+## Что делает `manage / settings`
+
+1. Применяет branch protection из `settings.yml` (идемпотентно). 403 на чтение
+   защиты в приватном репо бесплатной org не роняет прогон — репозиторий
+   пропускается с записью `protection skipped`.
+2. Для каждой открытой `harness:task` создаёт в целевом репо ветку
+   `harness/issue-<номер>` от default branch, если её нет.
+3. Для закрытых задач с `harness:done` удаляет такую ветку.
+4. При отсутствии открытых задач — `no harness:task issues; nothing to do`, exit 0.
+5. Синхронизирует Pages `build_type: workflow` для репозиториев с `pages.enabled`.
+
+Запуск: `workflow_dispatch` или по cron каждые 30 минут. Перед применением
+прогоняются юнит-тесты.
+
+## Права App — один файл
+
+`bootstrap/app-manifest.yml` — файл-источник прав Admin App. Ожидаемые права:
+`administration`, `contents`, `issues`, `pull_requests`, `actions`, `pages`,
+`variables` — `write`; `checks` — `write`; `metadata` — `read`. Права
+проверяются через `GET /app/installations` и практические пробы
+(`app_permissions.py`). Права App меняются только в UI GitHub.
+
+## Доверенные merge
+
+- `manage / spec-merge` — сливает только PR, меняющие ровно один data-файл
+  `SPEC.md` (перепроверка после rebase). Konflikты — один rebase-retry.
+- `manage / harness-edit-merge` — сливает PR мета-редактора в `fah-work` только
+  при kill switch off + label `harness:meta-edit` + ровно один файл allow-list
+  + `meta-review` = success на том же head SHA. Kill switch
+  `HARNESS_META_EDIT_PAUSE=true` (в `manage-settings` или целевом репо) —
+  fail-closed.
+- `manage / kernel-merge` — сливает kernel PR в `fah-core` при ВСЕХ гейтах:
+  `meta-review` = success, `harness/verify` + `external/verify` +
+  нативный `test` = success, без immune-путей, kill switches выключены.
+  Actor-гейт: автоматический `repository_dispatch` — только от бота
+  `free-autonomy-harness-bot`; ручной запуск — только от `HARNESS_OPERATOR`.
+
+## Imмунитет
+
+Пути `manage-settings/` и `verify/` — агент (`work / agent`) не может трогать.
+Мутационные проверки подтверждают, что агент не получает доступа к
+`fah-verify`/`fah-manage-settings`.
+
+## Устаревшее (не использовать)
+
+- Старые имена `harness-*` заменяются на `fah-*` (CV156); на GitHub уже
+  `fah-manage-settings`.
+- sandbox/lab удалены 2026-12-09 (манифесты архивные, `enabled: false`).
+- Gemini заменён на одну `NVIDIA_API_KEY` (CV148).
+- Ручной merge не norma: авто-merge контуром AI-review + trusted merger.
+
+## Команды тестов (manage-settings)
+
+```bash
+python3 -m py_compile scripts/gh.py scripts/apply.py scripts/app_permissions.py scripts/repo_bootstrap.py scripts/spec_merge.py scripts/harness_edit_merge.py bootstrap/manifest_url.py
+python3 -m unittest discover -s tests
+```

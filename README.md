@@ -365,6 +365,15 @@ app-permissions` и запишет результат в дневник.
 Это осознанно для discovery новых репозиториев и для работы `repo-new` с только
 что созданным репозиторием; учитывайте при аудите прав.
 
+## Устаревшее (не использовать)
+
+- Старые имена `harness-*` заменяются на `fah-*` (CV156); на GitHub уже
+  `fah-manage-settings`.
+- sandbox/lab удалены 2026-12-09 (манифесты архивные, `enabled: false`).
+- Gemini заменён на одну `NVIDIA_API_KEY` (CV148).
+- Ручной merge не norma: авто-merge контуром AI-review + trusted merger;
+  `harness:needs-approval` — только fallback, когда контур недоступен.
+
 ## Локальная проверка
 
 ```bash
