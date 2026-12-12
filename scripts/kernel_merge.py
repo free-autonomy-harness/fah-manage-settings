@@ -16,6 +16,10 @@
    mergeable (пытаемся rebase один раз при конфликте);
 3. commit statuses ``harness/verify`` и ``external/verify`` = success на head
    SHA + нативный check (по умолчанию ``test``) = success;
+   отдельный строгий сценарий target-register (ветка
+   ``harness/target-register/<alias>``) создаётся вне publish и вместо этих
+   artifact-статусов требует native ``test`` + независимый meta-review +
+   ровно один файл ``targets/<alias>.yml``; обычные kernel PR это не ослабляет;
 4. kill switches ``HARNESS_META_EDIT_PAUSE`` и ``HARNESS_PAUSED`` не включены
    (в репозитории настроек И в целевом репозитории; fail-closed на ошибке
    чтения);
@@ -73,6 +77,11 @@ ALLOWED_REPOS = frozenset({DEFAULT_REPO})
 # Ветки, которые harness создаёт под задачи: harness/issue-<N>,
 # harness/issue-<N>-<run_id>, harness/issue-<N>-continue.
 BRANCH_RE = re.compile(r"^harness/issue-\d+(-[A-Za-z0-9_.-]+)*$")
+# Автоматическая регистрация target'а — отдельный узкий сценарий: ровно один
+# манифест targets/<alias>.yml. Такие PR создаются core/target-register вне
+# publish, поэтому у них нет artifact-статусов harness/verify+external/verify;
+# вместо них обязательны native test, независимый meta-review и строгий scope.
+TARGET_REGISTER_BRANCH_RE = re.compile(r"^harness/target-register/([a-z0-9-]+)$")
 
 CHECK_NAME = "meta-review"
 PAUSE_VARIABLE = "HARNESS_META_EDIT_PAUSE"
@@ -131,11 +140,29 @@ def check_immune_paths(files: list[str]) -> None:
 def check_branch(pr: dict[str, Any]) -> str:
     head = pr.get("head") or {}
     ref = str(head.get("ref") or "")
-    if not BRANCH_RE.fullmatch(ref):
+    if not BRANCH_RE.fullmatch(ref) and not TARGET_REGISTER_BRANCH_RE.fullmatch(ref):
         raise KernelMergeError(
-            f"ветка {ref!r} не похожа на harness/issue-* — merge запрещён"
+            f"ветка {ref!r} не похожа на harness/issue-* или "
+            "harness/target-register/<alias> — merge запрещён"
         )
     return ref
+
+
+def target_register_alias(pr: dict[str, Any]) -> str | None:
+    """Alias автоматически регистрируемого target'а (None для обычного kernel PR)."""
+    ref = str((pr.get("head") or {}).get("ref") or "")
+    match = TARGET_REGISTER_BRANCH_RE.fullmatch(ref)
+    return match.group(1) if match else None
+
+
+def check_target_register_files(files: list[str], alias: str) -> None:
+    """Target-register PR меняет ровно один ожидаемый манифест, не произвольный код."""
+    expected = f"targets/{alias}.yml"
+    if len(files) != 1 or normalize_path(files[0]) != expected:
+        raise KernelMergeError(
+            f"target-register {alias!r} должен менять ровно {expected!r}; "
+            f"фактически: {', '.join(files) or 'пусто'} — merge запрещён"
+        )
 
 
 # -------------------------------------------------------------------- status
@@ -192,6 +219,7 @@ def evaluate_gates(
     *,
     review_app_id: int,
     native_check: str,
+    require_verify_statuses: bool = True,
 ) -> tuple[bool, str, dict[str, Any], bool]:
     """Один проход по гейтам (a)+(c).
 
@@ -203,16 +231,20 @@ def evaluate_gates(
     pending: list[str] = []
     failed: list[str] = []
 
-    statuses = latest_statuses(gh, repo, head_sha)
-    for context in REQUIRED_STATUSES:
-        state = str((statuses.get(context) or {}).get("state") or "missing")
-        details[f"status:{context}"] = state
-        if state == "success":
-            continue
-        if state in ("failure", "error"):
-            failed.append(f"{context}={state}")
-        else:
-            pending.append(f"{context}={state}")
+    if require_verify_statuses:
+        statuses = latest_statuses(gh, repo, head_sha)
+        for context in REQUIRED_STATUSES:
+            state = str((statuses.get(context) or {}).get("state") or "missing")
+            details[f"status:{context}"] = state
+            if state == "success":
+                continue
+            if state in ("failure", "error"):
+                failed.append(f"{context}={state}")
+            else:
+                pending.append(f"{context}={state}")
+    else:
+        for context in REQUIRED_STATUSES:
+            details[f"status:{context}"] = "not-required:strict-target-register"
 
     run = latest_check_run(gh, repo, head_sha, native_check)
     if run is None:
@@ -255,11 +287,17 @@ def wait_for_gates(
     native_check: str,
     timeout: float,
     poll: float,
+    require_verify_statuses: bool = True,
 ) -> tuple[bool, str, dict[str, Any]]:
     deadline = time.monotonic() + max(0.0, timeout)
     while True:
         ok, reason, details, terminal = evaluate_gates(
-            gh, repo, head_sha, review_app_id=review_app_id, native_check=native_check
+            gh,
+            repo,
+            head_sha,
+            review_app_id=review_app_id,
+            native_check=native_check,
+            require_verify_statuses=require_verify_statuses,
         )
         if ok or terminal:
             return ok, reason, details
@@ -577,15 +615,22 @@ def merge_kernel_pr(
     # Гейт (b): ветка / base / чужой репозиторий.
     check_pr_scope(pr, repo)
     result["branch"] = check_branch(pr)
+    register_alias = target_register_alias(pr)
+    if register_alias:
+        result["mode"] = "target-register-merge"
+        result["target_alias"] = register_alias
 
-    # Гейт (e): immune-пути.
+    # Гейт (e): immune-пути; для target-register — ещё строже, один manifest.
     files = changed_files(gh, repo, pr_number, expected_count=_pr_changed_files_count(pr))
     file_names = [str(item.get("filename") or "") for item in files]
     result["files"] = file_names
     check_immune_paths(file_names)
+    if register_alias:
+        check_target_register_files(file_names, register_alias)
     fingerprint = diff_fingerprint(files)
 
-    # Гейты (a)+(c): harness/verify, external/verify, native CI, meta-review.
+    # Обычный kernel: harness/verify+external/verify+native CI+meta-review.
+    # Target-register вне publish: native CI+meta-review+строгий однофайловый scope.
     ok, reason, details = wait_for_gates(
         gh,
         repo,
@@ -594,6 +639,7 @@ def merge_kernel_pr(
         native_check=native_check,
         timeout=wait_seconds,
         poll=poll_interval,
+        require_verify_statuses=not register_alias,
     )
     result["gates"] = details
     if not ok:
@@ -638,6 +684,9 @@ def merge_kernel_pr(
             pr_after = gh.get(f"/repos/{repo}/pulls/{pr_number}") or {}
             check_pr_scope(pr_after, repo)
             check_branch(pr_after)
+            register_alias_after = target_register_alias(pr_after)
+            if register_alias_after != register_alias:
+                raise KernelMergeError("после rebase изменился тип/alias target-register PR")
             head_after = str((pr_after.get("head") or {}).get("sha") or "")
             if not head_after:
                 result["reason"] = "после rebase у PR нет head SHA"
@@ -648,6 +697,8 @@ def merge_kernel_pr(
             names_after = [str(item.get("filename") or "") for item in files_after]
             result["files"] = names_after
             check_immune_paths(names_after)
+            if register_alias_after:
+                check_target_register_files(names_after, register_alias_after)
             paused, pause_source = kernel_pause_state(
                 gh, repo, pause_value=pause_value, paused_value=paused_value
             )
@@ -703,6 +754,7 @@ def merge_kernel_pr(
                 native_check=native_check,
                 timeout=wait_seconds,
                 poll=poll_interval,
+                require_verify_statuses=not register_alias_after,
             )
             result["gates"] = details
             if not ok:

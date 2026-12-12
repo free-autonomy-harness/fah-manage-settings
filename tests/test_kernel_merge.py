@@ -365,6 +365,37 @@ class HappyPathTest(unittest.TestCase):
                 gh = FakeGH(head_ref=ref)
                 self.assertTrue(merge(gh)["merged"])
 
+    def test_target_register_merges_without_publish_statuses(self) -> None:
+        gh = FakeGH(
+            head_ref="harness/target-register/fah-docs",
+            files=["targets/fah-docs.yml"],
+            statuses=[],
+        )
+        result = merge(gh)
+        self.assertTrue(result["merged"])
+        self.assertEqual(result["mode"], "target-register-merge")
+        self.assertEqual(result["target_alias"], "fah-docs")
+        self.assertEqual(
+            result["gates"]["status:harness/verify"],
+            "not-required:strict-target-register",
+        )
+
+    def test_target_register_rejects_any_other_file(self) -> None:
+        for files in (
+            ["targets/other.yml"],
+            ["targets/fah-docs.yml", "scripts/dispatch.py"],
+            ["scripts/dispatch.py"],
+        ):
+            with self.subTest(files=files):
+                gh = FakeGH(
+                    head_ref="harness/target-register/fah-docs",
+                    files=files,
+                    statuses=[],
+                )
+                with self.assertRaises(km.KernelMergeError):
+                    merge(gh)
+                self.assertEqual(gh.merge_calls, [])
+
 
 class BranchGuardTest(unittest.TestCase):
     def test_non_task_branch_rejected(self) -> None:
@@ -434,6 +465,23 @@ class ImmunePathTest(unittest.TestCase):
 
 
 class GateTest(unittest.TestCase):
+    def test_target_register_still_requires_review_and_native_test(self) -> None:
+        for kwargs in (
+            {"meta_runs": []},
+            {"native_runs": []},
+            {"native_runs": [native_run(conclusion="failure")]},
+        ):
+            with self.subTest(kwargs=kwargs):
+                gh = FakeGH(
+                    head_ref="harness/target-register/fah-docs",
+                    files=["targets/fah-docs.yml"],
+                    statuses=[],
+                    **kwargs,
+                )
+                result = merge(gh)
+                self.assertFalse(result["merged"])
+                self.assertEqual(gh.merge_calls, [])
+
     def test_harness_verify_failure_blocks(self) -> None:
         gh = FakeGH(statuses=[status_item("harness/verify", "failure"),
                               status_item("external/verify", "success")])

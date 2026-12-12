@@ -725,21 +725,22 @@ def apply_plan(
     issue = dict(plan.get("first_issue") or {})
     issue_number = 0
     issue_repo = ""
+    issue_outcome = "skipped"
     if issue_step or issue:
         for key in ("title", "body", "labels"):
             if key in issue_step:
                 issue[key] = issue_step[key]
         issue_repo = str(issue_step.get("repo") or full_name).strip() or full_name
-        payload = gh.create_issue(
-            issue_repo, issue["title"], issue["body"], labels=issue.get("labels") or []
-        )
-        issue_number = int(payload.get("number") or 0)
+        issue["repo"] = issue_repo
+        issue_outcome, issue_payload = rn._reconcile_first_issue(gh, issue)
+        issue_number = int(issue_payload.get("number") or 0)
     return {
         "initial_commit": initial_commit,
         "pages": pages,
         "labels": labels,
         "variables": variables,
         "issue": issue_number,
+        "issue_outcome": issue_outcome,
         "issue_repo": issue_repo,
     }
 
