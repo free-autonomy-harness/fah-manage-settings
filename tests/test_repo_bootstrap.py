@@ -42,6 +42,19 @@ class FakeRepoNew(types.SimpleNamespace):
     def template_seen(self) -> str:
         return str(self.holder.get("template") or "")
 
+    @staticmethod
+    def _reconcile_first_issue(gh, issue):
+        """Контракт core: первая bootstrap-task создаётся идемпотентно."""
+        if not issue:
+            return "skipped", {}
+        payload = gh.create_issue(
+            str(issue.get("repo") or ""),
+            str(issue.get("title") or ""),
+            str(issue.get("body") or ""),
+            labels=issue.get("labels") or [],
+        )
+        return "created", {"number": int(payload.get("number") or 0)}
+
 
 def fake_repo_new() -> FakeRepoNew:
     """Подменённый scripts/repo_new.py: тот же контракт, сети нет."""
@@ -1079,12 +1092,13 @@ class ApplyPlanTest(unittest.TestCase):
 
     def setUp(self) -> None:
         self.gh = FakeGH()
-        self.plan = fake_repo_new().plan_repo_bootstrap(
+        self.rn = fake_repo_new()
+        self.plan = self.rn.plan_repo_bootstrap(
             "app-vite", org="acme", alias="vite-app"
         )
 
     def test_issue_repo_taken_from_step(self) -> None:
-        applied = rb.apply_plan(self.gh, self.plan)
+        applied = rb.apply_plan(self.gh, self.plan, rn=self.rn)
         self.assertEqual(applied["issue_repo"], "acme/harness-core")
         issue = next(c for c in self.gh.calls if c[0] == "issue")
         self.assertEqual(issue[1], "acme/harness-core")
@@ -1101,7 +1115,7 @@ class ApplyPlanTest(unittest.TestCase):
                  "title": "T", "body": "B", "labels": ["harness:task"]}
             ],
         }
-        applied = rb.apply_plan(self.gh, legacy)
+        applied = rb.apply_plan(self.gh, legacy, rn=self.rn)
         self.assertEqual(applied["issue_repo"], "acme/app-vite")
         issue = next(c for c in self.gh.calls if c[0] == "issue")
         self.assertEqual(issue[1], "acme/app-vite")
