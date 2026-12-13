@@ -42,6 +42,17 @@ class FakeRepoNew(types.SimpleNamespace):
     def template_seen(self) -> str:
         return str(self.holder.get("template") or "")
 
+    @staticmethod
+    def _reconcile_first_issue(gh, issue):
+        """Зеркало контракта core (идемпотентно одна bootstrap-task)."""
+        if not issue:
+            return "skipped", {}
+        payload = gh.create_issue(
+            issue["repo"], issue["title"], issue["body"],
+            labels=issue.get("labels") or [],
+        )
+        return "created", {"number": int(payload.get("number") or 0)}
+
 
 def fake_repo_new() -> FakeRepoNew:
     """Подменённый scripts/repo_new.py: тот же контракт, сети нет."""
@@ -280,7 +291,7 @@ class ParseArgsTest(unittest.TestCase):
         self.assertEqual(args.core_scripts, "core-checkout/scripts")
         self.assertEqual(args.out, "bootstrap-result.json")
         self.assertEqual(args.private, "false")
-        self.assertEqual(args.template, "vite")
+        self.assertEqual(args.template, "")  # #228: без implicit default
         self.assertEqual((args.name, args.alias, args.description, args.org), ("",) * 4)
 
     def test_create_mode_full_roundtrip(self) -> None:
@@ -407,6 +418,7 @@ class RunCreateModeTest(unittest.TestCase):
         result = run_mode(
             "create", self.gh, self.rn,
             "--name", "app-vite", "--alias", "vite-app",
+            "--template", "vite"
         )
         self.assertEqual(result["repo"], "acme/app-vite")
         self.assertEqual(result["repo_status"], "created")
@@ -428,7 +440,9 @@ class RunCreateModeTest(unittest.TestCase):
         # Обычное создание не задето exists-режимом: status created, никаких
         # homepage-PATCH (homepage ушёл в create_repo) и есть initial_commit.
         result = run_mode("create", self.gh, self.rn,
-                          "--name", "app-vite", "--alias", "vite-app")
+                          "--name", "app-vite", "--alias", "vite-app",
+                          "--template", "vite"
+        )
         self.assertEqual(result["repo_status"], "created")
         self.assertNotIn("homepage", result)
         self.assertEqual(result["initial_commit"], "created")
@@ -441,7 +455,9 @@ class RunCreateModeTest(unittest.TestCase):
 
     def test_labels_and_variables_applied_from_plan(self) -> None:
         run_mode("create", self.gh, self.rn,
-                 "--name", "app-vite", "--alias", "vite-app")
+                 "--name", "app-vite", "--alias", "vite-app",
+                 "--template", "vite"
+        )
         labels = [c for c in self.gh.calls if c[0] == "label"]
         variables = [c for c in self.gh.calls if c[0] == "variable"]
         self.assertEqual([c[2] for c in labels],
@@ -451,7 +467,9 @@ class RunCreateModeTest(unittest.TestCase):
 
     def test_settings_and_issue_applied(self) -> None:
         run_mode("create", self.gh, self.rn,
-                 "--name", "app-vite", "--alias", "vite-app")
+                 "--name", "app-vite", "--alias", "vite-app",
+                 "--template", "vite"
+        )
         settings = [c for c in self.gh.calls if c[0] == "settings"]
         self.assertEqual(settings, [("settings", "/repos/acme/app-vite",
                                      ("has_wiki",))])
@@ -463,7 +481,9 @@ class RunCreateModeTest(unittest.TestCase):
         # Живой баг A5: задача в target-репо осиротела — dispatch читает только
         # core. Значит issue должен уйти в <org>/harness-core, а не в app-vite.
         run_mode("create", self.gh, self.rn,
-                 "--name", "app-vite", "--alias", "vite-app")
+                 "--name", "app-vite", "--alias", "vite-app",
+                 "--template", "vite"
+        )
         issues = [c for c in self.gh.calls if c[0] == "issue"]
         self.assertEqual(len(issues), 1)
         self.assertEqual(issues[0][1], "acme/harness-core")
@@ -475,7 +495,9 @@ class RunCreateModeTest(unittest.TestCase):
         # Регрессия на живой баг: target-репо наполняется (лейблы, variables),
         # но bootstrap issue в нём не создаётся — он живёт в core.
         run_mode("create", self.gh, self.rn,
-                 "--name", "app-vite", "--alias", "vite-app")
+                 "--name", "app-vite", "--alias", "vite-app",
+                 "--template", "vite"
+        )
         self.assertEqual(
             self.gh.calls[0],
             ("create_repo", "app-vite", "desc vite-app vite", False, "acme"),
@@ -493,14 +515,18 @@ class RunCreateModeTest(unittest.TestCase):
 
     def test_repo_is_not_deleted(self) -> None:
         run_mode("create", self.gh, self.rn,
-                 "--name", "app-vite", "--alias", "vite-app")
+                 "--name", "app-vite", "--alias", "vite-app",
+                 "--template", "vite"
+        )
         self.assertFalse([c for c in self.gh.calls if c[0] == "delete"])
 
     def test_plan_is_printed_to_stderr(self) -> None:
         captured = io.StringIO()
         with redirect_stderr(captured):
             run_mode("create", self.gh, self.rn,
-                     "--name", "app-vite", "--alias", "vite-app")
+                     "--name", "app-vite", "--alias", "vite-app",
+                     "--template", "vite"
+        )
         log = captured.getvalue()
         self.assertIn("bootstrap plan", log)
         self.assertIn("create_repo", log)
@@ -508,35 +534,77 @@ class RunCreateModeTest(unittest.TestCase):
 
     def test_user_description_wins(self) -> None:
         run_mode("create", self.gh, self.rn,
-                 "--name", "app-vite", "--alias", "t", "--description", "моя задача")
+                 "--name", "app-vite", "--alias", "t", "--description", "моя задача",
+                 "--template", "vite"
+        )
         self.assertEqual(self.gh.calls[0][2], "моя задача")
 
     def test_empty_description_falls_back_to_plan(self) -> None:
         run_mode("create", self.gh, self.rn,
-                 "--name", "app-vite", "--alias", "vite-app")
+                 "--name", "app-vite", "--alias", "vite-app",
+                 "--template", "vite"
+        )
         self.assertEqual(self.gh.calls[0][2], "desc vite-app vite")
 
     def test_private_flag_parsed(self) -> None:
         run_mode("create", self.gh, self.rn,
-                 "--name", "app-vite", "--alias", "t", "--private", "true")
+                 "--name", "app-vite", "--alias", "t", "--private", "true",
+                 "--template", "vite"
+        )
         self.assertIs(self.gh.calls[0][3], True)
 
     def test_missing_name_rejected(self) -> None:
         with self.assertRaisesRegex(rb.BootstrapError, "--name"):
-            run_mode("create", self.gh, self.rn, "--alias", "t")
+            run_mode("create", self.gh, self.rn, "--alias", "t", "--template", "vite")
+
+    def test_missing_template_rejected_before_mutations(self) -> None:
+        # #228: implicit default vite убран — create без --template падает
+        # ДО плана и любых GitHub-мутаций.
+        with self.assertRaisesRegex(rb.BootstrapError, "--template"):
+            run_mode("create", self.gh, self.rn,
+                     "--name", "app-vite", "--alias", "t")
+        self.assertEqual(self.gh.calls, [])
+
+    def test_unknown_template_rejected_before_mutations(self) -> None:
+        # #228: unknown шаблон (не vite/leaf) — fail-closed, ноль мутаций.
+        with self.assertRaisesRegex(rb.BootstrapError, "получено 'app'"):
+            run_mode("create", self.gh, self.rn,
+                     "--name", "app-vite", "--alias", "t", "--template", "app")
+        self.assertEqual(self.gh.calls, [])
+
+    def test_explicit_vite_unchanged(self) -> None:
+        # Явный vite — прежний target-план (issue в core, лейблы/variables).
+        result = run_mode("create", self.gh, self.rn,
+                          "--name", "app-vite", "--alias", "t",
+                          "--template", "vite")
+        self.assertEqual(result["repo_status"], "created")
+        self.assertTrue([c for c in self.gh.calls if c[0] == "label"])
+
+    def test_explicit_leaf_unchanged(self) -> None:
+        # Явный leaf — прежний лист-план: public + Pages, без issue.
+        result = run_mode("create", self.gh, self.rn,
+                          "--name", "fah-chronicle",
+                          "--template", "leaf")
+        self.assertEqual(result["repo_status"], "created")
+        self.assertTrue([c for c in self.gh.calls if c[0] == "pages"])
+        self.assertFalse([c for c in self.gh.calls if c[0] == "issue"])
 
     def test_missing_alias_rejected(self) -> None:
         with self.assertRaisesRegex(rb.BootstrapError, "--alias"):
-            run_mode("create", self.gh, self.rn, "--name", "app-vite")
+            run_mode("create", self.gh, self.rn, "--name", "app-vite", "--template", "vite")
 
     def test_invalid_name_rejected_by_library(self) -> None:
         with self.assertRaises(ValueError):
             run_mode("create", self.gh, self.rn,
-                     "--name", "Bad Name", "--alias", "t")
+                     "--name", "Bad Name", "--alias", "t",
+                     "--template", "vite"
+        )
 
     def test_issue_repo_is_core_of_same_org(self) -> None:
         run_mode("create", self.gh, self.rn,
-                 "--name", "app-vite", "--alias", "vite-app")
+                 "--name", "app-vite", "--alias", "vite-app",
+                 "--template", "vite"
+        )
         self.assertEqual(self.rn.issue_repo_seen, "acme/harness-core")
 
     def test_outdated_core_without_issue_repo_is_rejected(self) -> None:
@@ -552,7 +620,9 @@ class RunCreateModeTest(unittest.TestCase):
         old.plan_repo_bootstrap = legacy_plan
         with self.assertRaisesRegex(rb.BootstrapError, "issue_repo"):
             run_mode("create", self.gh, old,
-                     "--name", "app-vite", "--alias", "vite-app")
+                     "--name", "app-vite", "--alias", "vite-app",
+                     "--template", "vite"
+        )
         self.assertFalse([c for c in self.gh.calls if c[0] == "create_repo"])
 
     def test_outdated_core_without_initial_commit_is_rejected(self) -> None:
@@ -563,7 +633,9 @@ class RunCreateModeTest(unittest.TestCase):
         del old.create_initial_commit
         with self.assertRaisesRegex(rb.BootstrapError, "initial_commit"):
             run_mode("create", self.gh, old,
-                     "--name", "app-vite", "--alias", "vite-app")
+                     "--name", "app-vite", "--alias", "vite-app",
+                     "--template", "vite"
+        )
         self.assertFalse([c for c in self.gh.calls if c[0] == "create_repo"])
 
     def test_plan_without_initial_commit_step_is_rejected(self) -> None:
@@ -581,7 +653,9 @@ class RunCreateModeTest(unittest.TestCase):
         old.plan_repo_bootstrap = plan_without_step
         with self.assertRaisesRegex(rb.BootstrapError, "initial_commit"):
             run_mode("create", self.gh, old,
-                     "--name", "app-vite", "--alias", "vite-app")
+                     "--name", "app-vite", "--alias", "vite-app",
+                     "--template", "vite"
+        )
         self.assertFalse([c for c in self.gh.calls if c[0] == "create_repo"])
 
 
@@ -651,7 +725,7 @@ class LeafTemplateTest(unittest.TestCase):
 
     def test_missing_alias_still_rejected_for_vite(self) -> None:
         with self.assertRaisesRegex(rb.BootstrapError, "--alias"):
-            run_mode("create", self.gh, self.rn, "--name", "app-vite")
+            run_mode("create", self.gh, self.rn, "--name", "app-vite", "--template", "vite")
 
     def test_old_core_without_leaf_template_is_rejected(self) -> None:
         # Старый checkout core не знает шаблона leaf: без проверки создался
@@ -706,7 +780,9 @@ class InitialCommitApplyTest(unittest.TestCase):
         # main) — protection и Pages получали 404 «Branch not found». Теперь
         # bootstrap кладёт README.md на default-ветку через Contents API.
         run_mode("create", self.gh, self.rn,
-                 "--name", "app-vite", "--alias", "vite-app")
+                 "--name", "app-vite", "--alias", "vite-app",
+                 "--template", "vite"
+        )
         puts = [c for c in self.gh.calls if c[0] == "put"]
         self.assertEqual(len(puts), 1)
         _, method, path, payload = puts[0]
@@ -725,7 +801,9 @@ class InitialCommitApplyTest(unittest.TestCase):
     def test_initial_commit_applied_before_labels_variables_issue(self) -> None:
         # К моменту выхода из workflow ветка уже должна существовать.
         run_mode("create", self.gh, self.rn,
-                 "--name", "app-vite", "--alias", "vite-app")
+                 "--name", "app-vite", "--alias", "vite-app",
+                 "--template", "vite"
+        )
         kinds = [c[0] for c in self.gh.calls]
         self.assertLess(kinds.index("put"), kinds.index("label"))
         self.assertLess(kinds.index("put"), kinds.index("variable"))
@@ -735,6 +813,7 @@ class InitialCommitApplyTest(unittest.TestCase):
         args = rb.parse_args([
             "--mode", "create", "--org", "acme",
             "--name", "app-vite", "--alias", "vite-app",
+            "--template", "vite",
         ])
         state: dict = {}
         result = rb.run_create(args, self.gh, self.rn, state)
@@ -958,6 +1037,8 @@ class RepoExistsIdempotencyTest(unittest.TestCase):
             "fah-integrations",
             "--alias",
             "integrations",
+            "--template",
+            "vite",
             *extra,
         )
 
@@ -1079,12 +1160,13 @@ class ApplyPlanTest(unittest.TestCase):
 
     def setUp(self) -> None:
         self.gh = FakeGH()
-        self.plan = fake_repo_new().plan_repo_bootstrap(
-            "app-vite", org="acme", alias="vite-app"
+        self.rn = fake_repo_new()
+        self.plan = self.rn.plan_repo_bootstrap(
+            "app-vite", org="acme", alias="vite-app", template="vite"
         )
 
     def test_issue_repo_taken_from_step(self) -> None:
-        applied = rb.apply_plan(self.gh, self.plan)
+        applied = rb.apply_plan(self.gh, self.plan, rn=self.rn)
         self.assertEqual(applied["issue_repo"], "acme/harness-core")
         issue = next(c for c in self.gh.calls if c[0] == "issue")
         self.assertEqual(issue[1], "acme/harness-core")
@@ -1101,7 +1183,7 @@ class ApplyPlanTest(unittest.TestCase):
                  "title": "T", "body": "B", "labels": ["harness:task"]}
             ],
         }
-        applied = rb.apply_plan(self.gh, legacy)
+        applied = rb.apply_plan(self.gh, legacy, rn=self.rn)
         self.assertEqual(applied["issue_repo"], "acme/app-vite")
         issue = next(c for c in self.gh.calls if c[0] == "issue")
         self.assertEqual(issue[1], "acme/app-vite")
@@ -1164,6 +1246,7 @@ class MainTest(unittest.TestCase):
                 "--org", "acme",
                 "--name", "app-vite",
                 "--alias", "vite-app",
+                "--template", "vite",
                 "--out", out_path,
             ])
             self.assertEqual(code, 0)
@@ -1232,11 +1315,12 @@ class WorkflowYamlTest(unittest.TestCase):
             self.assertEqual(inputs[key]["type"], "string")
 
     def test_dispatch_input_template(self) -> None:
-        # Тип репо: vite (target-репо под задачу) или leaf (служебный лист).
+        # #228: тип репо без default; для mode=create обязателен явный
+        # (validation в repo_bootstrap.py, fail до create/delete мутаций).
         inputs = self.dispatch["inputs"]
         self.assertEqual(inputs["template"]["type"], "choice")
         self.assertEqual(inputs["template"]["options"], ["vite", "leaf"])
-        self.assertEqual(inputs["template"]["default"], "vite")
+        self.assertNotIn("default", inputs["template"])
 
     def test_concurrency_and_timeout(self) -> None:
         self.assertEqual(self.doc["concurrency"]["group"], "manage-repo-new")

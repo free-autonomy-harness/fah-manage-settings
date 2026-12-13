@@ -26,12 +26,11 @@ on:
         required: false
         default: ""
       template:
-        description: "Тип репо (mode=create): vite — target-репо под задачу; leaf — служебный лист (public + Pages «Deploy from a branch»)"
+        description: "Тип репо (mode=create, ОБЯЗАТЕЛЕН без default — #228): vite — target-репо под задачу; leaf — служебный лист (public + Pages «Deploy from a branch»)"
         type: choice
         options:
           - vite
           - leaf
-        default: vite
         required: false
       description:
         description: "Описание репозитория (mode=create)"
