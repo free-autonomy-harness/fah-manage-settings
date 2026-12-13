@@ -274,6 +274,14 @@ class FakeGH:
         self.calls.append(("variable", full_name, name, value))
         return "created"
 
+    def list_open_issues(self, full_name, labels=None):
+        self.calls.append(("list_open_issues", full_name, list(labels or [])))
+        return []
+
+    def close_issue(self, full_name, number, comment=""):
+        self.calls.append(("close_issue", full_name, number, comment))
+        return True
+
     def create_issue(self, full_name, title, body, labels=None):
         self.calls.append(("issue", full_name, title, list(labels or [])))
         return {"number": 7}
@@ -918,7 +926,7 @@ class RealCoreInitialCommitTest(unittest.TestCase):
     def test_real_apply_without_initial_commit_flag_skips_put(self) -> None:
         # Дефолт (mode=test и старые вызовы): README не создаётся.
         gh = FakeGH()
-        applied = rb.apply_plan(gh, self.plan)
+        applied = rb.apply_plan(gh, self.plan, rn=self.rn)
         self.assertIsNone(applied["initial_commit"])
         self.assertFalse([c for c in gh.calls if c[0] == "put"])
 
@@ -1234,9 +1242,9 @@ class RunDeleteModeTest(unittest.TestCase):
 
 
 class MainTest(unittest.TestCase):
-    def run_main(self, argv, token="t0k"):
+    def run_main(self, argv, token="t0k", fake=None):
         """main с подменённой библиотекой: без сети и без checkoutа core."""
-        fake = fake_repo_new()
+        fake = fake or fake_repo_new()
         out, err = io.StringIO(), io.StringIO()
         with mock.patch.dict(os.environ, {"GH_TOKEN": token}), mock.patch.object(
             rb, "load_repo_module", return_value=fake
@@ -1270,7 +1278,42 @@ class MainTest(unittest.TestCase):
             self.assertEqual(code, 0)
             written = json.loads(Path(out_path).read_text(encoding="utf-8"))
         self.assertEqual(written["repo"], "acme/app-vite")
+        self.assertEqual(written["repo_status"], "created")
         self.assertEqual(written["plan_steps"][-1], "first_issue")
+
+    def test_exists_mode_keeps_repo_status_in_result(self) -> None:
+        gh = FakeGH()
+        full_name = "acme/app-vite"
+        gh.create_errors["app-vite"] = FakeRepoError(
+            "name already exists",
+            status=422,
+            body='{"message": "name already exists on this account"}',
+        )
+        gh.existing[full_name] = {
+            "name": "app-vite",
+            "full_name": full_name,
+            "owner": {"login": "acme"},
+            "homepage": "https://acme.github.io/app-vite/",
+            "default_branch": "main",
+        }
+        gh.branches[full_name] = [{"name": "main"}]
+        fake = fake_repo_new()
+        fake.GitHub = lambda token: gh
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out_path = str(Path(tmp) / "bootstrap-result.json")
+            code, _, _ = self.run_main([
+                "--mode", "create",
+                "--org", "acme",
+                "--name", "app-vite",
+                "--alias", "vite-app",
+                "--template", "vite",
+                "--out", out_path,
+            ], fake=fake)
+            self.assertEqual(code, 0)
+            written = json.loads(Path(out_path).read_text(encoding="utf-8"))
+        self.assertEqual(written["repo"], full_name)
+        self.assertEqual(written["repo_status"], "exists")
 
     def test_no_token_is_error_with_nonzero_exit(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -1299,7 +1342,41 @@ class MainTest(unittest.TestCase):
                 self.assertEqual(code, 1)
                 written = json.loads(Path(out_path).read_text(encoding="utf-8"))
         self.assertEqual(written["error"], "boom")
+        self.assertEqual(written["repo"], written["state"]["repo"])
         self.assertEqual(written["state"]["created"], True)
+
+    def test_error_payload_has_top_level_repo_and_repo_status(self) -> None:
+        # Ошибка после create_repo: producer отдаёт repo/status и на верхнем
+        # уровне, но прежний вложенный state сохраняется.
+        with tempfile.TemporaryDirectory() as tmp:
+            out_path = str(Path(tmp) / "bootstrap-result.json")
+            with mock.patch.object(rb, "apply_plan", side_effect=RuntimeError("boom")):
+                code, _, _ = self.run_main([
+                    "--mode", "create",
+                    "--template", "vite",
+                    "--org", "acme",
+                    "--name", "app-vite",
+                    "--alias", "vite-app",
+                    "--out", out_path,
+                ])
+            self.assertEqual(code, 1)
+            written = json.loads(Path(out_path).read_text(encoding="utf-8"))
+        self.assertEqual(written["error"], "boom")
+        self.assertEqual(written["repo"], "acme/app-vite")
+        self.assertEqual(written["repo_status"], "created")
+        self.assertEqual(written["state"]["repo"], "acme/app-vite")
+        self.assertEqual(written["state"]["repo_status"], "created")
+
+    def test_result_write_failure_is_fatal(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            # Родительского каталога нет: Path.write_text гарантированно падает.
+            out_path = str(Path(tmp) / "missing" / "bootstrap-result.json")
+            code, stdout, err = self.run_main(
+                ["--mode", "test", "--org", "acme", "--out", out_path]
+            )
+        self.assertEqual(code, 1)
+        self.assertIn("не удалось записать", err)
+        self.assertEqual(stdout, "")
 
 
 class GiveUpGuardTest(unittest.TestCase):
@@ -1480,6 +1557,7 @@ class WorkflowYamlTest(unittest.TestCase):
         self.assertEqual(len(uploads), 1)
         self.assertEqual(uploads[0]["if"], "${{ always() }}")
         self.assertEqual(uploads[0]["with"]["path"], "bootstrap-result.json")
+        self.assertEqual(uploads[0]["with"]["if-no-files-found"], "error")
 
 
 if __name__ == "__main__":

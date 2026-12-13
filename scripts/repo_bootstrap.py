@@ -871,7 +871,11 @@ def delete_repo(gh: Any, full_name: str) -> None:
 
 # --------------------------------------------------------------------- main
 def write_result(path: str, payload: dict[str, Any]) -> None:
-    """Сохранить JSON-результат для артефакта workflow (bootstrap-result.json)."""
+    """Сохранить JSON-результат для артефакта workflow (bootstrap-result.json).
+
+    Ошибка записи фатальна: потребитель подтверждает bootstrap только по
+    артефакту, поэтому молча потерянный файл нельзя считать успехом.
+    """
     if not path:
         return
     try:
@@ -879,8 +883,8 @@ def write_result(path: str, payload: dict[str, Any]) -> None:
             json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
             encoding="utf-8",
         )
-    except OSError as exc:  # результат уже напечатан; exit code не портим
-        print(f"repo_bootstrap: не удалось записать {path}: {exc}", file=sys.stderr)
+    except OSError as exc:
+        raise BootstrapError(f"не удалось записать {path}: {exc}") from exc
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -905,11 +909,29 @@ def main(argv: list[str] | None = None) -> int:
             traceback.print_exc()
         print(f"repo_bootstrap: ошибка: {exc}", file=sys.stderr)
         payload: dict[str, Any] = {"error": str(exc)}
+        # Верхний уровень — контракт producer'а: repo/repo_status читаются
+        # без распаковки state. state остаётся для совместимости с прежним
+        # контрактом и содержит partial-состояние bootstrap'а.
+        for key in ("repo", "repo_status"):
+            if state.get(key) is not None:
+                payload[key] = state[key]
         if state:
             payload["state"] = state
-        write_result(args.out, payload)
+        try:
+            write_result(args.out, payload)
+        except BootstrapError as write_exc:
+            print(
+                f"repo_bootstrap: ошибка записи bootstrap-result: {write_exc}",
+                file=sys.stderr,
+            )
         return 1
-    write_result(args.out, result)
+    try:
+        write_result(args.out, result)
+    except BootstrapError as exc:
+        if os.environ.get("BOOTSTRAP_DEBUG"):
+            traceback.print_exc()
+        print(f"repo_bootstrap: ошибка: {exc}", file=sys.stderr)
+        return 1
     print(json.dumps(result, ensure_ascii=False, indent=2))
     return 0
 
