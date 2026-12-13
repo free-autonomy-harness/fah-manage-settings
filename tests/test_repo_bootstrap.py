@@ -1483,7 +1483,9 @@ class WorkflowYamlTest(unittest.TestCase):
         self.assertEqual(inputs["mode"]["options"], ["test", "create", "delete"])
         self.assertEqual(inputs["mode"]["default"], "test")
         self.assertEqual(inputs["private"]["type"], "boolean")
-        self.assertIs(inputs["private"]["default"], True)
+        # Target-репо публикуется Pages и проверяется внешним verify: private
+        # по умолчанию создало приватные oauth-worker-tool/fah-shell/fah-docs.
+        self.assertIs(inputs["private"]["default"], False)
         for key in ("name", "alias", "description"):
             self.assertEqual(inputs[key]["type"], "string")
 

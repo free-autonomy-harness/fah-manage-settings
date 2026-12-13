@@ -41,9 +41,9 @@ on:
         required: false
         default: ""
       private:
-        description: "Приватный репозиторий (mode=create)"
+        description: "Приватный репозиторий (mode=create; target-репо должно быть публичным)"
         type: boolean
-        default: true
+        default: false
       issue:
         description: "Номер queue-issue задачи (mode=create): проверяется отсутствие harness:give-up; 0/пусто — не проверять"
         type: string
