@@ -406,6 +406,8 @@ class ManifestTest(unittest.TestCase):
                 "fah-verify-8",
                 "fah-manage-settings-7",
                 "fah-manage-settings-8",
+                "fah-manage-settings-9",
+                "fah-shell-memory-part1",
             },
         )
         self.assertTrue(POLICIES["fah-shell-1"].enabled)
@@ -605,6 +607,29 @@ class ManifestTest(unittest.TestCase):
             ),
         )
         self.assertEqual(len(memory.allowed_paths or ()), 11)
+        memory_part1 = POLICIES["fah-shell-memory-part1"]
+        self.assertTrue(memory_part1.enabled)
+        self.assertEqual(
+            memory_part1.repository, "free-autonomy-harness/fah-shell"
+        )
+        self.assertEqual(memory_part1.base_ref, "main")
+        self.assertEqual(memory_part1.pr, 5)
+        self.assertEqual(memory_part1.head_ref, "manual/memory-part1-rebased")
+        self.assertEqual(memory_part1.native_checks, ("unit",))
+        self.assertIsNone(memory_part1.issue)
+        self.assertIsNone(memory_part1.issue_repo)
+        self.assertEqual(
+            memory_part1.allowed_paths,
+            (
+                ".github/workflows/memory-facts.yml",
+                "README.md",
+                "scripts/extract_lesson.py",
+                "scripts/publish_lessons.py",
+                "scripts/shell_support.py",
+                "scripts/structured_memory.py",
+            ),
+        )
+        self.assertEqual(len(memory_part1.allowed_paths or ()), 6)
         docs_heads = {
             1: "split2/c1-guides-a",
             2: "split2/c2-on-main",
@@ -685,6 +710,22 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual(policy_self8.pr, 8)
         self.assertEqual(
             policy_self8.allowed_paths,
+            ("manual-dev-channels.yml", "tests/test_manual_dev_merge.py"),
+        )
+        policy_self9 = POLICIES["fah-manage-settings-9"]
+        self.assertTrue(policy_self9.enabled)
+        self.assertEqual(
+            policy_self9.repository,
+            "free-autonomy-harness/fah-manage-settings",
+        )
+        self.assertEqual(policy_self9.base_ref, "main")
+        self.assertEqual(policy_self9.head_ref, "chore/policy-memory-split")
+        self.assertEqual(policy_self9.pr, 9)
+        self.assertEqual(policy_self9.native_checks, ("test",))
+        self.assertIsNone(policy_self9.issue)
+        self.assertIsNone(policy_self9.issue_repo)
+        self.assertEqual(
+            policy_self9.allowed_paths,
             ("manual-dev-channels.yml", "tests/test_manual_dev_merge.py"),
         )
         self.assertFalse(POLICIES["fah-verify-1"].enabled)
