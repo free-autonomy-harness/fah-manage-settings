@@ -409,6 +409,7 @@ class ManifestTest(unittest.TestCase):
                 "fah-manage-settings-9",
                 "fah-manage-settings-10",
                 "fah-manage-settings-13",
+                "fah-manage-settings-14",
                 "fah-shell-memory-part1",
                 "fah-verify-budget",
             },
@@ -728,6 +729,13 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual(policy_self.pr, 7)
         self.assertEqual(
             policy_self.allowed_paths,
+            ("manual-dev-channels.yml", "tests/test_manual_dev_merge.py"),
+        )
+        policy_self14 = POLICIES["fah-manage-settings-14"]
+        self.assertTrue(policy_self14.enabled)
+        self.assertEqual(policy_self14.pr, 14)
+        self.assertEqual(
+            policy_self14.allowed_paths,
             ("manual-dev-channels.yml", "tests/test_manual_dev_merge.py"),
         )
         policy_self13 = POLICIES["fah-manage-settings-13"]
