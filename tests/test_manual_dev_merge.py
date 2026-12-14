@@ -759,8 +759,8 @@ class ManifestTest(unittest.TestCase):
             "free-autonomy-harness/fah-manage-settings",
         )
         self.assertEqual(policy_self10.base_ref, "main")
-        self.assertEqual(policy_self10.head_ref, "chore/policy-c3-budget2")
-        self.assertEqual(policy_self10.pr, 10)
+        self.assertEqual(policy_self10.head_ref, "chore/policy-c3-budget-final")
+        self.assertEqual(policy_self10.pr, 11)
         self.assertEqual(policy_self10.native_checks, ("test",))
         self.assertIsNone(policy_self10.issue)
         self.assertIsNone(policy_self10.issue_repo)
