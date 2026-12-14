@@ -120,6 +120,22 @@ channels:
       - tests/test_dispatch_subissues.py
       - tests/test_health_closed_queue.py
 
+  core-240:
+    enabled: true
+    repository: free-autonomy-harness/harness-core
+    base_ref: main
+    head_ref: fix/repo-template-fail-closed
+    pr: 240
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - scripts/dispatch.py
+      - scripts/repo_new.py
+      - tests/test_dispatch_triage.py
+      - tests/test_repo_new.py
+      - tests/test_target_register.py
+
   core-239:
     enabled: true
     repository: free-autonomy-harness/harness-core
