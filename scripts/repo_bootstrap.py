@@ -113,9 +113,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument(
         "--template",
-        default="vite",
+        default="",
         help=(
-            "тип репо (mode=create): vite — target-репо под задачу; "
+            "тип репо (mode=create, обязателен, без default — #228): "
+            "vite — target-репо под задачу; "
             "leaf — служебный лист (public + Pages «Deploy from a branch»)"
         ),
     )
@@ -436,7 +437,14 @@ def run_create(
     org = resolve_org(args)
     if not str(args.name or "").strip():
         raise BootstrapError("--name обязателен в --mode create")
-    template = str(args.template or "").strip() or "vite"
+    # #228: template только явный, без default; unknown/missing — fail-closed
+    # ДО плана и любых create/delete мутаций.
+    template = str(args.template or "").strip()
+    if template not in ("vite", "leaf"):
+        raise BootstrapError(
+            f"--template обязателен в --mode create: 'vite' или 'leaf', "
+            f"получено {template!r}"
+        )
     alias = str(args.alias or "").strip()
     if template != "leaf" and not alias:
         raise BootstrapError("--alias обязателен в --mode create")
