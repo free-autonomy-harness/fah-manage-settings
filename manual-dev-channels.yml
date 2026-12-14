@@ -168,7 +168,7 @@ channels:
       - tests/test_update_branch.py
 
   fah-verify-native-4:
-    enabled: true
+    enabled: false
     repository: free-autonomy-harness/fah-verify
     base_ref: main
     head_ref: harness/issue-2-native
@@ -188,16 +188,15 @@ channels:
     enabled: true
     repository: free-autonomy-harness/fah-verify
     base_ref: main
-    # Bootstrap-only ref: existing main reviewer recognises harness/issue-2
-    # as kernel mode and publishes a fresh App verdict on the same exact tree.
-    head_ref: harness/issue-2
-    pr: 3
+    # Default-branch reviewer recognises harness/issue-* as kernel mode;
+    # candidate code never dispatches or certifies its own review.
+    head_ref: harness/issue-2-manual
+    pr: 5
     native_checks: [test]
     issue: null
     issue_repo: null
     allowed_paths:
       - .github/workflows/meta-review.yml
-      - .github/workflows/verify.yml
       - README.md
       - checks.yml
       - docs/agent-guide.md
@@ -206,7 +205,6 @@ channels:
       - tests/test_meta_review.py
       - tests/test_meta_review_workflow.py
       - tests/test_profiles.py
-      - tests/test_verify_workflow.py
 
   oauth-worker-tool-1:
     enabled: true
