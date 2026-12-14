@@ -1046,3 +1046,207 @@ channels:
     allowed_paths:
       - manual-dev-channels.yml
       - tests/test_manual_dev_merge.py
+
+  # Policy batch 3: live open PR queue (core/work/shell/console/manage).
+  # Every entry below was re-read from the live pulls API at policy time:
+  # repository+PR and repository+head_ref are unique against all channels
+  # above, and allowed_paths is the exact pulls/N/files set (alphabetical).
+  # Candidates already covered by main policy (core-248..258, harness-work
+  # 13..15, fah-shell 11, fah-docs 14/15, fah-verify 10/11) are not duplicated.
+  # Excluded: fah-shell #12 (closed unmerged and dirty after #11 merged),
+  # older core PRs outside the requested candidate set.
+  core-259:
+    enabled: true
+    repository: free-autonomy-harness/harness-core
+    base_ref: main
+    head_ref: prep/core-ab-switch
+    pr: 259
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - .github/workflows/ab-compare.yml
+      - tests/test_ab_compare_workflow.py
+
+  core-260:
+    enabled: true
+    repository: free-autonomy-harness/harness-core
+    base_ref: main
+    head_ref: prep/core-docs-switch2
+    pr: 260
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - .github/workflows/ci.yml
+      - README.md
+      - docs/agent-guide.md
+      - tests/test_ci_workflow_docs.py
+
+  core-261:
+    # Disabled: live mergeable_state=dirty (conflicts with main) and no native
+    # check on the head SHA. Rebase first, then refresh allowed_paths and enable.
+    enabled: false
+    repository: free-autonomy-harness/harness-core
+    base_ref: main
+    head_ref: prep/core-docs-deletion2
+    pr: 261
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - .github/workflows/ci.yml
+      - README.md
+      - docs/CAPABILITIES.md
+      - docs/agent-guide.md
+      - docs/architecture.md
+      - docs/bootstrap.md
+      - docs/operations.md
+      - docs/operator-runbook.md
+      - docs/security.md
+      - docs/spec-flow.md
+      - scripts/check_docs.py
+      - tests/test_check_docs.py
+      - tests/test_ci_workflow_docs.py
+
+  core-262:
+    enabled: true
+    repository: free-autonomy-harness/harness-core
+    base_ref: main
+    head_ref: feat/target-register-combined
+    pr: 262
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - .github/workflows/target-register.yml
+      - docs/operator-runbook.md
+      - scripts/common.py
+      - scripts/dispatch.py
+      - scripts/target_register.py
+      - tests/test_common.py
+      - tests/test_target_register.py
+      - tests/test_target_register_auto.py
+
+  core-263:
+    enabled: true
+    repository: free-autonomy-harness/harness-core
+    base_ref: main
+    head_ref: feat/project-card
+    pr: 263
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - .github/workflows/daily.yml
+      - docs/operations.md
+      - scripts/project_report.py
+      - tests/test_project_card.py
+      - tests/test_project_report.py
+
+  harness-work-16:
+    enabled: true
+    repository: free-autonomy-harness/harness-work
+    base_ref: main
+    head_ref: fix/lessons-extract-repoint
+    pr: 16
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - .github/workflows/lessons-extract.yml
+      - scripts/extract_lesson.py
+      - tests/test_extract_lesson.py
+      - tests/test_lessons_extract_workflow.py
+
+  harness-work-17:
+    enabled: true
+    repository: free-autonomy-harness/harness-work
+    base_ref: main
+    head_ref: feat/memory-mode-full
+    pr: 17
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - .github/workflows/agent.yml
+      - scripts/fetch_issue.py
+      - tests/test_agent_memory_mode.py
+      - tests/test_fetch_issue.py
+      - tests/test_subagent.py
+
+  fah-shell-13:
+    enabled: true
+    repository: free-autonomy-harness/fah-shell
+    base_ref: main
+    head_ref: feat/bench-m1-offline
+    pr: 13
+    native_checks: [unit]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - .github/workflows/harness2-lab.yml
+      - README.md
+      - scripts/harness2_lab.sh
+      - scripts/harness2_report.py
+      - tests/test_bench_m1.py
+      - tests/test_harness2_lab_workflow.py
+
+  harness-console-18:
+    # No check-runs on this head yet: harness-console gains CI in
+    # harness-console-19; native `test` must be re-run on this head before merge.
+    enabled: true
+    repository: free-autonomy-harness/harness-console
+    base_ref: main
+    head_ref: fix/run-issue-recognition
+    pr: 18
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - src/runs.test.ts
+      - src/runs.ts
+
+  harness-console-19:
+    enabled: true
+    repository: free-autonomy-harness/harness-console
+    base_ref: main
+    head_ref: feat/console-ci
+    pr: 19
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - .github/workflows/ci.yml
+
+  fah-manage-settings-15:
+    enabled: true
+    repository: free-autonomy-harness/fah-manage-settings
+    base_ref: main
+    head_ref: fix/giveup-terminal-guards
+    pr: 15
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - .github/workflows/kernel-merge.yml
+      - .github/workflows/repo-new.yml
+      - scripts/kernel_merge.py
+      - scripts/repo_bootstrap.py
+      - tests/test_kernel_merge.py
+      - tests/test_repo_bootstrap.py
+
+  fah-manage-settings-17:
+    enabled: true
+    repository: free-autonomy-harness/fah-manage-settings
+    base_ref: main
+    head_ref: docs/app-permissions-truth
+    pr: 17
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - README.md
+      - bootstrap/app-manifest.yml
+      - docs/agent-guide.md
+      - tests/test_app_permissions.py

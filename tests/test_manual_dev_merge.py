@@ -438,6 +438,18 @@ class ManifestTest(unittest.TestCase):
                 "harness-work-15",
                 "fah-manage-settings-18",
                 "fah-manage-settings-19",
+                "core-259",
+                "core-260",
+                "core-261",
+                "core-262",
+                "core-263",
+                "harness-work-16",
+                "harness-work-17",
+                "fah-shell-13",
+                "harness-console-18",
+                "harness-console-19",
+                "fah-manage-settings-15",
+                "fah-manage-settings-17",
             },
         )
         self.assertTrue(POLICIES["fah-shell-1"].enabled)
@@ -1447,6 +1459,261 @@ class ManifestTest(unittest.TestCase):
             policy_self18.allowed_paths,
             ("manual-dev-channels.yml", "tests/test_manual_dev_merge.py"),
         )
+
+        core259 = POLICIES["core-259"]
+        self.assertTrue(core259.enabled)
+        self.assertEqual(core259.repository, "free-autonomy-harness/harness-core")
+        self.assertEqual(core259.base_ref, "main")
+        self.assertEqual(core259.head_ref, "prep/core-ab-switch")
+        self.assertEqual(core259.pr, 259)
+        self.assertEqual(core259.native_checks, ("test",))
+        self.assertIsNone(core259.issue)
+        self.assertIsNone(core259.issue_repo)
+        self.assertEqual(
+            core259.allowed_paths,
+            (
+                ".github/workflows/ab-compare.yml",
+                "tests/test_ab_compare_workflow.py",
+            ),
+        )
+        self.assertEqual(len(core259.allowed_paths or ()), 2)
+
+        core260 = POLICIES["core-260"]
+        self.assertTrue(core260.enabled)
+        self.assertEqual(core260.repository, "free-autonomy-harness/harness-core")
+        self.assertEqual(core260.base_ref, "main")
+        self.assertEqual(core260.head_ref, "prep/core-docs-switch2")
+        self.assertEqual(core260.pr, 260)
+        self.assertEqual(core260.native_checks, ("test",))
+        self.assertIsNone(core260.issue)
+        self.assertIsNone(core260.issue_repo)
+        self.assertEqual(
+            core260.allowed_paths,
+            (
+                ".github/workflows/ci.yml",
+                "README.md",
+                "docs/agent-guide.md",
+                "tests/test_ci_workflow_docs.py",
+            ),
+        )
+        self.assertEqual(len(core260.allowed_paths or ()), 4)
+
+        core261 = POLICIES["core-261"]
+        self.assertFalse(core261.enabled)
+        self.assertEqual(core261.repository, "free-autonomy-harness/harness-core")
+        self.assertEqual(core261.base_ref, "main")
+        self.assertEqual(core261.head_ref, "prep/core-docs-deletion2")
+        self.assertEqual(core261.pr, 261)
+        self.assertEqual(core261.native_checks, ("test",))
+        self.assertIsNone(core261.issue)
+        self.assertIsNone(core261.issue_repo)
+        self.assertEqual(
+            core261.allowed_paths,
+            (
+                ".github/workflows/ci.yml",
+                "README.md",
+                "docs/CAPABILITIES.md",
+                "docs/agent-guide.md",
+                "docs/architecture.md",
+                "docs/bootstrap.md",
+                "docs/operations.md",
+                "docs/operator-runbook.md",
+                "docs/security.md",
+                "docs/spec-flow.md",
+                "scripts/check_docs.py",
+                "tests/test_check_docs.py",
+                "tests/test_ci_workflow_docs.py",
+            ),
+        )
+        self.assertEqual(len(core261.allowed_paths or ()), 13)
+
+        core262 = POLICIES["core-262"]
+        self.assertTrue(core262.enabled)
+        self.assertEqual(core262.repository, "free-autonomy-harness/harness-core")
+        self.assertEqual(core262.base_ref, "main")
+        self.assertEqual(core262.head_ref, "feat/target-register-combined")
+        self.assertEqual(core262.pr, 262)
+        self.assertEqual(core262.native_checks, ("test",))
+        self.assertIsNone(core262.issue)
+        self.assertIsNone(core262.issue_repo)
+        self.assertEqual(
+            core262.allowed_paths,
+            (
+                ".github/workflows/target-register.yml",
+                "docs/operator-runbook.md",
+                "scripts/common.py",
+                "scripts/dispatch.py",
+                "scripts/target_register.py",
+                "tests/test_common.py",
+                "tests/test_target_register.py",
+                "tests/test_target_register_auto.py",
+            ),
+        )
+        self.assertEqual(len(core262.allowed_paths or ()), 8)
+
+        core263 = POLICIES["core-263"]
+        self.assertTrue(core263.enabled)
+        self.assertEqual(core263.repository, "free-autonomy-harness/harness-core")
+        self.assertEqual(core263.base_ref, "main")
+        self.assertEqual(core263.head_ref, "feat/project-card")
+        self.assertEqual(core263.pr, 263)
+        self.assertEqual(core263.native_checks, ("test",))
+        self.assertIsNone(core263.issue)
+        self.assertIsNone(core263.issue_repo)
+        self.assertEqual(
+            core263.allowed_paths,
+            (
+                ".github/workflows/daily.yml",
+                "docs/operations.md",
+                "scripts/project_report.py",
+                "tests/test_project_card.py",
+                "tests/test_project_report.py",
+            ),
+        )
+        self.assertEqual(len(core263.allowed_paths or ()), 5)
+
+        harnesswork16 = POLICIES["harness-work-16"]
+        self.assertTrue(harnesswork16.enabled)
+        self.assertEqual(harnesswork16.repository, "free-autonomy-harness/harness-work")
+        self.assertEqual(harnesswork16.base_ref, "main")
+        self.assertEqual(harnesswork16.head_ref, "fix/lessons-extract-repoint")
+        self.assertEqual(harnesswork16.pr, 16)
+        self.assertEqual(harnesswork16.native_checks, ("test",))
+        self.assertIsNone(harnesswork16.issue)
+        self.assertIsNone(harnesswork16.issue_repo)
+        self.assertEqual(
+            harnesswork16.allowed_paths,
+            (
+                ".github/workflows/lessons-extract.yml",
+                "scripts/extract_lesson.py",
+                "tests/test_extract_lesson.py",
+                "tests/test_lessons_extract_workflow.py",
+            ),
+        )
+        self.assertEqual(len(harnesswork16.allowed_paths or ()), 4)
+
+        harnesswork17 = POLICIES["harness-work-17"]
+        self.assertTrue(harnesswork17.enabled)
+        self.assertEqual(harnesswork17.repository, "free-autonomy-harness/harness-work")
+        self.assertEqual(harnesswork17.base_ref, "main")
+        self.assertEqual(harnesswork17.head_ref, "feat/memory-mode-full")
+        self.assertEqual(harnesswork17.pr, 17)
+        self.assertEqual(harnesswork17.native_checks, ("test",))
+        self.assertIsNone(harnesswork17.issue)
+        self.assertIsNone(harnesswork17.issue_repo)
+        self.assertEqual(
+            harnesswork17.allowed_paths,
+            (
+                ".github/workflows/agent.yml",
+                "scripts/fetch_issue.py",
+                "tests/test_agent_memory_mode.py",
+                "tests/test_fetch_issue.py",
+                "tests/test_subagent.py",
+            ),
+        )
+        self.assertEqual(len(harnesswork17.allowed_paths or ()), 5)
+
+        fahshell13 = POLICIES["fah-shell-13"]
+        self.assertTrue(fahshell13.enabled)
+        self.assertEqual(fahshell13.repository, "free-autonomy-harness/fah-shell")
+        self.assertEqual(fahshell13.base_ref, "main")
+        self.assertEqual(fahshell13.head_ref, "feat/bench-m1-offline")
+        self.assertEqual(fahshell13.pr, 13)
+        self.assertEqual(fahshell13.native_checks, ("unit",))
+        self.assertIsNone(fahshell13.issue)
+        self.assertIsNone(fahshell13.issue_repo)
+        self.assertEqual(
+            fahshell13.allowed_paths,
+            (
+                ".github/workflows/harness2-lab.yml",
+                "README.md",
+                "scripts/harness2_lab.sh",
+                "scripts/harness2_report.py",
+                "tests/test_bench_m1.py",
+                "tests/test_harness2_lab_workflow.py",
+            ),
+        )
+        self.assertEqual(len(fahshell13.allowed_paths or ()), 6)
+
+        console18 = POLICIES["harness-console-18"]
+        self.assertTrue(console18.enabled)
+        self.assertEqual(
+            console18.repository, "free-autonomy-harness/harness-console"
+        )
+        self.assertEqual(console18.base_ref, "main")
+        self.assertEqual(console18.head_ref, "fix/run-issue-recognition")
+        self.assertEqual(console18.pr, 18)
+        self.assertEqual(console18.native_checks, ("test",))
+        self.assertIsNone(console18.issue)
+        self.assertIsNone(console18.issue_repo)
+        self.assertEqual(
+            console18.allowed_paths,
+            (
+                "src/runs.test.ts",
+                "src/runs.ts",
+            ),
+        )
+        self.assertEqual(len(console18.allowed_paths or ()), 2)
+
+        console19 = POLICIES["harness-console-19"]
+        self.assertTrue(console19.enabled)
+        self.assertEqual(
+            console19.repository, "free-autonomy-harness/harness-console"
+        )
+        self.assertEqual(console19.base_ref, "main")
+        self.assertEqual(console19.head_ref, "feat/console-ci")
+        self.assertEqual(console19.pr, 19)
+        self.assertEqual(console19.native_checks, ("test",))
+        self.assertIsNone(console19.issue)
+        self.assertIsNone(console19.issue_repo)
+        self.assertEqual(console19.allowed_paths, (".github/workflows/ci.yml",))
+        self.assertEqual(len(console19.allowed_paths or ()), 1)
+
+        manage15 = POLICIES["fah-manage-settings-15"]
+        self.assertTrue(manage15.enabled)
+        self.assertEqual(
+            manage15.repository, "free-autonomy-harness/fah-manage-settings"
+        )
+        self.assertEqual(manage15.base_ref, "main")
+        self.assertEqual(manage15.head_ref, "fix/giveup-terminal-guards")
+        self.assertEqual(manage15.pr, 15)
+        self.assertEqual(manage15.native_checks, ("test",))
+        self.assertIsNone(manage15.issue)
+        self.assertIsNone(manage15.issue_repo)
+        self.assertEqual(
+            manage15.allowed_paths,
+            (
+                ".github/workflows/kernel-merge.yml",
+                ".github/workflows/repo-new.yml",
+                "scripts/kernel_merge.py",
+                "scripts/repo_bootstrap.py",
+                "tests/test_kernel_merge.py",
+                "tests/test_repo_bootstrap.py",
+            ),
+        )
+        self.assertEqual(len(manage15.allowed_paths or ()), 6)
+
+        manage17 = POLICIES["fah-manage-settings-17"]
+        self.assertTrue(manage17.enabled)
+        self.assertEqual(
+            manage17.repository, "free-autonomy-harness/fah-manage-settings"
+        )
+        self.assertEqual(manage17.base_ref, "main")
+        self.assertEqual(manage17.head_ref, "docs/app-permissions-truth")
+        self.assertEqual(manage17.pr, 17)
+        self.assertEqual(manage17.native_checks, ("test",))
+        self.assertIsNone(manage17.issue)
+        self.assertIsNone(manage17.issue_repo)
+        self.assertEqual(
+            manage17.allowed_paths,
+            (
+                "README.md",
+                "bootstrap/app-manifest.yml",
+                "docs/agent-guide.md",
+                "tests/test_app_permissions.py",
+            ),
+        )
+        self.assertEqual(len(manage17.allowed_paths or ()), 4)
 
     def test_unknown_channel_is_rejected(self) -> None:
         with self.assertRaises(mdm.ManualDevMergeError):
