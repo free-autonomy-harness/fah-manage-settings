@@ -739,10 +739,14 @@ class ManifestTest(unittest.TestCase):
             memory_c.allowed_paths,
             (
                 ".github/workflows/memory-facts.yml",
+                "scripts/extract_lesson.py",
+                "scripts/publish_lessons.py",
+                "tests/test_extract_lesson.py",
                 "tests/test_memory_workflow.py",
+                "tests/test_publish_lessons.py",
             ),
         )
-        self.assertEqual(len(memory_c.allowed_paths or ()), 2)
+        self.assertEqual(len(memory_c.allowed_paths or ()), 6)
         policy_self16 = POLICIES["fah-manage-settings-16"]
         self.assertTrue(policy_self16.enabled)
         self.assertEqual(

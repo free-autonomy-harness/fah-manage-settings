@@ -667,9 +667,16 @@ channels:
     native_checks: [unit]
     issue: null
     issue_repo: null
+    # C был stacked на B, а B уже смержен squash'ем: three-dot diff C против
+    # main показывает и 4 файла B, хотя их содержимое в main идентично.
+    # Поэтому к 2 собственным путям C добавлены 4 пути B (stacked-squash diff).
     allowed_paths:
       - .github/workflows/memory-facts.yml
+      - scripts/extract_lesson.py
+      - scripts/publish_lessons.py
+      - tests/test_extract_lesson.py
       - tests/test_memory_workflow.py
+      - tests/test_publish_lessons.py
 
   fah-manage-settings-16:
     enabled: true
