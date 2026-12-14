@@ -437,6 +437,7 @@ class ManifestTest(unittest.TestCase):
                 "harness-work-14",
                 "harness-work-15",
                 "fah-manage-settings-18",
+                "fah-manage-settings-19",
             },
         )
         self.assertTrue(POLICIES["fah-shell-1"].enabled)
@@ -761,6 +762,22 @@ class ManifestTest(unittest.TestCase):
         self.assertIsNone(policy_self16.issue_repo)
         self.assertEqual(
             policy_self16.allowed_paths,
+            ("manual-dev-channels.yml", "tests/test_manual_dev_merge.py"),
+        )
+        policy_self19 = POLICIES["fah-manage-settings-19"]
+        self.assertTrue(policy_self19.enabled)
+        self.assertEqual(
+            policy_self19.repository,
+            "free-autonomy-harness/fah-manage-settings",
+        )
+        self.assertEqual(policy_self19.base_ref, "main")
+        self.assertEqual(policy_self19.head_ref, "chore/policy-shell11-6paths")
+        self.assertEqual(policy_self19.pr, 19)
+        self.assertEqual(policy_self19.native_checks, ("test",))
+        self.assertIsNone(policy_self19.issue)
+        self.assertIsNone(policy_self19.issue_repo)
+        self.assertEqual(
+            policy_self19.allowed_paths,
             ("manual-dev-channels.yml", "tests/test_manual_dev_merge.py"),
         )
         docs_heads = {
