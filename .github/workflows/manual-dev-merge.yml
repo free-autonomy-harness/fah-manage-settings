@@ -1,0 +1,160 @@
+name: manage / manual-dev-merge
+
+# Узкий trusted merge для замороженных manual-development каналов.
+# Это НЕ kernel-merge и НЕ общий admin-merge: workflow_dispatch принимает
+# только channel_id + exact expected_head_sha, а repository/base/head/PR/path
+# policy лежит в manual-dev-channels.yml.
+#
+# Контур:
+#   1) actor gate: вручную запускать может только HARNESS_OPERATOR;
+#   2) fresh manual-channel meta-review в fah-verify от REVIEWER_APP_ID;
+#   3) native check(и) канала = success на exact SHA, App reviewer/manager не
+#      могут выдавать native verdict;
+#   4) exact scope/paths/pause + повторная проверка непосредственно перед
+#      merge; merge API получает exact head SHA.
+#
+# FORCE_MERGE, rebase, close/delete issue, произвольный repo и произвольный
+# PR здесь не поддерживаются.
+on:
+  workflow_dispatch:
+    inputs:
+      channel_id:
+        description: "id из manual-dev-channels.yml"
+        required: true
+        type: string
+      expected_head_sha:
+        description: "exact 40-символьный head SHA PR"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+# Никаких raw inputs в group: один merge за раз, без cancellation.
+concurrency:
+  group: manage-manual-dev-merge
+  cancel-in-progress: false
+
+jobs:
+  merge:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: python3 -m pip install -r requirements.txt
+
+      # Manual workflow запускает только оператор. Пустая/неизвестная var —
+      # fail-closed, а не тихий skip.
+      - name: Operator gate
+        env:
+          ACTOR: ${{ github.actor }}
+          OPERATOR: ${{ vars.HARNESS_OPERATOR }}
+        run: |
+          if [ -z "$OPERATOR" ]; then
+            echo "::error::var HARNESS_OPERATOR не задана — actor gate fail-closed"
+            exit 1
+          fi
+          if [ "$ACTOR" != "$OPERATOR" ]; then
+            echo "::error::actor '$ACTOR' не является HARNESS_OPERATOR ('$OPERATOR')"
+            exit 1
+          fi
+
+      # IDs обязательны и reviewer/merger обязаны быть разными App.
+      - name: Preflight App identities
+        env:
+          REVIEW_APP_ID: ${{ secrets.REVIEWER_APP_ID }}
+          MANAGE_APP_ID: ${{ secrets.MANAGE_APP_ID }}
+        run: |
+          if ! [[ "$REVIEW_APP_ID" =~ ^[0-9]+$ ]] || [ "$REVIEW_APP_ID" -le 0 ]; then
+            echo "::error::secret REVIEWER_APP_ID должен быть положительным числом"
+            exit 1
+          fi
+          if ! [[ "$MANAGE_APP_ID" =~ ^[0-9]+$ ]] || [ "$MANAGE_APP_ID" -le 0 ]; then
+            echo "::error::secret MANAGE_APP_ID должен быть положительным числом"
+            exit 1
+          fi
+          if [ "$REVIEW_APP_ID" = "$MANAGE_APP_ID" ]; then
+            echo "::error::REVIEWER_APP_ID совпадает с MANAGE_APP_ID"
+            exit 1
+          fi
+
+      # Admin App token намеренно без permission-*: он должен сохранить все
+      # реально выданные installation rights (Administration/Pull requests/
+      # Checks/Contents). repositories ограничивают token пятью frozen repos.
+      - name: Admin App token
+        id: app
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ secrets.MANAGE_APP_ID }}
+          private-key: ${{ secrets.MANAGE_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: harness-core,harness-work,fah-shell,fah-docs,fah-verify
+
+      - name: Merge manual-channel PR
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          CHANNEL_ID: ${{ inputs.channel_id }}
+          EXPECTED_HEAD_SHA: ${{ inputs.expected_head_sha }}
+          REVIEWER_APP_ID: ${{ secrets.REVIEWER_APP_ID }}
+          MANAGE_APP_ID: ${{ secrets.MANAGE_APP_ID }}
+          # Trusted pause source. Пустое значение не означает false: merger
+          # считает его unknown и fail-closed блокирует merge.
+          PAUSE_VALUE: ${{ vars.HARNESS_PAUSED }}
+          REVIEW_WAIT: ${{ vars.MANUAL_DEV_MERGE_REVIEW_WAIT_SECONDS || '1500' }}
+        run: |
+          python3 scripts/manual_dev_merge.py \
+            --channel-id "$CHANNEL_ID" \
+            --expected-head-sha "$EXPECTED_HEAD_SHA" \
+            --reviewer-app-id "$REVIEWER_APP_ID" \
+            --manage-app-id "$MANAGE_APP_ID" \
+            --pause-value "$PAUSE_VALUE" \
+            --review-wait-seconds "$REVIEW_WAIT" \
+            --out manual-dev-merge-result.json
+
+      - name: Append result to step summary
+        if: always()
+        env:
+          RESULT: manual-dev-merge-result.json
+        run: |
+          {
+            echo "## manage / manual-dev-merge"
+            if [ -f "$RESULT" ]; then
+              python3 - "$RESULT" <<'PY'
+          import json
+          import sys
+          r = json.load(open(sys.argv[1], encoding="utf-8"))
+          print(f"- Channel: `{r.get('channel_id')}`")
+          print(f"- PR: `{r.get('repo')}#{r.get('pr')}`")
+          print(f"- Head SHA: `{r.get('head_sha') or r.get('expected_head_sha')}`")
+          print(f"- merged: `{r.get('merged')}`")
+          if r.get("paused"):
+              print(f"- paused: `true` ({r.get('pause_source')})")
+          if r.get("files"):
+              print(f"- files: {', '.join(r['files'])}")
+          if r.get("review"):
+              print(f"- review: {r.get('review')}")
+          if r.get("native_checks"):
+              print(f"- native checks: `{r.get('native_checks')}`")
+          if r.get("reason"):
+              print(f"- reason: {r.get('reason')}")
+          PY
+            else
+              echo "- result: rejected or failed before the JSON report"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload result
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: manual-dev-merge-result
+          path: manual-dev-merge-result.json
+          if-no-files-found: warn

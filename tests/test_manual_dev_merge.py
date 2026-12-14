@@ -1,0 +1,981 @@
+"""Тесты frozen manual-channel merger.
+
+Контракт: merge выполняется только для известного enabled channel и только
+после exact repo/base/head/PR/SHA/path scope, известного pause state, native
+success от независимого native App и НОВОГО meta-review от reviewer App на
+exact SHA. Старый verdict, форк, stale SHA, foreign/missing App, path drift и
+TOCTOU блокируют merge.
+"""
+from __future__ import annotations
+
+import io
+import json
+import os
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+from unittest import mock
+from urllib.parse import parse_qs, urlparse
+
+import yaml
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPTS = ROOT / "scripts"
+sys.path.insert(0, str(SCRIPTS))
+
+import manual_dev_merge as mdm  # noqa: E402
+from gh import GitHubError  # noqa: E402
+
+HEAD_SHA = "a" * 40
+NEW_HEAD_SHA = "b" * 40
+REVIEWER_APP_ID = 424242
+MANAGE_APP_ID = 130773
+NATIVE_APP_ID = 15368
+FOREIGN_APP_ID = 999
+VERIFY_DETAILS = "https://github.com/free-autonomy-harness/fah-verify/actions/runs/777"
+WORKFLOW = ROOT / ".github" / "workflows" / "manual-dev-merge.yml"
+MANIFEST = ROOT / "manual-dev-channels.yml"
+
+
+def native_run(name: str = "unit", **overrides: object) -> dict:
+    base = {
+        "id": 10,
+        "name": name,
+        "head_sha": HEAD_SHA,
+        "status": "completed",
+        "conclusion": "success",
+        "app": {"id": NATIVE_APP_ID},
+        "details_url": "https://github.com/free-autonomy-harness/fah-shell/actions/runs/10",
+    }
+    base.update(overrides)
+    return base
+
+
+def review_run(**overrides: object) -> dict:
+    base = {
+        "id": 100,
+        "name": "meta-review",
+        "head_sha": HEAD_SHA,
+        "status": "completed",
+        "conclusion": "success",
+        "app": {"id": REVIEWER_APP_ID},
+        "details_url": VERIFY_DETAILS,
+    }
+    base.update(overrides)
+    return base
+
+
+class FakeGH:
+    """Local API double; ни одного live request."""
+
+    def __init__(
+        self,
+        *,
+        policy: mdm.ChannelPolicy | None = None,
+        head_sha: str = HEAD_SHA,
+        base_ref: str | None = None,
+        head_ref: str | None = None,
+        base_repo: str | None = None,
+        head_repo: str | None = None,
+        base_sha: str = "c" * 40,
+        base_after_dispatch: str | None = None,
+        pr_number: int | None = None,
+        omit_pr_number: bool = False,
+        omit_changed_files: bool = False,
+        state: str = "open",
+        draft: bool = False,
+        merged: bool = False,
+        mergeable_state: str = "clean",
+        mergeable: bool | None = True,
+        title: str = "manual channel PR",
+        body: str = "Explicit frozen manual development change.",
+        files: list[str] | None = None,
+        file_entries: list[dict] | None = None,
+        changed_files: int | None = None,
+        native_runs: list[dict] | None = None,
+        review_runs: list[dict] | None = None,
+        pause_value: str | None = "false",
+        pause_error: GitHubError | None = None,
+        dispatch_creates_run: bool = True,
+        dispatched_review: dict | None = None,
+        head_after_dispatch: str | None = None,
+        files_after_dispatch: list[str] | None = None,
+        pause_after_dispatch: str | None = None,
+        native_after_dispatch: list[dict] | None = None,
+        review_after_dispatch: list[dict] | None = None,
+        merge_response: dict | None = None,
+    ) -> None:
+        self.policy = policy or mdm.load_policy(MANIFEST)["fah-shell-1"]
+        self.head_sha = head_sha
+        self.base_ref = base_ref if base_ref is not None else self.policy.base_ref
+        self.head_ref = head_ref if head_ref is not None else self.policy.head_ref
+        self.base_repo = base_repo if base_repo is not None else self.policy.repository
+        self.head_repo = head_repo if head_repo is not None else self.policy.repository
+        self.base_sha = base_sha
+        self.base_after_dispatch = base_after_dispatch
+        self.pr_number = pr_number if pr_number is not None else self.policy.pr
+        self.omit_pr_number = omit_pr_number
+        self.omit_changed_files = omit_changed_files
+        self.state = state
+        self.draft = draft
+        self.merged = merged
+        self.mergeable_state = mergeable_state
+        self.mergeable = mergeable
+        self.title = title
+        self.body = body
+        self.files = files if files is not None else ["src/main.py", "tests/test_main.py"]
+        self.file_entries = file_entries
+        self.changed_files = changed_files
+        self.native_runs = native_runs if native_runs is not None else [native_run()]
+        self.review_runs = list(review_runs or [])
+        self.pause_value = pause_value
+        self.pause_error = pause_error
+        self.dispatch_creates_run = dispatch_creates_run
+        self.dispatched_review = dispatched_review
+        self.head_after_dispatch = head_after_dispatch
+        self.files_after_dispatch = files_after_dispatch
+        self.pause_after_dispatch = pause_after_dispatch
+        self.native_after_dispatch = native_after_dispatch
+        self.review_after_dispatch = review_after_dispatch
+        self.merge_response = merge_response
+        self.merge_calls: list[tuple[str, dict]] = []
+        self.dispatches: list[tuple[str, dict]] = []
+        self.deletes: list[str] = []
+        self.patches: list[tuple[str, dict]] = []
+        self.labels: list[tuple[str, dict]] = []
+        self.comments: list[tuple[str, dict]] = []
+
+    def _current_files(self) -> list[str]:
+        if self.files_after_dispatch is not None and self.dispatches:
+            return self.files_after_dispatch
+        return self.files
+
+    def _current_base_sha(self) -> str:
+        if self.base_after_dispatch is not None and self.dispatches:
+            return self.base_after_dispatch
+        return self.base_sha
+
+    def _current_native(self) -> list[dict]:
+        if self.native_after_dispatch is not None and self.dispatches:
+            return self.native_after_dispatch
+        return self.native_runs
+
+    def _current_review(self) -> list[dict]:
+        out = list(self.review_runs)
+        if self.review_after_dispatch is not None and self.dispatches:
+            out.extend(self.review_after_dispatch)
+        return out
+
+    def _file_entries(self) -> list[dict]:
+        if self.file_entries is not None:
+            return [dict(item) for item in self.file_entries]
+        return [
+            {
+                "filename": name,
+                "status": "modified",
+                "patch": f"@@\n+changed {name}\n",
+            }
+            for name in self._current_files()
+        ]
+
+    def get(self, path: str) -> object:
+        if "/files" in path:
+            query = parse_qs(urlparse(path).query)
+            page = int(query.get("page", ["1"])[0])
+            return self._file_entries() if page == 1 else []
+        if "check-runs" in path:
+            query = parse_qs(urlparse(path).query)
+            name = (query.get("check_name") or [""])[0]
+            page = int(query.get("page", ["1"])[0])
+            if page != 1:
+                return {"check_runs": []}
+            if name == "meta-review":
+                return {"check_runs": [dict(run) for run in self._current_review()]}
+            return {
+                "check_runs": [
+                    dict(run)
+                    for run in self._current_native()
+                    if str(run.get("name") or "") == name
+                ]
+            }
+        if "/actions/variables/" in path:
+            if self.pause_error is not None:
+                raise self.pause_error
+            if self.pause_value is None:
+                raise GitHubError(404, "Not Found", path)
+            return {"name": "HARNESS_PAUSED", "value": self.pause_value}
+        if "/pulls/" in path:
+            pr: dict[str, object] = {
+                "state": self.state,
+                "merged": self.merged,
+                "merged_at": "2026-12-14T00:00:00Z" if self.merged else None,
+                "draft": self.draft,
+                "title": self.title,
+                "body": self.body,
+                "head": {
+                    "sha": self.head_sha,
+                    "ref": self.head_ref,
+                    "repo": {"full_name": self.head_repo},
+                },
+                "base": {
+                    "sha": self._current_base_sha(),
+                    "ref": self.base_ref,
+                    "repo": {"full_name": self.base_repo},
+                },
+                "mergeable": self.mergeable,
+                "mergeable_state": self.mergeable_state,
+                "changed_files": (
+                    self.changed_files
+                    if self.changed_files is not None
+                    else len(self._current_files())
+                ),
+            }
+            if not self.omit_pr_number:
+                pr["number"] = self.pr_number
+            if not self.omit_changed_files:
+                pr["changed_files"] = len(self._current_files()) if self.changed_files is None else self.changed_files
+            else:
+                pr.pop("changed_files", None)
+            return pr
+        raise AssertionError(f"unexpected GET {path}")
+
+    def post(self, path: str, data: dict | None = None) -> object:
+        payload = data or {}
+        if path.endswith("/dispatches"):
+            self.dispatches.append((path, payload))
+            if self.head_after_dispatch is not None:
+                self.head_sha = self.head_after_dispatch
+            if self.pause_after_dispatch is not None:
+                self.pause_value = self.pause_after_dispatch
+            if self.dispatch_creates_run:
+                run = self.dispatched_review or review_run(
+                    id=max([self._run_id(x) for x in self.review_runs] + [100]) + 1
+                )
+                self.review_runs.append(dict(run))
+            return None
+        if "/comments" in path:
+            self.comments.append((path, payload))
+            return {"id": 1}
+        if path.endswith("/labels"):
+            self.labels.append((path, payload))
+            return []
+        raise AssertionError(f"unexpected POST {path}")
+
+    def put(self, path: str, data: dict | None = None) -> object:
+        if path.endswith("/merge"):
+            self.merge_calls.append((path, dict(data or {})))
+            return self.merge_response or {"merged": True, "sha": "d" * 40}
+        raise AssertionError(f"unexpected PUT {path}")
+
+    def patch(self, path: str, data: dict | None = None) -> object:
+        self.patches.append((path, dict(data or {})))
+        return {}
+
+    def delete(self, path: str) -> object:
+        self.deletes.append(path)
+        return {}
+
+    @staticmethod
+    def _run_id(run: dict) -> int:
+        try:
+            return int(run.get("id") or 0)
+        except (TypeError, ValueError):
+            return 0
+
+
+POLICIES = mdm.load_policy(MANIFEST)
+
+
+def merge(
+    gh: FakeGH,
+    *,
+    policy: mdm.ChannelPolicy | None = None,
+    expected_head_sha: str = HEAD_SHA,
+    pause_value: str | None = "false",
+    review_wait_seconds: float = 0.0,
+) -> dict:
+    return mdm.merge_manual_dev_pr(
+        gh,
+        policy or gh.policy,
+        expected_head_sha,
+        reviewer_app_id=REVIEWER_APP_ID,
+        manage_app_id=MANAGE_APP_ID,
+        pause_value=pause_value,
+        review_wait_seconds=review_wait_seconds,
+        poll_interval=0.001,
+    )
+
+
+class ManifestTest(unittest.TestCase):
+    def test_required_channels_and_frozen_policy_are_exact(self) -> None:
+        self.assertEqual(
+            set(POLICIES),
+            {
+                "fah-shell-1",
+                "fah-shell-2",
+                "fah-docs-1",
+                "harness-work-8",
+                "harness-work-9",
+                "core-233",
+                "core-238",
+                "fah-verify-1",
+            },
+        )
+        self.assertTrue(POLICIES["fah-shell-1"].enabled)
+        self.assertEqual(POLICIES["fah-shell-1"].repository, "free-autonomy-harness/fah-shell")
+        self.assertEqual(POLICIES["fah-shell-1"].base_ref, "main")
+        self.assertEqual(POLICIES["fah-shell-1"].pr, 1)
+        self.assertEqual(POLICIES["fah-shell-1"].native_checks, ("unit",))
+        self.assertEqual(POLICIES["fah-shell-1"].issue, 231)
+        self.assertEqual(POLICIES["fah-shell-2"].pr, 2)
+        self.assertEqual(POLICIES["fah-shell-2"].base_ref, "main")
+        self.assertEqual(POLICIES["fah-shell-2"].issue, 231)
+        self.assertEqual(POLICIES["fah-docs-1"].native_checks, ("docs",))
+        self.assertEqual(POLICIES["fah-docs-1"].issue, 230)
+        self.assertEqual(POLICIES["harness-work-8"].pr, 8)
+        self.assertEqual(POLICIES["harness-work-8"].native_checks, ("test",))
+        self.assertEqual(POLICIES["harness-work-8"].issue, 232)
+        self.assertTrue(POLICIES["harness-work-9"].enabled)
+        self.assertEqual(
+            POLICIES["harness-work-9"].repository,
+            "free-autonomy-harness/harness-work",
+        )
+        self.assertEqual(POLICIES["harness-work-9"].base_ref, "main")
+        self.assertEqual(
+            POLICIES["harness-work-9"].head_ref, "fix/test-user-request-ledger"
+        )
+        self.assertEqual(POLICIES["harness-work-9"].pr, 9)
+        self.assertEqual(POLICIES["harness-work-9"].native_checks, ("test",))
+        self.assertIsNone(POLICIES["harness-work-9"].issue)
+        self.assertIsNone(POLICIES["harness-work-9"].issue_repo)
+        self.assertEqual(
+            POLICIES["harness-work-9"].allowed_paths,
+            (
+                "scripts/test_user.py",
+                "scripts/test_user_requests.py",
+                "tests/test_test_user.py",
+                "tests/test_test_user_requests.py",
+                ".github/workflows/test-user.yml",
+                "docs/agent-guide.md",
+            ),
+        )
+        self.assertEqual(
+            POLICIES["core-233"].allowed_paths,
+            (
+                "targets/fah-docs.yml",
+                "targets/fah-shell.yml",
+                "tests/test_targets.py",
+            ),
+        )
+        self.assertEqual(
+            POLICIES["core-238"].allowed_paths,
+            (
+                "scripts/common.py",
+                "scripts/dispatch.py",
+                "scripts/health.py",
+                "tests/test_active_issue_progress.py",
+                "tests/test_dispatch_subissues.py",
+                "tests/test_health_closed_queue.py",
+            ),
+        )
+        self.assertEqual(POLICIES["core-238"].issue, 223)
+        self.assertFalse(POLICIES["fah-verify-1"].enabled)
+
+    def test_unknown_and_disabled_channels_are_rejected(self) -> None:
+        with self.assertRaises(mdm.ManualDevMergeError):
+            mdm.get_channel(POLICIES, "does-not-exist")
+        with self.assertRaises(mdm.ManualDevMergeError):
+            mdm.get_channel(POLICIES, "fah-verify-1")
+
+        policy = POLICIES["fah-verify-1"]
+        gh = FakeGH(
+            policy=policy,
+            files=list(policy.allowed_paths or []),
+            native_runs=[native_run("test")],
+        )
+        with self.assertRaises(mdm.ManualDevMergeError):
+            merge(gh, policy=policy)
+        self.assertEqual(gh.dispatches, [])
+        self.assertEqual(gh.merge_calls, [])
+
+    def test_manifest_rejects_unknown_and_missing_keys(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "policy.yml"
+            raw = yaml.safe_load(MANIFEST.read_text(encoding="utf-8"))
+            raw["unexpected"] = True
+            path.write_text(yaml.safe_dump(raw), encoding="utf-8")
+            with self.assertRaises(mdm.ManualDevMergeError):
+                mdm.load_policy(path)
+
+            raw = yaml.safe_load(MANIFEST.read_text(encoding="utf-8"))
+            del raw["channels"]["fah-shell-1"]["head_ref"]
+            path.write_text(yaml.safe_dump(raw), encoding="utf-8")
+            with self.assertRaises(mdm.ManualDevMergeError):
+                mdm.load_policy(path)
+
+            raw = yaml.safe_load(MANIFEST.read_text(encoding="utf-8"))
+            raw["channels"]["fah-shell-1"]["unexpected"] = "x"
+            path.write_text(yaml.safe_dump(raw), encoding="utf-8")
+            with self.assertRaises(mdm.ManualDevMergeError):
+                mdm.load_policy(path)
+
+    def test_issue_context_must_be_complete(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "policy.yml"
+            raw = yaml.safe_load(MANIFEST.read_text(encoding="utf-8"))
+            raw["channels"]["fah-shell-1"]["issue_repo"] = None
+            path.write_text(yaml.safe_dump(raw), encoding="utf-8")
+            with self.assertRaises(mdm.ManualDevMergeError):
+                mdm.load_policy(path)
+
+    def test_manifest_rejects_wrong_scalar_types(self) -> None:
+        mutations = (
+            lambda raw: raw.__setitem__("version", True),
+            lambda raw: raw["channels"]["fah-shell-1"].__setitem__("base_ref", 123),
+            lambda raw: raw["channels"]["fah-shell-1"].__setitem__(
+                "native_checks", [True]
+            ),
+            lambda raw: raw["channels"]["fah-shell-1"].__setitem__(
+                "allowed_paths", [True]
+            ),
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "policy.yml"
+            for mutate in mutations:
+                raw = yaml.safe_load(MANIFEST.read_text(encoding="utf-8"))
+                mutate(raw)
+                path.write_text(yaml.safe_dump(raw), encoding="utf-8")
+                with self.assertRaises(mdm.ManualDevMergeError):
+                    mdm.load_policy(path)
+
+
+class HappyPathTest(unittest.TestCase):
+    def test_merge_pins_exact_sha_and_uses_squash(self) -> None:
+        gh = FakeGH()
+        result = merge(gh)
+        self.assertTrue(result["merged"])
+        self.assertEqual(len(gh.merge_calls), 1)
+        payload = gh.merge_calls[0][1]
+        self.assertEqual(payload["sha"], HEAD_SHA)
+        self.assertEqual(payload["merge_method"], "squash")
+        self.assertNotIn("force", payload)
+        self.assertEqual(len(gh.dispatches), 1)
+        self.assertEqual(gh.deletes, [])
+        self.assertEqual(gh.patches, [])
+        self.assertEqual(gh.labels, [])
+
+    def test_manual_channel_dispatch_payload_has_issue_context(self) -> None:
+        gh = FakeGH()
+        merge(gh)
+        path, payload = gh.dispatches[0]
+        self.assertEqual(path, "/repos/free-autonomy-harness/fah-verify/dispatches")
+        self.assertEqual(
+            payload,
+            {
+                "event_type": "meta-review",
+                "client_payload": {
+                    "repo": "free-autonomy-harness/fah-shell",
+                    "pr": 1,
+                    "head_sha": HEAD_SHA,
+                    "mode": "manual-channel",
+                    "channel_id": "fah-shell-1",
+                    "issue_repo": "free-autonomy-harness/harness-core",
+                    "issue_number": 231,
+                },
+            },
+        )
+
+    def test_channel_without_issue_sends_empty_issue_context(self) -> None:
+        policy = POLICIES["core-233"]
+        gh = FakeGH(
+            policy=policy,
+            files=list(policy.allowed_paths or []),
+            native_runs=[native_run("test")],
+        )
+        result = merge(gh, policy=policy)
+        self.assertTrue(result["merged"])
+        client = gh.dispatches[0][1]["client_payload"]
+        self.assertNotIn("issue_repo", client)
+        self.assertNotIn("issue_number", client)
+
+
+class IssueLessContextTest(unittest.TestCase):
+    def test_harness_work_9_requires_nonempty_title_and_body(self) -> None:
+        policy = POLICIES["harness-work-9"]
+        for kwargs in ({"title": ""}, {"body": ""}, {"title": " ", "body": " "}):
+            with self.subTest(kwargs=kwargs):
+                gh = FakeGH(
+                    policy=policy,
+                    files=list(policy.allowed_paths or []),
+                    native_runs=[native_run("test")],
+                    **kwargs,
+                )
+                with self.assertRaises(mdm.ManualDevMergeError):
+                    merge(gh, policy=policy)
+                self.assertEqual(gh.dispatches, [])
+                self.assertEqual(gh.merge_calls, [])
+
+    def test_harness_work_9_self_contained_pr_is_reviewed_without_issue(self) -> None:
+        policy = POLICIES["harness-work-9"]
+        gh = FakeGH(
+            policy=policy,
+            files=list(policy.allowed_paths or []),
+            native_runs=[native_run("test")],
+            title="test-user: rebuild request ledger from GitHub",
+            body="Full task context and acceptance criteria are in this PR body.",
+        )
+        result = merge(gh, policy=policy)
+        self.assertTrue(result["merged"])
+        client = gh.dispatches[0][1]["client_payload"]
+        self.assertEqual(client["channel_id"], "harness-work-9")
+        self.assertNotIn("issue_repo", client)
+        self.assertNotIn("issue_number", client)
+
+    def test_issue_backed_channel_does_not_require_pr_body(self) -> None:
+        gh = FakeGH(body="")
+        self.assertTrue(merge(gh)["merged"])
+
+
+class ScopeTest(unittest.TestCase):
+    def test_stale_expected_sha_is_rejected_before_dispatch(self) -> None:
+        gh = FakeGH()
+        with self.assertRaises(mdm.ManualDevMergeError):
+            merge(gh, expected_head_sha="f" * 40)
+        self.assertEqual(gh.dispatches, [])
+        self.assertEqual(gh.merge_calls, [])
+
+    def test_wrong_base_or_head_ref_is_rejected(self) -> None:
+        for kwargs in ({"base_ref": "dev"}, {"head_ref": "manual/other"}):
+            with self.subTest(kwargs=kwargs):
+                gh = FakeGH(**kwargs)
+                with self.assertRaises(mdm.ManualDevMergeError):
+                    merge(gh)
+                self.assertEqual(gh.merge_calls, [])
+
+    def test_fork_and_foreign_base_repo_are_rejected(self) -> None:
+        for kwargs in (
+            {"head_repo": "someone/fah-shell"},
+            {"base_repo": "someone/fah-shell"},
+        ):
+            with self.subTest(kwargs=kwargs):
+                gh = FakeGH(**kwargs)
+                with self.assertRaises(mdm.ManualDevMergeError):
+                    merge(gh)
+                self.assertEqual(gh.merge_calls, [])
+
+    def test_wrong_or_missing_pr_number_is_rejected(self) -> None:
+        for kwargs in ({"pr_number": 2}, {"omit_pr_number": True}):
+            with self.subTest(kwargs=kwargs):
+                gh = FakeGH(**kwargs)
+                with self.assertRaises(mdm.ManualDevMergeError):
+                    merge(gh)
+                self.assertEqual(gh.merge_calls, [])
+
+    def test_missing_or_invalid_base_sha_is_rejected(self) -> None:
+        for base_sha in ("", "not-a-sha"):
+            with self.subTest(base_sha=base_sha):
+                gh = FakeGH(base_sha=base_sha)
+                with self.assertRaises(mdm.ManualDevMergeError):
+                    merge(gh)
+                self.assertEqual(gh.merge_calls, [])
+
+    def test_closed_draft_and_dirty_pr_are_rejected(self) -> None:
+        for kwargs in (
+            {"state": "closed"},
+            {"draft": True},
+            {"mergeable_state": "dirty"},
+            {"mergeable": False},
+        ):
+            with self.subTest(kwargs=kwargs):
+                gh = FakeGH(**kwargs)
+                with self.assertRaises(mdm.ManualDevMergeError):
+                    merge(gh)
+                self.assertEqual(gh.merge_calls, [])
+
+
+class PathPolicyTest(unittest.TestCase):
+    def test_core_exact_path_set_is_required(self) -> None:
+        policy = POLICIES["core-233"]
+        good = list(policy.allowed_paths or [])
+        gh = FakeGH(
+            policy=policy,
+            files=good,
+            native_runs=[native_run("test")],
+        )
+        self.assertTrue(merge(gh, policy=policy)["merged"])
+
+        for files in (
+            good[:-1],
+            good + ["scripts/unexpected.py"],
+            ["scripts/unexpected.py"],
+        ):
+            with self.subTest(files=files):
+                gh = FakeGH(
+                    policy=policy,
+                    files=files,
+                    native_runs=[native_run("test")],
+                )
+                with self.assertRaises(mdm.ManualDevMergeError):
+                    merge(gh, policy=policy)
+                self.assertEqual(gh.merge_calls, [])
+
+    def test_immune_paths_are_always_rejected(self) -> None:
+        for name in (
+            "verify/scripts/meta_review.py",
+            "manage-settings/scripts/merge.py",
+            "VERIFY",
+        ):
+            with self.subTest(name=name):
+                gh = FakeGH(files=[name])
+                with self.assertRaises(mdm.ManualDevMergeError):
+                    merge(gh)
+                self.assertEqual(gh.merge_calls, [])
+
+    def test_rename_and_unsafe_path_are_rejected(self) -> None:
+        gh = FakeGH(
+            file_entries=[
+                {
+                    "filename": "src/new.py",
+                    "previous_filename": "src/old.py",
+                    "status": "renamed",
+                    "patch": "@@\n+x\n",
+                }
+            ]
+        )
+        with self.assertRaises(mdm.ManualDevMergeError):
+            merge(gh)
+
+        gh = FakeGH(file_entries=[{"filename": "../escape.py", "status": "modified"}])
+        with self.assertRaises(mdm.ManualDevMergeError):
+            merge(gh)
+
+    def test_changed_files_count_mismatch_is_rejected(self) -> None:
+        gh = FakeGH(changed_files=99)
+        with self.assertRaises(mdm.ManualDevMergeError):
+            merge(gh)
+        self.assertEqual(gh.merge_calls, [])
+
+    def test_missing_changed_files_count_is_rejected(self) -> None:
+        gh = FakeGH(omit_changed_files=True)
+        with self.assertRaises(mdm.ManualDevMergeError):
+            merge(gh)
+        self.assertEqual(gh.merge_calls, [])
+
+
+class PauseTest(unittest.TestCase):
+    def test_true_pause_blocks(self) -> None:
+        gh = FakeGH(pause_value="true")
+        with self.assertRaises(mdm.ManualDevMergeError):
+            merge(gh)
+        self.assertEqual(gh.merge_calls, [])
+
+    def test_missing_target_variable_is_unknown_and_blocks(self) -> None:
+        gh = FakeGH(pause_value=None)
+        with self.assertRaises(mdm.ManualDevMergeError):
+            merge(gh)
+        self.assertEqual(gh.merge_calls, [])
+
+    def test_target_variable_read_error_is_unknown_and_blocks(self) -> None:
+        gh = FakeGH(pause_error=GitHubError(403, "Forbidden", "/variables"))
+        with self.assertRaises(mdm.ManualDevMergeError):
+            merge(gh)
+        self.assertEqual(gh.merge_calls, [])
+
+    def test_invalid_or_missing_trusted_value_blocks(self) -> None:
+        gh = FakeGH()
+        with self.assertRaises(mdm.ManualDevMergeError):
+            merge(gh, pause_value="maybe")
+        with self.assertRaises(mdm.ManualDevMergeError):
+            merge(gh, pause_value=None)
+
+    def test_pause_flip_after_dispatch_blocks_merge(self) -> None:
+        gh = FakeGH(pause_after_dispatch="true")
+        with self.assertRaises(mdm.ManualDevMergeError):
+            merge(gh)
+        self.assertEqual(gh.merge_calls, [])
+
+
+class NativeCheckTest(unittest.TestCase):
+    def test_missing_native_check_blocks(self) -> None:
+        gh = FakeGH(native_runs=[])
+        with self.assertRaises(mdm.ManualDevMergeError):
+            merge(gh)
+        self.assertEqual(gh.merge_calls, [])
+
+    def test_failed_or_pending_native_check_blocks(self) -> None:
+        for overrides in (
+            {"conclusion": "failure"},
+            {"status": "in_progress", "conclusion": None},
+        ):
+            with self.subTest(overrides=overrides):
+                gh = FakeGH(native_runs=[native_run(**overrides)])
+                with self.assertRaises(mdm.ManualDevMergeError):
+                    merge(gh)
+                self.assertEqual(gh.merge_calls, [])
+
+    def test_native_on_other_sha_is_not_evidence(self) -> None:
+        gh = FakeGH(native_runs=[native_run(head_sha=NEW_HEAD_SHA)])
+        with self.assertRaises(mdm.ManualDevMergeError):
+            merge(gh)
+        self.assertEqual(gh.merge_calls, [])
+
+    def test_reviewer_or_manager_app_cannot_provide_native_evidence(self) -> None:
+        for app_id in (REVIEWER_APP_ID, MANAGE_APP_ID):
+            with self.subTest(app_id=app_id):
+                gh = FakeGH(native_runs=[native_run(app={"id": app_id})])
+                with self.assertRaises(mdm.ManualDevMergeError):
+                    merge(gh)
+                self.assertEqual(gh.merge_calls, [])
+
+    def test_missing_native_app_identity_blocks(self) -> None:
+        gh = FakeGH(native_runs=[native_run(app=None)])
+        with self.assertRaises(mdm.ManualDevMergeError):
+            merge(gh)
+        self.assertEqual(gh.merge_calls, [])
+
+
+class ReviewTest(unittest.TestCase):
+    def test_old_success_without_new_run_is_not_fresh(self) -> None:
+        gh = FakeGH(
+            review_runs=[review_run(id=1)],
+            dispatch_creates_run=False,
+        )
+        with self.assertRaises(mdm.ManualDevMergeError):
+            merge(gh)
+        self.assertEqual(len(gh.dispatches), 1)
+        self.assertEqual(gh.merge_calls, [])
+
+    def test_new_run_after_old_success_is_accepted(self) -> None:
+        gh = FakeGH(review_runs=[review_run(id=1)])
+        result = merge(gh)
+        self.assertTrue(result["merged"])
+        self.assertEqual(result["baseline_review_ids"], [1])
+        self.assertNotEqual(result["review_run_id"], 1)
+
+    def test_foreign_review_app_is_not_evidence(self) -> None:
+        gh = FakeGH(
+            dispatched_review=review_run(app={"id": FOREIGN_APP_ID}),
+        )
+        with self.assertRaises(mdm.ManualDevMergeError):
+            merge(gh)
+        self.assertEqual(gh.merge_calls, [])
+
+    def test_missing_review_is_rejected(self) -> None:
+        gh = FakeGH(dispatch_creates_run=False)
+        with self.assertRaises(mdm.ManualDevMergeError):
+            merge(gh)
+        self.assertEqual(gh.merge_calls, [])
+
+    def test_failed_review_is_rejected(self) -> None:
+        gh = FakeGH(dispatched_review=review_run(conclusion="failure"))
+        with self.assertRaises(mdm.ManualDevMergeError):
+            merge(gh)
+        self.assertEqual(gh.merge_calls, [])
+
+    def test_review_on_other_sha_is_rejected(self) -> None:
+        gh = FakeGH(dispatched_review=review_run(head_sha=NEW_HEAD_SHA))
+        with self.assertRaises(mdm.ManualDevMergeError):
+            merge(gh)
+        self.assertEqual(gh.merge_calls, [])
+
+    def test_review_details_url_must_point_to_fah_verify(self) -> None:
+        for url in (
+            "",
+            "https://evil.invalid/fah-verify/actions/runs/1",
+            "https://github.com/other/repo/actions/runs/1",
+            "https://github.com/free-autonomy-harness/fah-verify/actions/runs/0",
+            "https://github.com/free-autonomy-harness/fah-verify/actions/runs/not-a-number",
+        ):
+            with self.subTest(url=url):
+                gh = FakeGH(dispatched_review=review_run(details_url=url))
+                with self.assertRaises(mdm.ManualDevMergeError):
+                    merge(gh)
+                self.assertEqual(gh.merge_calls, [])
+
+
+class ToctouTest(unittest.TestCase):
+    def test_head_change_after_dispatch_blocks_merge(self) -> None:
+        gh = FakeGH(head_after_dispatch=NEW_HEAD_SHA)
+        with self.assertRaises(mdm.ManualDevMergeError):
+            merge(gh)
+        self.assertEqual(gh.merge_calls, [])
+
+    def test_base_sha_change_after_dispatch_blocks_merge(self) -> None:
+        gh = FakeGH(base_after_dispatch="d" * 40)
+        with self.assertRaises(mdm.ManualDevMergeError):
+            merge(gh)
+        self.assertEqual(gh.merge_calls, [])
+
+    def test_path_change_after_dispatch_blocks_merge(self) -> None:
+        gh = FakeGH(files_after_dispatch=["src/main.py", "tests/test_main.py", "evil.py"])
+        with self.assertRaises(mdm.ManualDevMergeError):
+            merge(gh)
+        self.assertEqual(gh.merge_calls, [])
+
+    def test_native_failure_after_dispatch_blocks_merge(self) -> None:
+        gh = FakeGH(native_after_dispatch=[native_run(conclusion="failure")])
+        with self.assertRaises(mdm.ManualDevMergeError):
+            merge(gh)
+        self.assertEqual(gh.merge_calls, [])
+
+    def test_newer_failed_review_after_dispatch_blocks_merge(self) -> None:
+        gh = FakeGH(review_after_dispatch=[review_run(id=999, conclusion="failure")])
+        with self.assertRaises(mdm.ManualDevMergeError):
+            merge(gh)
+        self.assertEqual(gh.merge_calls, [])
+
+
+class MainTest(unittest.TestCase):
+    def _run(
+        self,
+        gh: FakeGH,
+        argv: list[str],
+        *,
+        token: str | None = "test-token",
+    ) -> tuple[int, dict | None]:
+        with tempfile.TemporaryDirectory() as tmp:
+            out = str(Path(tmp) / "result.json")
+            argv = argv + ["--out", out]
+            env = {"GH_TOKEN": token} if token is not None else {}
+            with mock.patch.dict(os.environ, env, clear=False), mock.patch.object(
+                mdm, "GitHub", return_value=gh
+            ), redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                rc = mdm.main(argv)
+            data = None
+            if Path(out).exists():
+                data = json.loads(Path(out).read_text(encoding="utf-8"))
+        return rc, data
+
+    def test_main_happy_path(self) -> None:
+        gh = FakeGH()
+        rc, data = self._run(
+            gh,
+            [
+                "--channel-id", "fah-shell-1",
+                "--expected-head-sha", HEAD_SHA,
+                "--reviewer-app-id", str(REVIEWER_APP_ID),
+                "--manage-app-id", str(MANAGE_APP_ID),
+                "--pause-value", "false",
+            ],
+        )
+        self.assertEqual(rc, 0)
+        self.assertTrue(data and data["merged"])
+
+    def test_main_rejects_non_exact_sha_with_whitespace(self) -> None:
+        rc, data = self._run(
+            FakeGH(),
+            [
+                "--channel-id", "fah-shell-1",
+                "--expected-head-sha", f" {HEAD_SHA} ",
+                "--reviewer-app-id", str(REVIEWER_APP_ID),
+                "--manage-app-id", str(MANAGE_APP_ID),
+                "--pause-value", "false",
+            ],
+        )
+        self.assertEqual(rc, 1)
+        self.assertFalse(data and data["merged"])
+        self.assertEqual(data and data.get("head_sha"), "")
+
+    def test_main_rejects_unknown_channel(self) -> None:
+        rc, data = self._run(
+            FakeGH(),
+            [
+                "--channel-id", "unknown",
+                "--expected-head-sha", HEAD_SHA,
+                "--reviewer-app-id", str(REVIEWER_APP_ID),
+                "--manage-app-id", str(MANAGE_APP_ID),
+                "--pause-value", "false",
+            ],
+        )
+        self.assertEqual(rc, 1)
+        self.assertFalse(data and data["merged"])
+
+    def test_main_rejects_same_app_ids(self) -> None:
+        rc, _data = self._run(
+            FakeGH(),
+            [
+                "--channel-id", "fah-shell-1",
+                "--expected-head-sha", HEAD_SHA,
+                "--reviewer-app-id", str(REVIEWER_APP_ID),
+                "--manage-app-id", str(REVIEWER_APP_ID),
+                "--pause-value", "false",
+            ],
+        )
+        self.assertEqual(rc, 1)
+
+    def test_main_requires_token(self) -> None:
+        rc, _data = self._run(
+            FakeGH(),
+            [
+                "--channel-id", "fah-shell-1",
+                "--expected-head-sha", HEAD_SHA,
+                "--reviewer-app-id", str(REVIEWER_APP_ID),
+                "--manage-app-id", str(MANAGE_APP_ID),
+                "--pause-value", "false",
+            ],
+            token=None,
+        )
+        self.assertEqual(rc, 1)
+
+
+class WorkflowTest(unittest.TestCase):
+    @staticmethod
+    def _doc() -> dict:
+        return yaml.safe_load(WORKFLOW.read_text(encoding="utf-8")) or {}
+
+    @staticmethod
+    def _step(doc: dict, name: str) -> dict:
+        steps = (doc.get("jobs") or {}).get("merge", {}).get("steps") or []
+        return next(step for step in steps if step.get("name") == name)
+
+    def test_workflow_has_only_workflow_dispatch_and_two_inputs(self) -> None:
+        doc = self._doc()
+        triggers = doc.get("on", doc.get(True))
+        self.assertEqual(set(triggers), {"workflow_dispatch"})
+        inputs = triggers["workflow_dispatch"]["inputs"]
+        self.assertEqual(set(inputs), {"channel_id", "expected_head_sha"})
+        self.assertTrue(inputs["channel_id"]["required"])
+        self.assertTrue(inputs["expected_head_sha"]["required"])
+
+    def test_operator_gate_is_fail_closed(self) -> None:
+        doc = self._doc()
+        gate = self._step(doc, "Operator gate")
+        self.assertEqual(gate["env"]["OPERATOR"], "${{ vars.HARNESS_OPERATOR }}")
+        self.assertIn('if [ -z "$OPERATOR" ]; then', gate["run"])
+        self.assertIn('if [ "$ACTOR" != "$OPERATOR" ]; then', gate["run"])
+
+    def test_app_preflight_and_token_scope(self) -> None:
+        doc = self._doc()
+        preflight = self._step(doc, "Preflight App identities")
+        self.assertEqual(preflight["env"]["REVIEW_APP_ID"], "${{ secrets.REVIEWER_APP_ID }}")
+        self.assertEqual(preflight["env"]["MANAGE_APP_ID"], "${{ secrets.MANAGE_APP_ID }}")
+        self.assertIn('if [ "$REVIEW_APP_ID" = "$MANAGE_APP_ID" ]; then', preflight["run"])
+        token = self._step(doc, "Admin App token")
+        self.assertEqual(
+            token["with"]["repositories"],
+            "harness-core,harness-work,fah-shell,fah-docs,fah-verify",
+        )
+
+    def test_merge_step_uses_env_not_raw_input_interpolation(self) -> None:
+        doc = self._doc()
+        step = self._step(doc, "Merge manual-channel PR")
+        self.assertEqual(step["env"]["CHANNEL_ID"], "${{ inputs.channel_id }}")
+        self.assertEqual(
+            step["env"]["EXPECTED_HEAD_SHA"], "${{ inputs.expected_head_sha }}"
+        )
+        self.assertIn('--channel-id "$CHANNEL_ID"', step["run"])
+        self.assertIn('--expected-head-sha "$EXPECTED_HEAD_SHA"', step["run"])
+        self.assertNotIn("${{ inputs.", step["run"])
+
+    def test_workflow_has_no_force_or_automatic_trigger(self) -> None:
+        text = WORKFLOW.read_text(encoding="utf-8")
+        self.assertNotIn("repository_dispatch", text)
+        self.assertNotIn("--force", text)
+        self.assertNotIn("FORCE_MERGE=", text)
+        self.assertNotIn("update-branch", text)
+
+
+if __name__ == "__main__":
+    unittest.main()

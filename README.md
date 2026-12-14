@@ -25,12 +25,15 @@
 | `scripts/repo_bootstrap.py` | CLI создания и удаления репозиториев (`manage / repo-new`) |
 | `scripts/spec_merge.py` | доверенный merge SPEC PR (data-файл) |
 | `scripts/harness_edit_merge.py` | доверенный merge meta-edit PR (правка базового харнеса, P-H2.7c) |
+| `scripts/manual_dev_merge.py` | доверенный merge по frozen manual-channel policy |
+| `manual-dev-channels.yml` | frozen repository/base/head/PR/native/path/issue policy manual-dev каналов |
 | `scripts/gh.py` | минимальный REST-клиент GitHub, только stdlib |
 | `.github/workflows/manage.yml` | `manage / settings`: cron `*/30 * * * *` и `workflow_dispatch` |
 | `.github/workflows/app-permissions.yml` | `manage / app-permissions`: cron `17 5 * * *` (ежедневно) и `workflow_dispatch` |
 | `.github/workflows/repo-new.yml` | `manage / repo-new`: только `workflow_dispatch` |
 | `.github/workflows/spec-merge.yml` | `manage / spec-merge`: только `workflow_dispatch` |
 | `.github/workflows/harness-edit-merge.yml` | `manage / harness-edit-merge`: только `workflow_dispatch` |
+| `.github/workflows/manual-dev-merge.yml` | `manage / manual-dev-merge`: только `workflow_dispatch`, frozen channel + exact SHA |
 | `tests/` | юнит-тесты без сети |
 
 ## Желаемое состояние
@@ -252,6 +255,96 @@ core (`vars` publish workflow). Если dispatch невозможен (нет
 прежний `harness:needs-approval`. Выключатель
 `HARNESS_KERNEL_AUTO_MERGE` применяется только к новым dispatch'ам.
 
+## Frozen manual-dev merge: `manage / manual-dev-merge`
+
+`manage / kernel-merge` намеренно ограничен `harness-core`. Для заранее
+замороженных dev-PR в leaf/work/core-репозиториях существует отдельный узкий
+контур. Он **не** является общим admin-merge и **не** обходом `kernel-merge`:
+
+- workflow имеет только `workflow_dispatch`; входы — ровно `channel_id` и
+  `expected_head_sha`;
+- запускать может только actor из `vars.HARNESS_OPERATOR`;
+- repository, base ref, head ref, номер PR, native checks, issue-контекст и
+  path-policy берутся только из `manual-dev-channels.yml`; неизвестное поле,
+  неизвестный или disabled канал отклоняются fail-closed;
+- merger сам отправляет в `fah-verify` `repository_dispatch` с
+  `mode=manual-channel`, `channel_id`, `repo`, `pr`, `head_sha` и issue-контекстом
+  (если issue есть);
+- вердиктом считается только **новый** check run `meta-review` от
+  `REVIEWER_APP_ID` на exact SHA, с `conclusion=success` и `details_url`,
+  указывающим на workflow run в `free-autonomy-harness/fah-verify`; старый
+  success на том же SHA не переносится;
+- native check каждого канала должен быть `completed/success` на exact SHA;
+  его App не может совпадать с reviewer или merger App;
+- PR не может быть fork; base/head repo, refs, PR number, head SHA и exact
+  path-set должны совпасть с frozen policy; universal immune paths —
+  `manage-settings/` и `verify/`;
+- `HARNESS_PAUSED` должен иметь известное значение `true`/`false` в trusted
+  manage-repo и target-repo. Отсутствующая variable, ошибка чтения или мусор
+  означают unknown и блокируют merge;
+- у канала без owning issue PR title и body обязаны быть non-empty: reviewer
+  получает полный контекст из PR; пустой title/body reject'ится до dispatch;
+- непосредственно перед merge PR, paths, pause, native checks и fresh review
+  перечитываются; merge API получает exact `sha=expected_head_sha`.
+
+Процесс не поддерживает `FORCE_MERGE`, `update-branch`, произвольный repo/PR,
+issue close/delete или label mutation.
+
+### Frozen channels
+
+| Channel | Repository | PR | Base / head | Native | Issue | Paths |
+|---|---|---:|---|---|---:|---|
+| `fah-shell-1` | `fah-shell` | 1 | `main` / `manual/harness2-extraction-231` | `unit` | 231 | весь PR |
+| `fah-shell-2` | `fah-shell` | 2 | `main` / `manual/ab-analysis-extraction-231` | `unit` | 231 | весь PR |
+| `fah-docs-1` | `fah-docs` | 1 | `main` / `manual/docs-migration-230` | `docs` | 230 | весь PR |
+| `harness-work-8` | `harness-work` | 8 | `main` / `feat/provider-smoke` | `test` | 232 | весь PR |
+| `harness-work-9` | `harness-work` | 9 | `main` / `fix/test-user-request-ledger` | `test` | — (PR body) | ровно 6 файлов test-user dedup ledger |
+| `core-233` | `harness-core` | 233 | `main` / `manual/leaf-verify-manifests-230-231` | `test` | — | ровно `targets/fah-docs.yml`, `targets/fah-shell.yml`, `tests/test_targets.py` |
+| `core-238` | `harness-core` | 238 | `main` / `harness/issue-223` | `test` | 223 | ровно шесть файлов active-queue repair |
+| `fah-verify-1` | `fah-verify` | 1 | `main` / `manual/leaf-modes-230-231` | `test` | — | **disabled** до merge bridge |
+
+`fah-shell-2` намеренно требует `base_ref=main`: stacked PR на ветку PR #1
+должен быть сначала перестроен на `main`; после retarget нужен новый exact SHA
+и новый review.
+
+`harness-work-9` (test-user request ledger) не имеет owning issue: полный
+контекст задачи находится в PR body, поэтому title и body обязаны быть
+non-empty. Issue `#236` намеренно не используется — это blocked
+duplicate-quarantine marker, а не владелец задачи. Exact path-set проверен по
+фактическому diff `origin/main...085eb3149a8096d360844741b829acd9ab664f7b` и
+состоит ровно из:
+
+- `scripts/test_user.py`;
+- `scripts/test_user_requests.py`;
+- `tests/test_test_user.py`;
+- `tests/test_test_user_requests.py`;
+- `.github/workflows/test-user.yml`;
+- `docs/agent-guide.md`.
+
+### Операторские prerequisites / bootstrap limitations
+
+1. `fah-verify-1` disabled до тех пор, пока manual-channel bridge не merged и
+   reviewer в `fah-verify` не доступен live. Без этого любой active channel
+   завершится fail-closed на отсутствии fresh review.
+2. В `fah-manage-settings` нужны secrets `MANAGE_APP_ID`,
+   `MANAGE_APP_PRIVATE_KEY`, `REVIEWER_APP_ID`; reviewer и manager обязаны быть
+   разными App. `REVIEWER_APP_ID` должен совпадать с App, которым `fah-verify`
+   публикует `meta-review`.
+3. Нужна variable `HARNESS_OPERATOR` с login оператора. В manage-repo и в
+   каждом target-repo нужна `HARNESS_PAUSED` со значением `false` (или `true`
+   для явной остановки); отсутствие считается unknown и запрещает merge.
+4. Admin App должен быть установлен на `harness-core`, `harness-work`,
+   `fah-shell`, `fah-docs` и `fah-verify` и иметь фактические права на
+   merge/dispatch/read checks/variables. Token workflow ограничен этими
+   репозиториями.
+5. Оператор передаёт exact текущий 40-символьный SHA выбранного PR. Старый
+   SHA, форк, изменившийся head/ref/path или неполный PR-files list блокируют
+   merge.
+
+Live bootstrap и live merge не выполняются этой реализацией: workflow
+создаёт GitHub App installation token только на своём runner и не имеет права
+заменить UI-выдачу App permissions/secrets.
+
 ## Создание репо под задачу: `manage / repo-new`
 
 Workflow `.github/workflows/repo-new.yml` запускается только вручную. Инпуты:
@@ -377,7 +470,7 @@ app-permissions` и запишет результат в дневник.
 ## Локальная проверка
 
 ```bash
-python3 -m py_compile scripts/gh.py scripts/apply.py scripts/app_permissions.py scripts/repo_bootstrap.py scripts/spec_merge.py scripts/harness_edit_merge.py bootstrap/manifest_url.py
+python3 -m py_compile scripts/gh.py scripts/apply.py scripts/app_permissions.py scripts/repo_bootstrap.py scripts/spec_merge.py scripts/harness_edit_merge.py scripts/manual_dev_merge.py bootstrap/manifest_url.py
 python3 -m unittest discover -s tests
 python3 - <<'PY'
 from pathlib import Path
