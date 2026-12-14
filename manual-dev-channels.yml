@@ -17,9 +17,8 @@
 # Ни issue не закрывается, ни labels не меняются: этот процесс только
 # review+merge.
 #
-# fah-verify-1 намеренно disabled: manual-channel bridge/reviewer должен быть
-# уже merged и доступен в fah-verify. До этого любые active manual-channel
-# merges невозможны fail-closed.
+# Merged/superseded channels stay below as disabled (enabled: false)
+# audit records; they are not deleted.
 version: 1
 owner: free-autonomy-harness
 channels:
@@ -47,7 +46,8 @@ channels:
     allowed_paths: null
 
   fah-docs-1:
-    enabled: true
+    # Disabled: PR #1 closed, superseded by fah-docs-split2-c1..c7; kept for audit.
+    enabled: false
     repository: free-autonomy-harness/fah-docs
     base_ref: main
     head_ref: manual/docs-migration-230
@@ -198,7 +198,8 @@ channels:
       - tests/test_meta_review.py
 
   fah-verify-1:
-    enabled: true
+    # Disabled: PR #7 merged; kept for audit.
+    enabled: false
     repository: free-autonomy-harness/fah-verify
     base_ref: main
     # Default-branch reviewer recognises harness/issue-* as kernel mode;
@@ -265,7 +266,8 @@ channels:
       - tests/test_repo_bootstrap.py
 
   fah-manage-settings-operational-5:
-    enabled: true
+    # Disabled: PR #5 merged; kept for audit.
+    enabled: false
     repository: free-autonomy-harness/fah-manage-settings
     base_ref: main
     head_ref: manual/bootstrap-verify-reviewer

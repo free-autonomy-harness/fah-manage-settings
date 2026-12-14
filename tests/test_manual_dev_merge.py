@@ -416,6 +416,7 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual(POLICIES["fah-shell-2"].pr, 2)
         self.assertEqual(POLICIES["fah-shell-2"].base_ref, "main")
         self.assertIsNone(POLICIES["fah-shell-2"].issue)
+        self.assertFalse(POLICIES["fah-docs-1"].enabled)
         self.assertEqual(POLICIES["fah-docs-1"].native_checks, ("docs",))
         self.assertIsNone(POLICIES["fah-docs-1"].issue)
         self.assertEqual(POLICIES["harness-work-8"].pr, 8)
@@ -483,7 +484,7 @@ class ManifestTest(unittest.TestCase):
             POLICIES["fah-verify-legacy-6"].allowed_paths,
             ("scripts/meta_review.py", "tests/test_meta_review.py"),
         )
-        self.assertTrue(POLICIES["fah-verify-1"].enabled)
+        self.assertFalse(POLICIES["fah-verify-1"].enabled)
         self.assertEqual(POLICIES["fah-verify-1"].pr, 7)
         self.assertEqual(POLICIES["fah-verify-1"].head_ref, "harness/issue-2-manual-rebased")
         self.assertEqual(len(POLICIES["fah-verify-1"].allowed_paths or ()), 6)
@@ -554,7 +555,7 @@ class ManifestTest(unittest.TestCase):
             ),
         )
         operational = POLICIES["fah-manage-settings-operational-5"]
-        self.assertTrue(operational.enabled)
+        self.assertFalse(operational.enabled)
         self.assertEqual(operational.pr, 5)
         self.assertEqual(operational.head_ref, "manual/bootstrap-verify-reviewer")
         self.assertEqual(
