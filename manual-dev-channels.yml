@@ -30,8 +30,8 @@ channels:
     head_ref: manual/harness2-extraction-231
     pr: 1
     native_checks: [unit]
-    issue: 231
-    issue_repo: free-autonomy-harness/harness-core
+    issue: null
+    issue_repo: null
     allowed_paths: null
 
   fah-shell-2:
@@ -42,8 +42,8 @@ channels:
     head_ref: manual/ab-analysis-extraction-231
     pr: 2
     native_checks: [unit]
-    issue: 231
-    issue_repo: free-autonomy-harness/harness-core
+    issue: null
+    issue_repo: null
     allowed_paths: null
 
   fah-docs-1:
@@ -53,8 +53,8 @@ channels:
     head_ref: manual/docs-migration-230
     pr: 1
     native_checks: [docs]
-    issue: 230
-    issue_repo: free-autonomy-harness/harness-core
+    issue: null
+    issue_repo: null
     allowed_paths: null
 
   harness-work-8:
@@ -64,8 +64,8 @@ channels:
     head_ref: feat/provider-smoke
     pr: 8
     native_checks: [test]
-    issue: 232
-    issue_repo: free-autonomy-harness/harness-core
+    issue: null
+    issue_repo: null
     allowed_paths: null
 
   harness-work-9:
@@ -120,21 +120,161 @@ channels:
       - tests/test_dispatch_subissues.py
       - tests/test_health_closed_queue.py
 
-  fah-verify-1:
+  core-240:
+    enabled: true
+    repository: free-autonomy-harness/harness-core
+    base_ref: main
+    head_ref: fix/repo-template-fail-closed
+    pr: 240
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - scripts/dispatch.py
+      - scripts/repo_new.py
+      - tests/test_dispatch_triage.py
+      - tests/test_repo_new.py
+      - tests/test_target_register.py
+
+  core-239:
+    enabled: true
+    repository: free-autonomy-harness/harness-core
+    base_ref: main
+    head_ref: harness/issue-194
+    pr: 239
+    native_checks: [test]
+    issue: 194
+    issue_repo: free-autonomy-harness/harness-core
+    allowed_paths:
+      - .github/workflows/chronicle.yml
+      - .github/workflows/publish.yml
+      - .github/workflows/scaffold.yml
+      - deploy/scaffold.py
+      - publish/pr.py
+      - publish/revert.py
+      - publish/run.py
+      - scripts/chronicle.py
+      - scripts/common.py
+      - scripts/premerge_gate.py
+      - targets/core.yml
+      - tests/test_chronicle.py
+      - tests/test_flow.py
+      - tests/test_premerge_direct_review.py
+      - tests/test_premerge_gate.py
+      - tests/test_premerge_gate_integration.py
+      - tests/test_premerge_hardening_integration.py
+      - tests/test_publish.py
+      - tests/test_scaffold.py
+      - tests/test_update_branch.py
+
+  fah-verify-native-4:
     enabled: false
     repository: free-autonomy-harness/fah-verify
     base_ref: main
-    head_ref: manual/leaf-modes-230-231
+    head_ref: harness/issue-2-native
+    pr: 4
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - .github/workflows/meta-review.yml
+      - .github/workflows/verify.yml
+      - scripts/meta_review.py
+      - tests/test_immunity.py
+      - tests/test_meta_review.py
+      - tests/test_verify_workflow.py
+
+  fah-verify-legacy-6:
+    enabled: true
+    repository: free-autonomy-harness/fah-verify
+    base_ref: main
+    head_ref: harness/issue-2-legacy
+    pr: 6
+    native_checks: [test]
+    issue: 2
+    issue_repo: free-autonomy-harness/fah-verify
+    allowed_paths:
+      - scripts/meta_review.py
+      - tests/test_meta_review.py
+
+  fah-verify-1:
+    enabled: true
+    repository: free-autonomy-harness/fah-verify
+    base_ref: main
+    # Default-branch reviewer recognises harness/issue-* as kernel mode;
+    # candidate code never dispatches or certifies its own review.
+    head_ref: harness/issue-2-manual-rebased
+    pr: 7
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - .github/workflows/meta-review.yml
+      - review/manual_channel_review_prompt.md
+      - scripts/meta_review.py
+      - tests/test_immunity.py
+      - tests/test_meta_review.py
+      - tests/test_meta_review_workflow.py
+
+  oauth-worker-tool-1:
+    enabled: true
+    repository: free-autonomy-harness/oauth-worker-tool
+    base_ref: main
+    head_ref: feat/server-oauth-worker
     pr: 1
     native_checks: [test]
     issue: null
     issue_repo: null
-    # Policy зафиксирован, но канал останется disabled до merge bridge.
     allowed_paths:
-      - .github/workflows/meta-review.yml
-      - checks.yml
-      - review/manual_channel_review_prompt.md
-      - scripts/meta_review.py
-      - tests/test_meta_review.py
-      - tests/test_meta_review_workflow.py
-      - tests/test_profiles.py
+      - .github/workflows/ci.yml
+      - .gitignore
+      - README.md
+      - package.json
+      - test/worker.test.js
+      - worker.js
+      - wrangler.toml
+
+  fah-manage-settings-2:
+    enabled: true
+    repository: free-autonomy-harness/fah-manage-settings
+    base_ref: main
+    head_ref: fix/repo-template-fail-closed
+    pr: 2
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - .github/workflows/repo-new.yml
+      - README.md
+      - scripts/repo_bootstrap.py
+      - tests/test_repo_bootstrap.py
+
+  fah-manage-settings-operational-5:
+    enabled: true
+    repository: free-autonomy-harness/fah-manage-settings
+    base_ref: main
+    head_ref: manual/bootstrap-verify-reviewer
+    pr: 5
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - .github/workflows/manual-dev-merge.yml
+      - manual-dev-channels.yml
+      - scripts/manual_dev_merge.py
+      - tests/test_manual_dev_merge.py
+
+  core-241:
+    enabled: true
+    repository: free-autonomy-harness/harness-core
+    base_ref: main
+    head_ref: feat/verify-pr-producer
+    pr: 241
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - .github/workflows/verify-pr.yml
+      - scripts/verify_pr.py
+      - targets/core.yml
+      - tests/test_verify_pr.py

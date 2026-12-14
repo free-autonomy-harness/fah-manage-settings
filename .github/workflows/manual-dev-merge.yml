@@ -88,7 +88,7 @@ jobs:
 
       # Admin App token намеренно без permission-*: он должен сохранить все
       # реально выданные installation rights (Administration/Pull requests/
-      # Checks/Contents). repositories ограничивают token пятью frozen repos.
+      # Checks/Contents). repositories ограничивают token семью frozen repos.
       - name: Admin App token
         id: app
         uses: actions/create-github-app-token@v2
@@ -96,7 +96,7 @@ jobs:
           app-id: ${{ secrets.MANAGE_APP_ID }}
           private-key: ${{ secrets.MANAGE_APP_PRIVATE_KEY }}
           owner: ${{ github.repository_owner }}
-          repositories: harness-core,harness-work,fah-shell,fah-docs,fah-verify
+          repositories: harness-core,harness-work,fah-shell,fah-docs,fah-verify,oauth-worker-tool,fah-manage-settings
 
       - name: Merge manual-channel PR
         env:

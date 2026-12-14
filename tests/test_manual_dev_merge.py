@@ -88,6 +88,7 @@ class FakeGH:
         draft: bool = False,
         merged: bool = False,
         mergeable_state: str = "clean",
+        mergeable_state_after_dispatch: str | None = None,
         mergeable: bool | None = True,
         title: str = "manual channel PR",
         body: str = "Explicit frozen manual development change.",
@@ -122,6 +123,7 @@ class FakeGH:
         self.draft = draft
         self.merged = merged
         self.mergeable_state = mergeable_state
+        self.mergeable_state_after_dispatch = mergeable_state_after_dispatch
         self.mergeable = mergeable
         self.title = title
         self.body = body
@@ -161,6 +163,11 @@ class FakeGH:
         if self.native_after_dispatch is not None and self.dispatches:
             return self.native_after_dispatch
         return self.native_runs
+
+    def _current_mergeable_state(self) -> str:
+        if self.mergeable_state_after_dispatch is not None and self.dispatches:
+            return self.mergeable_state_after_dispatch
+        return self.mergeable_state
 
     def _current_review(self) -> list[dict]:
         out = list(self.review_runs)
@@ -225,7 +232,7 @@ class FakeGH:
                     "repo": {"full_name": self.base_repo},
                 },
                 "mergeable": self.mergeable,
-                "mergeable_state": self.mergeable_state,
+                "mergeable_state": self._current_mergeable_state(),
                 "changed_files": (
                     self.changed_files
                     if self.changed_files is not None
@@ -320,7 +327,15 @@ class ManifestTest(unittest.TestCase):
                 "harness-work-9",
                 "core-233",
                 "core-238",
+                "core-239",
+                "core-240",
+                "fah-verify-native-4",
+                "fah-verify-legacy-6",
                 "fah-verify-1",
+                "oauth-worker-tool-1",
+                "fah-manage-settings-2",
+                "fah-manage-settings-operational-5",
+                "core-241",
             },
         )
         self.assertTrue(POLICIES["fah-shell-1"].enabled)
@@ -328,15 +343,15 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual(POLICIES["fah-shell-1"].base_ref, "main")
         self.assertEqual(POLICIES["fah-shell-1"].pr, 1)
         self.assertEqual(POLICIES["fah-shell-1"].native_checks, ("unit",))
-        self.assertEqual(POLICIES["fah-shell-1"].issue, 231)
+        self.assertIsNone(POLICIES["fah-shell-1"].issue)
         self.assertEqual(POLICIES["fah-shell-2"].pr, 2)
         self.assertEqual(POLICIES["fah-shell-2"].base_ref, "main")
-        self.assertEqual(POLICIES["fah-shell-2"].issue, 231)
+        self.assertIsNone(POLICIES["fah-shell-2"].issue)
         self.assertEqual(POLICIES["fah-docs-1"].native_checks, ("docs",))
-        self.assertEqual(POLICIES["fah-docs-1"].issue, 230)
+        self.assertIsNone(POLICIES["fah-docs-1"].issue)
         self.assertEqual(POLICIES["harness-work-8"].pr, 8)
         self.assertEqual(POLICIES["harness-work-8"].native_checks, ("test",))
-        self.assertEqual(POLICIES["harness-work-8"].issue, 232)
+        self.assertIsNone(POLICIES["harness-work-8"].issue)
         self.assertTrue(POLICIES["harness-work-9"].enabled)
         self.assertEqual(
             POLICIES["harness-work-9"].repository,
@@ -381,24 +396,104 @@ class ManifestTest(unittest.TestCase):
             ),
         )
         self.assertEqual(POLICIES["core-238"].issue, 223)
-        self.assertFalse(POLICIES["fah-verify-1"].enabled)
+        self.assertEqual(POLICIES["core-239"].issue, 194)
+        self.assertEqual(POLICIES["core-239"].pr, 239)
+        self.assertEqual(POLICIES["core-239"].head_ref, "harness/issue-194")
+        self.assertEqual(len(POLICIES["core-239"].allowed_paths or ()), 20)
+        self.assertEqual(POLICIES["core-240"].pr, 240)
+        self.assertIsNone(POLICIES["core-240"].issue)
+        self.assertEqual(len(POLICIES["core-240"].allowed_paths or ()), 5)
+        self.assertFalse(POLICIES["fah-verify-native-4"].enabled)
+        self.assertEqual(POLICIES["fah-verify-native-4"].pr, 4)
+        self.assertEqual(POLICIES["fah-verify-native-4"].head_ref, "harness/issue-2-native")
+        self.assertEqual(len(POLICIES["fah-verify-native-4"].allowed_paths or ()), 6)
+        self.assertTrue(POLICIES["fah-verify-legacy-6"].enabled)
+        self.assertEqual(POLICIES["fah-verify-legacy-6"].pr, 6)
+        self.assertEqual(POLICIES["fah-verify-legacy-6"].issue, 2)
+        self.assertEqual(
+            POLICIES["fah-verify-legacy-6"].allowed_paths,
+            ("scripts/meta_review.py", "tests/test_meta_review.py"),
+        )
+        self.assertTrue(POLICIES["fah-verify-1"].enabled)
+        self.assertEqual(POLICIES["fah-verify-1"].pr, 7)
+        self.assertEqual(POLICIES["fah-verify-1"].head_ref, "harness/issue-2-manual-rebased")
+        self.assertEqual(len(POLICIES["fah-verify-1"].allowed_paths or ()), 6)
+        oauth = POLICIES["oauth-worker-tool-1"]
+        self.assertTrue(oauth.enabled)
+        self.assertEqual(
+            oauth.repository, "free-autonomy-harness/oauth-worker-tool"
+        )
+        self.assertEqual(oauth.base_ref, "main")
+        self.assertEqual(oauth.head_ref, "feat/server-oauth-worker")
+        self.assertEqual(oauth.pr, 1)
+        self.assertEqual(oauth.native_checks, ("test",))
+        self.assertIsNone(oauth.issue)
+        self.assertIsNone(oauth.issue_repo)
+        self.assertEqual(
+            oauth.allowed_paths,
+            (
+                ".github/workflows/ci.yml",
+                ".gitignore",
+                "README.md",
+                "package.json",
+                "test/worker.test.js",
+                "worker.js",
+                "wrangler.toml",
+            ),
+        )
+        manage_settings = POLICIES["fah-manage-settings-2"]
+        self.assertTrue(manage_settings.enabled)
+        self.assertEqual(
+            manage_settings.repository,
+            "free-autonomy-harness/fah-manage-settings",
+        )
+        self.assertEqual(manage_settings.base_ref, "main")
+        self.assertEqual(
+            manage_settings.head_ref, "fix/repo-template-fail-closed"
+        )
+        self.assertEqual(manage_settings.pr, 2)
+        self.assertEqual(manage_settings.native_checks, ("test",))
+        self.assertIsNone(manage_settings.issue)
+        self.assertIsNone(manage_settings.issue_repo)
+        self.assertEqual(
+            manage_settings.allowed_paths,
+            (
+                ".github/workflows/repo-new.yml",
+                "README.md",
+                "scripts/repo_bootstrap.py",
+                "tests/test_repo_bootstrap.py",
+            ),
+        )
+        operational = POLICIES["fah-manage-settings-operational-5"]
+        self.assertTrue(operational.enabled)
+        self.assertEqual(operational.pr, 5)
+        self.assertEqual(operational.head_ref, "manual/bootstrap-verify-reviewer")
+        self.assertEqual(
+            operational.allowed_paths,
+            (
+                ".github/workflows/manual-dev-merge.yml",
+                "manual-dev-channels.yml",
+                "scripts/manual_dev_merge.py",
+                "tests/test_manual_dev_merge.py",
+            ),
+        )
+        producer = POLICIES["core-241"]
+        self.assertTrue(producer.enabled)
+        self.assertEqual(producer.pr, 241)
+        self.assertEqual(producer.head_ref, "feat/verify-pr-producer")
+        self.assertEqual(
+            producer.allowed_paths,
+            (
+                ".github/workflows/verify-pr.yml",
+                "scripts/verify_pr.py",
+                "targets/core.yml",
+                "tests/test_verify_pr.py",
+            ),
+        )
 
-    def test_unknown_and_disabled_channels_are_rejected(self) -> None:
+    def test_unknown_channel_is_rejected(self) -> None:
         with self.assertRaises(mdm.ManualDevMergeError):
             mdm.get_channel(POLICIES, "does-not-exist")
-        with self.assertRaises(mdm.ManualDevMergeError):
-            mdm.get_channel(POLICIES, "fah-verify-1")
-
-        policy = POLICIES["fah-verify-1"]
-        gh = FakeGH(
-            policy=policy,
-            files=list(policy.allowed_paths or []),
-            native_runs=[native_run("test")],
-        )
-        with self.assertRaises(mdm.ManualDevMergeError):
-            merge(gh, policy=policy)
-        self.assertEqual(gh.dispatches, [])
-        self.assertEqual(gh.merge_calls, [])
 
     def test_manifest_rejects_unknown_and_missing_keys(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -425,7 +520,7 @@ class ManifestTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "policy.yml"
             raw = yaml.safe_load(MANIFEST.read_text(encoding="utf-8"))
-            raw["channels"]["fah-shell-1"]["issue_repo"] = None
+            raw["channels"]["core-238"]["issue_repo"] = None
             path.write_text(yaml.safe_dump(raw), encoding="utf-8")
             with self.assertRaises(mdm.ManualDevMergeError):
                 mdm.load_policy(path)
@@ -467,8 +562,13 @@ class HappyPathTest(unittest.TestCase):
         self.assertEqual(gh.labels, [])
 
     def test_manual_channel_dispatch_payload_has_issue_context(self) -> None:
-        gh = FakeGH()
-        merge(gh)
+        policy = POLICIES["core-238"]
+        gh = FakeGH(
+            policy=policy,
+            files=list(policy.allowed_paths or []),
+            native_runs=[native_run("test")],
+        )
+        merge(gh, policy=policy)
         path, payload = gh.dispatches[0]
         self.assertEqual(path, "/repos/free-autonomy-harness/fah-verify/dispatches")
         self.assertEqual(
@@ -476,13 +576,13 @@ class HappyPathTest(unittest.TestCase):
             {
                 "event_type": "meta-review",
                 "client_payload": {
-                    "repo": "free-autonomy-harness/fah-shell",
-                    "pr": 1,
+                    "repo": "free-autonomy-harness/harness-core",
+                    "pr": 238,
                     "head_sha": HEAD_SHA,
                     "mode": "manual-channel",
-                    "channel_id": "fah-shell-1",
+                    "channel_id": "core-238",
                     "issue_repo": "free-autonomy-harness/harness-core",
-                    "issue_number": 231,
+                    "issue_number": 223,
                 },
             },
         )
@@ -534,8 +634,14 @@ class IssueLessContextTest(unittest.TestCase):
         self.assertNotIn("issue_number", client)
 
     def test_issue_backed_channel_does_not_require_pr_body(self) -> None:
-        gh = FakeGH(body="")
-        self.assertTrue(merge(gh)["merged"])
+        policy = POLICIES["core-238"]
+        gh = FakeGH(
+            policy=policy,
+            body="",
+            files=list(policy.allowed_paths or []),
+            native_runs=[native_run("test")],
+        )
+        self.assertTrue(merge(gh, policy=policy)["merged"])
 
 
 class ScopeTest(unittest.TestCase):
@@ -593,6 +699,76 @@ class ScopeTest(unittest.TestCase):
                 with self.assertRaises(mdm.ManualDevMergeError):
                     merge(gh)
                 self.assertEqual(gh.merge_calls, [])
+
+
+class BlockedMergeableStateTest(unittest.TestCase):
+    """Initial `blocked` is allowed so the merger can dispatch fresh review."""
+
+    def test_initial_blocked_dispatches_fresh_review(self) -> None:
+        gh = FakeGH(mergeable_state="blocked", mergeable_state_after_dispatch="clean")
+        result = merge(gh)
+        self.assertTrue(result["merged"])
+        self.assertEqual(len(gh.dispatches), 1)
+        self.assertEqual(gh.dispatches[0][1]["client_payload"]["head_sha"], HEAD_SHA)
+        self.assertEqual(len(gh.merge_calls), 1)
+
+    def test_final_clean_merges_exact_sha_squash_without_force(self) -> None:
+        gh = FakeGH(mergeable_state="blocked", mergeable_state_after_dispatch="clean")
+        merge(gh)
+        self.assertEqual(len(gh.merge_calls), 1)
+        _path, payload = gh.merge_calls[0]
+        self.assertEqual(payload["sha"], HEAD_SHA)
+        self.assertEqual(payload["merge_method"], "squash")
+        self.assertNotIn("force", payload)
+        self.assertNotIn("FORCE", {str(key).upper() for key in payload})
+        self.assertNotIn("force", json.dumps(payload).casefold())
+
+    def test_final_blocked_never_merges(self) -> None:
+        for state in ("blocked", "dirty", "unknown"):
+            with self.subTest(state=state):
+                gh = FakeGH(
+                    mergeable_state="blocked",
+                    mergeable_state_after_dispatch=state,
+                )
+                with self.assertRaises(mdm.ManualDevMergeError):
+                    merge(gh)
+                self.assertEqual(len(gh.dispatches), 1)
+                self.assertEqual(gh.merge_calls, [])
+
+    def test_initial_dirty_unknown_or_unmergeable_never_dispatches(self) -> None:
+        for kwargs in (
+            {"mergeable_state": "dirty"},
+            {"mergeable_state": "unknown"},
+            {"mergeable_state": "blocked", "mergeable": False},
+            {"mergeable_state": "blocked", "mergeable": None},
+        ):
+            with self.subTest(kwargs=kwargs):
+                gh = FakeGH(**kwargs)
+                with self.assertRaises(mdm.ManualDevMergeError):
+                    merge(gh)
+                self.assertEqual(gh.dispatches, [])
+                self.assertEqual(gh.merge_calls, [])
+
+    def test_initial_clean_still_merges(self) -> None:
+        gh = FakeGH(mergeable_state="clean")
+        self.assertTrue(merge(gh)["merged"])
+        self.assertEqual(len(gh.merge_calls), 1)
+
+    def test_validate_pr_gate_depends_on_phase(self) -> None:
+        gh = FakeGH(mergeable_state="blocked")
+        pr = gh.get(f"/repos/{gh.policy.repository}/pulls/{gh.policy.pr}")
+        self.assertEqual(
+            mdm.validate_pr(pr, gh.policy, HEAD_SHA, allow_blocked=True)[0],
+            HEAD_SHA,
+        )
+        with self.assertRaises(mdm.ManualDevMergeError):
+            mdm.validate_pr(pr, gh.policy, HEAD_SHA)
+
+        # mergeable=false stays rejected even on the initial permissive pass.
+        gh = FakeGH(mergeable_state="blocked", mergeable=False)
+        pr = gh.get(f"/repos/{gh.policy.repository}/pulls/{gh.policy.pr}")
+        with self.assertRaises(mdm.ManualDevMergeError):
+            mdm.validate_pr(pr, gh.policy, HEAD_SHA, allow_blocked=True)
 
 
 class PathPolicyTest(unittest.TestCase):
@@ -955,7 +1131,16 @@ class WorkflowTest(unittest.TestCase):
         token = self._step(doc, "Admin App token")
         self.assertEqual(
             token["with"]["repositories"],
-            "harness-core,harness-work,fah-shell,fah-docs,fah-verify",
+            "harness-core,harness-work,fah-shell,fah-docs,fah-verify,"
+            "oauth-worker-tool,fah-manage-settings",
+        )
+        self.assertFalse(
+            [
+                key
+                for key in token["with"]
+                if str(key).startswith("permission-")
+            ],
+            "Admin App token не должен добавлять отдельные permission-* scopes",
         )
 
     def test_merge_step_uses_env_not_raw_input_interpolation(self) -> None:
