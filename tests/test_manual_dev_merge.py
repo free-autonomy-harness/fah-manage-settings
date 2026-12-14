@@ -388,6 +388,7 @@ class ManifestTest(unittest.TestCase):
                 "fah-verify-legacy-6",
                 "fah-verify-1",
                 "oauth-worker-tool-1",
+                "oauth-worker-tool-2",
                 "fah-manage-settings-2",
                 "fah-manage-settings-operational-5",
                 "core-241",
@@ -404,6 +405,7 @@ class ManifestTest(unittest.TestCase):
                 "harness-work-10",
                 "fah-verify-8",
                 "fah-manage-settings-7",
+                "fah-manage-settings-8",
             },
         )
         self.assertTrue(POLICIES["fah-shell-1"].enabled)
@@ -415,6 +417,7 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual(POLICIES["fah-shell-2"].pr, 2)
         self.assertEqual(POLICIES["fah-shell-2"].base_ref, "main")
         self.assertIsNone(POLICIES["fah-shell-2"].issue)
+        self.assertFalse(POLICIES["fah-docs-1"].enabled)
         self.assertEqual(POLICIES["fah-docs-1"].native_checks, ("docs",))
         self.assertIsNone(POLICIES["fah-docs-1"].issue)
         self.assertEqual(POLICIES["harness-work-8"].pr, 8)
@@ -482,7 +485,7 @@ class ManifestTest(unittest.TestCase):
             POLICIES["fah-verify-legacy-6"].allowed_paths,
             ("scripts/meta_review.py", "tests/test_meta_review.py"),
         )
-        self.assertTrue(POLICIES["fah-verify-1"].enabled)
+        self.assertFalse(POLICIES["fah-verify-1"].enabled)
         self.assertEqual(POLICIES["fah-verify-1"].pr, 7)
         self.assertEqual(POLICIES["fah-verify-1"].head_ref, "harness/issue-2-manual-rebased")
         self.assertEqual(len(POLICIES["fah-verify-1"].allowed_paths or ()), 6)
@@ -506,6 +509,26 @@ class ManifestTest(unittest.TestCase):
                 "package.json",
                 "test/worker.test.js",
                 "worker.js",
+                "wrangler.toml",
+            ),
+        )
+        oauth2 = POLICIES["oauth-worker-tool-2"]
+        self.assertTrue(oauth2.enabled)
+        self.assertEqual(
+            oauth2.repository, "free-autonomy-harness/oauth-worker-tool"
+        )
+        self.assertEqual(oauth2.base_ref, "main")
+        self.assertEqual(oauth2.head_ref, "feat/deploy-hardening-rebased")
+        self.assertEqual(oauth2.pr, 3)
+        self.assertEqual(oauth2.native_checks, ("test",))
+        self.assertIsNone(oauth2.issue)
+        self.assertIsNone(oauth2.issue_repo)
+        self.assertEqual(
+            oauth2.allowed_paths,
+            (
+                ".github/workflows/ci.yml",
+                "README.md",
+                "test/config.test.js",
                 "wrangler.toml",
             ),
         )
@@ -533,7 +556,7 @@ class ManifestTest(unittest.TestCase):
             ),
         )
         operational = POLICIES["fah-manage-settings-operational-5"]
-        self.assertTrue(operational.enabled)
+        self.assertFalse(operational.enabled)
         self.assertEqual(operational.pr, 5)
         self.assertEqual(operational.head_ref, "manual/bootstrap-verify-reviewer")
         self.assertEqual(
@@ -584,7 +607,7 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual(len(memory.allowed_paths or ()), 11)
         docs_heads = {
             1: "split2/c1-guides-a",
-            2: "split2/c2-guides-b",
+            2: "split2/c2-on-main",
             3: "split2/c3-capabilities-a",
             4: "split2/c4-capabilities-b",
             5: "split2/c5-runbook-a",
@@ -596,7 +619,8 @@ class ManifestTest(unittest.TestCase):
             self.assertTrue(chunk.enabled)
             self.assertEqual(chunk.repository, "free-autonomy-harness/fah-docs")
             self.assertEqual(chunk.base_ref, "main")
-            self.assertEqual(chunk.pr, index + 1)
+            # C2 was rebased onto main and recreated as PR #9 (old stacked #3 closed).
+            self.assertEqual(chunk.pr, 9 if index == 2 else index + 1)
             self.assertEqual(chunk.head_ref, head_ref)
             self.assertEqual(
                 chunk.native_checks, ("docs",) if index == 7 else ("test",)
@@ -647,7 +671,7 @@ class ManifestTest(unittest.TestCase):
         truncation = POLICIES["fah-verify-8"]
         self.assertTrue(truncation.enabled)
         self.assertEqual(truncation.pr, 8)
-        self.assertEqual(len(truncation.allowed_paths or ()), 11)
+        self.assertEqual(len(truncation.allowed_paths or ()), 8)
         self.assertIn("scripts/meta_review.py", truncation.allowed_paths or ())
         policy_self = POLICIES["fah-manage-settings-7"]
         self.assertTrue(policy_self.enabled)
@@ -656,6 +680,16 @@ class ManifestTest(unittest.TestCase):
             policy_self.allowed_paths,
             ("manual-dev-channels.yml", "tests/test_manual_dev_merge.py"),
         )
+        policy_self8 = POLICIES["fah-manage-settings-8"]
+        self.assertTrue(policy_self8.enabled)
+        self.assertEqual(policy_self8.pr, 8)
+        self.assertEqual(
+            policy_self8.allowed_paths,
+            ("manual-dev-channels.yml", "tests/test_manual_dev_merge.py"),
+        )
+        self.assertFalse(POLICIES["fah-verify-1"].enabled)
+        self.assertFalse(POLICIES["fah-manage-settings-operational-5"].enabled)
+        self.assertFalse(POLICIES["fah-docs-1"].enabled)
         self.assertEqual(
             POLICIES["fah-docs-split2-c2"].allowed_paths,
             (
