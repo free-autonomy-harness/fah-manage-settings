@@ -339,15 +339,15 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual(POLICIES["fah-shell-1"].base_ref, "main")
         self.assertEqual(POLICIES["fah-shell-1"].pr, 1)
         self.assertEqual(POLICIES["fah-shell-1"].native_checks, ("unit",))
-        self.assertEqual(POLICIES["fah-shell-1"].issue, 231)
+        self.assertIsNone(POLICIES["fah-shell-1"].issue)
         self.assertEqual(POLICIES["fah-shell-2"].pr, 2)
         self.assertEqual(POLICIES["fah-shell-2"].base_ref, "main")
-        self.assertEqual(POLICIES["fah-shell-2"].issue, 231)
+        self.assertIsNone(POLICIES["fah-shell-2"].issue)
         self.assertEqual(POLICIES["fah-docs-1"].native_checks, ("docs",))
-        self.assertEqual(POLICIES["fah-docs-1"].issue, 230)
+        self.assertIsNone(POLICIES["fah-docs-1"].issue)
         self.assertEqual(POLICIES["harness-work-8"].pr, 8)
         self.assertEqual(POLICIES["harness-work-8"].native_checks, ("test",))
-        self.assertEqual(POLICIES["harness-work-8"].issue, 232)
+        self.assertIsNone(POLICIES["harness-work-8"].issue)
         self.assertTrue(POLICIES["harness-work-9"].enabled)
         self.assertEqual(
             POLICIES["harness-work-9"].repository,
@@ -460,7 +460,7 @@ class ManifestTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "policy.yml"
             raw = yaml.safe_load(MANIFEST.read_text(encoding="utf-8"))
-            raw["channels"]["fah-shell-1"]["issue_repo"] = None
+            raw["channels"]["core-238"]["issue_repo"] = None
             path.write_text(yaml.safe_dump(raw), encoding="utf-8")
             with self.assertRaises(mdm.ManualDevMergeError):
                 mdm.load_policy(path)
@@ -502,8 +502,13 @@ class HappyPathTest(unittest.TestCase):
         self.assertEqual(gh.labels, [])
 
     def test_manual_channel_dispatch_payload_has_issue_context(self) -> None:
-        gh = FakeGH()
-        merge(gh)
+        policy = POLICIES["core-238"]
+        gh = FakeGH(
+            policy=policy,
+            files=list(policy.allowed_paths or []),
+            native_runs=[native_run("test")],
+        )
+        merge(gh, policy=policy)
         path, payload = gh.dispatches[0]
         self.assertEqual(path, "/repos/free-autonomy-harness/fah-verify/dispatches")
         self.assertEqual(
@@ -511,13 +516,13 @@ class HappyPathTest(unittest.TestCase):
             {
                 "event_type": "meta-review",
                 "client_payload": {
-                    "repo": "free-autonomy-harness/fah-shell",
-                    "pr": 1,
+                    "repo": "free-autonomy-harness/harness-core",
+                    "pr": 238,
                     "head_sha": HEAD_SHA,
                     "mode": "manual-channel",
-                    "channel_id": "fah-shell-1",
+                    "channel_id": "core-238",
                     "issue_repo": "free-autonomy-harness/harness-core",
-                    "issue_number": 231,
+                    "issue_number": 223,
                 },
             },
         )
@@ -569,8 +574,14 @@ class IssueLessContextTest(unittest.TestCase):
         self.assertNotIn("issue_number", client)
 
     def test_issue_backed_channel_does_not_require_pr_body(self) -> None:
-        gh = FakeGH(body="")
-        self.assertTrue(merge(gh)["merged"])
+        policy = POLICIES["core-238"]
+        gh = FakeGH(
+            policy=policy,
+            body="",
+            files=list(policy.allowed_paths or []),
+            native_runs=[native_run("test")],
+        )
+        self.assertTrue(merge(gh, policy=policy)["merged"])
 
 
 class ScopeTest(unittest.TestCase):

@@ -30,8 +30,8 @@ channels:
     head_ref: manual/harness2-extraction-231
     pr: 1
     native_checks: [unit]
-    issue: 231
-    issue_repo: free-autonomy-harness/harness-core
+    issue: null
+    issue_repo: null
     allowed_paths: null
 
   fah-shell-2:
@@ -42,8 +42,8 @@ channels:
     head_ref: manual/ab-analysis-extraction-231
     pr: 2
     native_checks: [unit]
-    issue: 231
-    issue_repo: free-autonomy-harness/harness-core
+    issue: null
+    issue_repo: null
     allowed_paths: null
 
   fah-docs-1:
@@ -53,8 +53,8 @@ channels:
     head_ref: manual/docs-migration-230
     pr: 1
     native_checks: [docs]
-    issue: 230
-    issue_repo: free-autonomy-harness/harness-core
+    issue: null
+    issue_repo: null
     allowed_paths: null
 
   harness-work-8:
@@ -64,8 +64,8 @@ channels:
     head_ref: feat/provider-smoke
     pr: 8
     native_checks: [test]
-    issue: 232
-    issue_repo: free-autonomy-harness/harness-core
+    issue: null
+    issue_repo: null
     allowed_paths: null
 
   harness-work-9:
