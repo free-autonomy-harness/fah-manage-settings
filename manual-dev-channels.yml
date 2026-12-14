@@ -197,8 +197,6 @@ channels:
     issue_repo: null
     allowed_paths:
       - .github/workflows/meta-review.yml
-      - README.md
-      - docs/agent-guide.md
       - review/manual_channel_review_prompt.md
       - scripts/meta_review.py
       - tests/test_immunity.py

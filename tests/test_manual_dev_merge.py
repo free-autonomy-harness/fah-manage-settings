@@ -407,7 +407,7 @@ class ManifestTest(unittest.TestCase):
         self.assertTrue(POLICIES["fah-verify-1"].enabled)
         self.assertEqual(POLICIES["fah-verify-1"].pr, 5)
         self.assertEqual(POLICIES["fah-verify-1"].head_ref, "harness/issue-2-manual")
-        self.assertEqual(len(POLICIES["fah-verify-1"].allowed_paths or ()), 8)
+        self.assertEqual(len(POLICIES["fah-verify-1"].allowed_paths or ()), 6)
         oauth = POLICIES["oauth-worker-tool-1"]
         self.assertTrue(oauth.enabled)
         self.assertEqual(
