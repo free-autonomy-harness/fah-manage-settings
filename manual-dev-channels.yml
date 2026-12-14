@@ -32,7 +32,8 @@ version: 1
 owner: free-autonomy-harness
 channels:
   fah-shell-1:
-    enabled: true
+    # Disabled: PR merged/closed 1; kept for audit.
+    enabled: false
     repository: free-autonomy-harness/fah-shell
     base_ref: main
     head_ref: manual/harness2-extraction-231
@@ -43,7 +44,8 @@ channels:
     allowed_paths: null
 
   fah-shell-2:
-    enabled: true
+    # Disabled: PR merged/closed 2; kept for audit.
+    enabled: false
     # PR #2. base_ref=main: пока PR stacked на PR #1, merger отказывает.
     repository: free-autonomy-harness/fah-shell
     base_ref: main
@@ -67,7 +69,8 @@ channels:
     allowed_paths: null
 
   harness-work-8:
-    enabled: true
+    # Disabled: PR merged/closed 8; kept for audit.
+    enabled: false
     repository: free-autonomy-harness/harness-work
     base_ref: main
     head_ref: feat/provider-smoke
@@ -78,7 +81,8 @@ channels:
     allowed_paths: null
 
   harness-work-9:
-    enabled: true
+    # Disabled: PR merged/closed 9; kept for audit.
+    enabled: false
     repository: free-autonomy-harness/harness-work
     base_ref: main
     head_ref: fix/test-user-request-ledger
@@ -112,7 +116,8 @@ channels:
       - tests/test_targets.py
 
   core-238:
-    enabled: true
+    # Disabled: PR merged/closed 238; kept for audit.
+    enabled: false
     repository: free-autonomy-harness/harness-core
     base_ref: main
     head_ref: harness/issue-223
@@ -130,7 +135,8 @@ channels:
       - tests/test_health_closed_queue.py
 
   core-240:
-    enabled: true
+    # Disabled: PR merged/closed 240; kept for audit.
+    enabled: false
     repository: free-autonomy-harness/harness-core
     base_ref: main
     head_ref: fix/repo-template-fail-closed
@@ -197,7 +203,8 @@ channels:
       - tests/test_verify_workflow.py
 
   fah-verify-legacy-6:
-    enabled: true
+    # Disabled: PR merged/closed 6; kept for audit.
+    enabled: false
     repository: free-autonomy-harness/fah-verify
     base_ref: main
     head_ref: harness/issue-2-legacy
@@ -230,7 +237,8 @@ channels:
       - tests/test_meta_review_workflow.py
 
   oauth-worker-tool-1:
-    enabled: true
+    # Disabled: PR merged/closed 1; kept for audit.
+    enabled: false
     repository: free-autonomy-harness/oauth-worker-tool
     base_ref: main
     head_ref: feat/server-oauth-worker
@@ -248,7 +256,8 @@ channels:
       - wrangler.toml
 
   oauth-worker-tool-2:
-    enabled: true
+    # Disabled: PR merged/closed 3; kept for audit.
+    enabled: false
     repository: free-autonomy-harness/oauth-worker-tool
     base_ref: main
     head_ref: feat/deploy-hardening-rebased
@@ -263,7 +272,8 @@ channels:
       - wrangler.toml
 
   fah-manage-settings-2:
-    enabled: true
+    # Disabled: PR merged/closed 2; kept for audit.
+    enabled: false
     repository: free-autonomy-harness/fah-manage-settings
     base_ref: main
     head_ref: fix/repo-template-fail-closed
@@ -294,7 +304,8 @@ channels:
       - tests/test_manual_dev_merge.py
 
   core-241:
-    enabled: true
+    # Disabled: PR merged/closed 241; kept for audit.
+    enabled: false
     repository: free-autonomy-harness/harness-core
     base_ref: main
     head_ref: feat/verify-pr-producer
@@ -324,7 +335,8 @@ channels:
       - tests/test_manual_dev_merge.py
 
   fah-shell-memory-3:
-    enabled: true
+    # Disabled: PR merged/closed 3; kept for audit.
+    enabled: false
     repository: free-autonomy-harness/fah-shell
     base_ref: main
     head_ref: manual/memory-rebased-real
@@ -346,7 +358,8 @@ channels:
       - tests/test_structured_memory.py
 
   fah-docs-split2-c1:
-    enabled: true
+    # Disabled: PR merged/closed 2; kept for audit.
+    enabled: false
     repository: free-autonomy-harness/fah-docs
     base_ref: main
     head_ref: split2/c1-guides-a
@@ -364,7 +377,8 @@ channels:
       - guides/spec-flow.md
 
   fah-docs-split2-c2:
-    enabled: true
+    # Disabled: PR merged/closed 9; kept for audit.
+    enabled: false
     repository: free-autonomy-harness/fah-docs
     base_ref: main
     head_ref: split2/c2-on-main
@@ -378,7 +392,8 @@ channels:
       - operations/operations.md
 
   fah-docs-split2-c3:
-    enabled: true
+    # Disabled: PR merged/closed 11; kept for audit.
+    enabled: false
     repository: free-autonomy-harness/fah-docs
     base_ref: main
     head_ref: split2/c3-final
@@ -390,7 +405,8 @@ channels:
       - guides/CAPABILITIES.md
 
   fah-docs-split2-c4:
-    enabled: true
+    # Disabled: PR merged/closed 12; kept for audit.
+    enabled: false
     repository: free-autonomy-harness/fah-docs
     base_ref: main
     head_ref: split2/c4-final
@@ -402,7 +418,8 @@ channels:
       - guides/CAPABILITIES.md
 
   fah-docs-split2-c5:
-    enabled: true
+    # Disabled: PR merged/closed 13; kept for audit.
+    enabled: false
     repository: free-autonomy-harness/fah-docs
     base_ref: main
     head_ref: split2/c5-final
@@ -414,7 +431,8 @@ channels:
       - runbooks/operator-runbook.md
 
   fah-docs-split2-c6:
-    enabled: true
+    # Disabled: PR merged/closed 7; kept for audit.
+    enabled: false
     repository: free-autonomy-harness/fah-docs
     base_ref: main
     head_ref: split2/c6-runbook-b
@@ -426,7 +444,8 @@ channels:
       - runbooks/operator-runbook.md
 
   fah-docs-split2-c7:
-    enabled: true
+    # Disabled: stacked base; re-enable after C7 recreated on main.
+    enabled: false
     repository: free-autonomy-harness/fah-docs
     base_ref: main
     head_ref: split2/c7-tooling
@@ -443,7 +462,8 @@ channels:
       - tests/test_check_docs.py
 
   fah-shell-labcheck-4:
-    enabled: true
+    # Disabled: PR merged/closed 4; kept for audit.
+    enabled: false
     repository: free-autonomy-harness/fah-shell
     base_ref: main
     head_ref: fix/lab-check-judge-env
@@ -458,7 +478,8 @@ channels:
       - tests/test_harness2_lab_workflow.py
 
   harness-work-10:
-    enabled: true
+    # Disabled: PR merged/closed 10; kept for audit.
+    enabled: false
     repository: free-autonomy-harness/harness-work
     base_ref: main
     head_ref: fix/agent-gitleaks-diff-only
@@ -472,7 +493,8 @@ channels:
       - tests/test_gitleaks_gate.py
 
   fah-verify-8:
-    enabled: true
+    # Disabled: PR merged/closed 8; kept for audit.
+    enabled: false
     repository: free-autonomy-harness/fah-verify
     base_ref: main
     head_ref: fix/verify-truncation
@@ -491,7 +513,8 @@ channels:
       - tests/test_meta_review.py
 
   fah-manage-settings-7:
-    enabled: true
+    # Disabled: PR merged/closed 7; kept for audit.
+    enabled: false
     repository: free-autonomy-harness/fah-manage-settings
     base_ref: main
     head_ref: chore/policy-memory-docs
@@ -504,7 +527,8 @@ channels:
       - tests/test_manual_dev_merge.py
 
   fah-manage-settings-8:
-    enabled: true
+    # Disabled: PR merged/closed 8; kept for audit.
+    enabled: false
     repository: free-autonomy-harness/fah-manage-settings
     base_ref: main
     head_ref: chore/policy-oauth-verify-budget
@@ -517,7 +541,8 @@ channels:
       - tests/test_manual_dev_merge.py
 
   fah-shell-memory-part1:
-    enabled: true
+    # Disabled: PR merged/closed 5; kept for audit.
+    enabled: false
     repository: free-autonomy-harness/fah-shell
     base_ref: main
     head_ref: manual/memory-part1-rebased
@@ -534,7 +559,8 @@ channels:
       - scripts/structured_memory.py
 
   fah-manage-settings-9:
-    enabled: true
+    # Disabled: PR merged/closed 9; kept for audit.
+    enabled: false
     repository: free-autonomy-harness/fah-manage-settings
     base_ref: main
     head_ref: chore/policy-memory-split
@@ -547,7 +573,8 @@ channels:
       - tests/test_manual_dev_merge.py
 
   fah-verify-budget:
-    enabled: true
+    # Disabled: PR merged/closed 9; kept for audit.
+    enabled: false
     repository: free-autonomy-harness/fah-verify
     base_ref: main
     head_ref: fix/verify-budget-final
@@ -562,7 +589,8 @@ channels:
       - tests/test_meta_review.py
 
   fah-manage-settings-10:
-    enabled: true
+    # Disabled: PR merged/closed 11; kept for audit.
+    enabled: false
     repository: free-autonomy-harness/fah-manage-settings
     base_ref: main
     head_ref: chore/policy-c3-budget-final
@@ -575,7 +603,8 @@ channels:
       - tests/test_manual_dev_merge.py
 
   fah-shell-memory-a:
-    enabled: true
+    # Disabled: PR merged/closed 7; kept for audit.
+    enabled: false
     repository: free-autonomy-harness/fah-shell
     base_ref: main
     head_ref: manual/memory-a-structured
@@ -591,7 +620,8 @@ channels:
       - tests/test_structured_memory.py
 
   harness-work-11:
-    enabled: true
+    # Disabled: PR merged/closed 11; kept for audit.
+    enabled: false
     repository: free-autonomy-harness/harness-work
     base_ref: main
     head_ref: fix/test-user-concurrency-rebased
@@ -605,7 +635,8 @@ channels:
       - tests/test_test_user_requests.py
 
   fah-manage-settings-12:
-    enabled: true
+    # Disabled: PR merged/closed 12; kept for audit.
+    enabled: false
     repository: free-autonomy-harness/fah-manage-settings
     base_ref: main
     head_ref: chore/policy-memory-testuser-final
@@ -618,7 +649,8 @@ channels:
       - tests/test_manual_dev_merge.py
 
   fah-manage-settings-13:
-    enabled: true
+    # Disabled: PR merged/closed 13; kept for audit.
+    enabled: false
     repository: free-autonomy-harness/fah-manage-settings
     base_ref: main
     head_ref: chore/policy-docs-c4
@@ -631,7 +663,8 @@ channels:
       - tests/test_manual_dev_merge.py
 
   fah-manage-settings-14:
-    enabled: true
+    # Disabled: PR merged/closed 14; kept for audit.
+    enabled: false
     repository: free-autonomy-harness/fah-manage-settings
     base_ref: main
     head_ref: chore/policy-docs-c5
@@ -644,7 +677,8 @@ channels:
       - tests/test_manual_dev_merge.py
 
   fah-shell-memory-b:
-    enabled: true
+    # Disabled: PR merged/closed 10; kept for audit.
+    enabled: false
     repository: free-autonomy-harness/fah-shell
     base_ref: main
     head_ref: manual/memory-b-rebased2
@@ -659,7 +693,8 @@ channels:
       - tests/test_publish_lessons.py
 
   fah-shell-memory-c:
-    enabled: true
+    # Disabled: PR merged/closed 11; kept for audit.
+    enabled: false
     repository: free-autonomy-harness/fah-shell
     base_ref: main
     head_ref: manual/memory-c-rebased2
@@ -679,7 +714,8 @@ channels:
       - tests/test_publish_lessons.py
 
   fah-manage-settings-16:
-    enabled: true
+    # Disabled: PR merged/closed 16; kept for audit.
+    enabled: false
     repository: free-autonomy-harness/fah-manage-settings
     base_ref: main
     head_ref: chore/policy-memory-bc
@@ -783,7 +819,8 @@ channels:
       - tests/test_chronicle.py
 
   core-253:
-    enabled: true
+    # Disabled: PR merged/closed 253; kept for audit.
+    enabled: false
     repository: free-autonomy-harness/harness-core
     base_ref: main
     head_ref: fix/target-bridge-cleanup
@@ -800,7 +837,8 @@ channels:
       - tests/test_target_register.py
 
   core-254:
-    enabled: true
+    # Disabled: PR merged/closed 254; kept for audit.
+    enabled: false
     repository: free-autonomy-harness/harness-core
     base_ref: main
     head_ref: fix/ab-report-quality-followup
@@ -932,7 +970,8 @@ channels:
   fah-docs-15:
     # C6 final; the older fah-docs-split2-c6 channel (PR 7) points at a
     # closed PR and stays as an audit record.
-    enabled: true
+    # Disabled: PR merged/closed 15; kept for audit.
+    enabled: false
     repository: free-autonomy-harness/fah-docs
     base_ref: main
     head_ref: split2/c6-final
@@ -1022,7 +1061,8 @@ channels:
       - tests/test_test_user.py
 
   fah-manage-settings-18:
-    enabled: true
+    # Disabled: PR merged/closed 18; kept for audit.
+    enabled: false
     repository: free-autonomy-harness/fah-manage-settings
     base_ref: main
     head_ref: chore/policy-batch2
@@ -1035,7 +1075,8 @@ channels:
       - tests/test_manual_dev_merge.py
 
   fah-manage-settings-19:
-    enabled: true
+    # Disabled: PR merged/closed 19; kept for audit.
+    enabled: false
     repository: free-autonomy-harness/fah-manage-settings
     base_ref: main
     head_ref: chore/policy-shell11-6paths
