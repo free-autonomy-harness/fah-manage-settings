@@ -729,6 +729,13 @@ class ManifestTest(unittest.TestCase):
             policy_self.allowed_paths,
             ("manual-dev-channels.yml", "tests/test_manual_dev_merge.py"),
         )
+        policy_self13 = POLICIES["fah-manage-settings-13"]
+        self.assertTrue(policy_self13.enabled)
+        self.assertEqual(policy_self13.pr, 13)
+        self.assertEqual(
+            policy_self13.allowed_paths,
+            ("manual-dev-channels.yml", "tests/test_manual_dev_merge.py"),
+        )
         policy_self8 = POLICIES["fah-manage-settings-8"]
         self.assertTrue(policy_self8.enabled)
         self.assertEqual(policy_self8.pr, 8)
