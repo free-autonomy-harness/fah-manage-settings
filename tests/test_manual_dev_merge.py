@@ -415,6 +415,9 @@ class ManifestTest(unittest.TestCase):
                 "fah-shell-memory-a",
                 "harness-work-11",
                 "fah-manage-settings-12",
+                "fah-shell-memory-b",
+                "fah-shell-memory-c",
+                "fah-manage-settings-16",
             },
         )
         self.assertTrue(POLICIES["fah-shell-1"].enabled)
@@ -657,6 +660,58 @@ class ManifestTest(unittest.TestCase):
             ),
         )
         self.assertEqual(len(memory_a.allowed_paths or ()), 5)
+        memory_b = POLICIES["fah-shell-memory-b"]
+        self.assertTrue(memory_b.enabled)
+        self.assertEqual(memory_b.repository, "free-autonomy-harness/fah-shell")
+        self.assertEqual(memory_b.base_ref, "main")
+        self.assertEqual(memory_b.pr, 10)
+        self.assertEqual(memory_b.head_ref, "manual/memory-b-rebased2")
+        self.assertEqual(memory_b.native_checks, ("unit",))
+        self.assertIsNone(memory_b.issue)
+        self.assertIsNone(memory_b.issue_repo)
+        self.assertEqual(
+            memory_b.allowed_paths,
+            (
+                "scripts/extract_lesson.py",
+                "scripts/publish_lessons.py",
+                "tests/test_extract_lesson.py",
+                "tests/test_publish_lessons.py",
+            ),
+        )
+        self.assertEqual(len(memory_b.allowed_paths or ()), 4)
+        memory_c = POLICIES["fah-shell-memory-c"]
+        self.assertTrue(memory_c.enabled)
+        self.assertEqual(memory_c.repository, "free-autonomy-harness/fah-shell")
+        self.assertEqual(memory_c.base_ref, "main")
+        self.assertEqual(memory_c.pr, 11)
+        self.assertEqual(memory_c.head_ref, "manual/memory-c-rebased2")
+        self.assertEqual(memory_c.native_checks, ("unit",))
+        self.assertIsNone(memory_c.issue)
+        self.assertIsNone(memory_c.issue_repo)
+        self.assertEqual(
+            memory_c.allowed_paths,
+            (
+                ".github/workflows/memory-facts.yml",
+                "tests/test_memory_workflow.py",
+            ),
+        )
+        self.assertEqual(len(memory_c.allowed_paths or ()), 2)
+        policy_self16 = POLICIES["fah-manage-settings-16"]
+        self.assertTrue(policy_self16.enabled)
+        self.assertEqual(
+            policy_self16.repository,
+            "free-autonomy-harness/fah-manage-settings",
+        )
+        self.assertEqual(policy_self16.base_ref, "main")
+        self.assertEqual(policy_self16.head_ref, "chore/policy-memory-bc")
+        self.assertEqual(policy_self16.pr, 16)
+        self.assertEqual(policy_self16.native_checks, ("test",))
+        self.assertIsNone(policy_self16.issue)
+        self.assertIsNone(policy_self16.issue_repo)
+        self.assertEqual(
+            policy_self16.allowed_paths,
+            ("manual-dev-channels.yml", "tests/test_manual_dev_merge.py"),
+        )
         docs_heads = {
             1: "split2/c1-guides-a",
             2: "split2/c2-on-main",
