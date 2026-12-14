@@ -330,6 +330,7 @@ class ManifestTest(unittest.TestCase):
                 "core-239",
                 "core-240",
                 "fah-verify-native-4",
+                "fah-verify-legacy-6",
                 "fah-verify-1",
                 "oauth-worker-tool-1",
                 "fah-manage-settings-2",
@@ -405,6 +406,13 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual(POLICIES["fah-verify-native-4"].pr, 4)
         self.assertEqual(POLICIES["fah-verify-native-4"].head_ref, "harness/issue-2-native")
         self.assertEqual(len(POLICIES["fah-verify-native-4"].allowed_paths or ()), 6)
+        self.assertTrue(POLICIES["fah-verify-legacy-6"].enabled)
+        self.assertEqual(POLICIES["fah-verify-legacy-6"].pr, 6)
+        self.assertEqual(POLICIES["fah-verify-legacy-6"].issue, 2)
+        self.assertEqual(
+            POLICIES["fah-verify-legacy-6"].allowed_paths,
+            ("scripts/meta_review.py", "tests/test_meta_review.py"),
+        )
         self.assertTrue(POLICIES["fah-verify-1"].enabled)
         self.assertEqual(POLICIES["fah-verify-1"].pr, 5)
         self.assertEqual(POLICIES["fah-verify-1"].head_ref, "harness/issue-2-manual")

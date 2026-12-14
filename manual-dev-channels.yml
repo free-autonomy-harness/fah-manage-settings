@@ -184,6 +184,19 @@ channels:
       - tests/test_meta_review.py
       - tests/test_verify_workflow.py
 
+  fah-verify-legacy-6:
+    enabled: true
+    repository: free-autonomy-harness/fah-verify
+    base_ref: main
+    head_ref: harness/issue-2-legacy
+    pr: 6
+    native_checks: [test]
+    issue: 2
+    issue_repo: free-autonomy-harness/fah-verify
+    allowed_paths:
+      - scripts/meta_review.py
+      - tests/test_meta_review.py
+
   fah-verify-1:
     enabled: true
     repository: free-autonomy-harness/fah-verify
