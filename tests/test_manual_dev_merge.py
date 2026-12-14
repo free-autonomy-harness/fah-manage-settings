@@ -329,6 +329,7 @@ class ManifestTest(unittest.TestCase):
                 "core-238",
                 "core-239",
                 "core-240",
+                "fah-verify-native-4",
                 "fah-verify-1",
                 "oauth-worker-tool-1",
             },
@@ -398,6 +399,10 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual(POLICIES["core-240"].pr, 240)
         self.assertIsNone(POLICIES["core-240"].issue)
         self.assertEqual(len(POLICIES["core-240"].allowed_paths or ()), 5)
+        self.assertTrue(POLICIES["fah-verify-native-4"].enabled)
+        self.assertEqual(POLICIES["fah-verify-native-4"].pr, 4)
+        self.assertEqual(POLICIES["fah-verify-native-4"].head_ref, "harness/issue-2-native")
+        self.assertEqual(len(POLICIES["fah-verify-native-4"].allowed_paths or ()), 6)
         self.assertTrue(POLICIES["fah-verify-1"].enabled)
         self.assertEqual(POLICIES["fah-verify-1"].pr, 3)
         self.assertEqual(POLICIES["fah-verify-1"].head_ref, "harness/issue-2")

@@ -167,6 +167,23 @@ channels:
       - tests/test_scaffold.py
       - tests/test_update_branch.py
 
+  fah-verify-native-4:
+    enabled: true
+    repository: free-autonomy-harness/fah-verify
+    base_ref: main
+    head_ref: harness/issue-2-native
+    pr: 4
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - .github/workflows/meta-review.yml
+      - .github/workflows/verify.yml
+      - scripts/meta_review.py
+      - tests/test_immunity.py
+      - tests/test_meta_review.py
+      - tests/test_verify_workflow.py
+
   fah-verify-1:
     enabled: true
     repository: free-autonomy-harness/fah-verify
