@@ -417,6 +417,7 @@ class ManifestTest(unittest.TestCase):
                 "fah-manage-settings-12",
                 "fah-shell-memory-b",
                 "fah-shell-memory-c",
+                "fah-manage-settings-16",
             },
         )
         self.assertTrue(POLICIES["fah-shell-1"].enabled)
@@ -695,6 +696,22 @@ class ManifestTest(unittest.TestCase):
             ),
         )
         self.assertEqual(len(memory_c.allowed_paths or ()), 2)
+        policy_self16 = POLICIES["fah-manage-settings-16"]
+        self.assertTrue(policy_self16.enabled)
+        self.assertEqual(
+            policy_self16.repository,
+            "free-autonomy-harness/fah-manage-settings",
+        )
+        self.assertEqual(policy_self16.base_ref, "main")
+        self.assertEqual(policy_self16.head_ref, "chore/policy-memory-bc")
+        self.assertEqual(policy_self16.pr, 16)
+        self.assertEqual(policy_self16.native_checks, ("test",))
+        self.assertIsNone(policy_self16.issue)
+        self.assertIsNone(policy_self16.issue_repo)
+        self.assertEqual(
+            policy_self16.allowed_paths,
+            ("manual-dev-channels.yml", "tests/test_manual_dev_merge.py"),
+        )
         docs_heads = {
             1: "split2/c1-guides-a",
             2: "split2/c2-on-main",
