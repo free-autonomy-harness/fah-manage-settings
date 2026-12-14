@@ -17,7 +17,8 @@
   labels/variables и первое issue. Репо не удаляется.
   Повторный запуск идемпотентен: 422 «name already exists» не ошибка —
   проверяем, что существующий репо наш (владелец/имя совпадают и есть
-  маркер «наш»: topic harness, переменная HARNESS_TARGET или description;
+  маркер «наш»: topic harness, переменная HARNESS_TARGET (= alias) или
+  description;
   иначе fail-closed), пишем `repo already exists, continuing with idempotent
   settings` и догоняем настройки (settings/homepage/Pages/labels/
   variables) без перезаписи чужого кода: initial_commit не трогаем, если
@@ -275,7 +276,11 @@ def repo_exists_error(exc: Exception) -> bool:
 
 
 def existing_repo_markers(
-    gh: Any, repo: dict[str, Any], full_name: str, expected_description: str = ""
+    gh: Any,
+    repo: dict[str, Any],
+    full_name: str,
+    expected_description: str = "",
+    alias: str = "",
 ) -> list[str]:
     """Какие маркеры «это наш репо» подтверждены у существующего репозитория.
 
@@ -286,8 +291,12 @@ def existing_repo_markers(
     harness при bootstrap:
 
     - topic из :data:`HARNESS_MARKER_TOPICS`;
-    - переменная репо ``HARNESS_TARGET`` = ``full_name`` (может быть
-      недоступна без права Variables — тогда маркер просто не засчитан);
+    - переменная репо ``HARNESS_TARGET`` = ``alias`` — именно alias пишет
+      core в плане (``_variables``: "target alias для dispatch"), а не
+      owner/repo; для обратной совместимости со старыми репо принимаем и
+      ``full_name`` (так её ставит смоук-режим и ставили прежние версии).
+      Может быть недоступна без права Variables — тогда маркер просто не
+      засчитан;
     - description, совпадающий с ожидаемым описанием плана.
 
     Возвращает список подтверждённых маркеров (пусто = не наш).
@@ -305,8 +314,11 @@ def existing_repo_markers(
         variable = gh.get(f"/repos/{full_name}/actions/variables/HARNESS_TARGET")
     except Exception:  # noqa: BLE001 — нет права/переменной: маркер не подтверждён
         variable = None
+    expected_targets = {full_name}
+    if str(alias or "").strip():
+        expected_targets.add(str(alias).strip())
     if isinstance(variable, dict) and (
-        str(variable.get("value") or "").strip() == full_name
+        str(variable.get("value") or "").strip() in expected_targets
     ):
         markers.append("HARNESS_TARGET variable")
     return markers
@@ -318,6 +330,7 @@ def verify_existing_repo(
     name: str,
     full_name: str,
     expected_description: str = "",
+    alias: str = "",
 ) -> dict[str, Any]:
     """Убедиться, что репо из 422-exists — ожидаемый target, а не чужой.
 
@@ -352,7 +365,9 @@ def verify_existing_repo(
             f"репозиторий — {owner}/{actual_name or '?'}, ожидался "
             f"{full_name}; fail-closed, чужой репозиторий не перезаписываем"
         )
-    markers = existing_repo_markers(gh, repo, full_name, expected_description)
+    markers = existing_repo_markers(
+        gh, repo, full_name, expected_description, alias=alias
+    )
     if not markers:
         raise BootstrapError(
             f"{full_name}: репозиторий существует, но не подтверждён маркер "
@@ -619,7 +634,12 @@ def run_create(
         if not repo_exists_error(exc):
             raise
         repo = verify_existing_repo(
-            gh, org, name, full_name, expected_description=description
+            gh,
+            org,
+            name,
+            full_name,
+            expected_description=description,
+            alias=str(plan.get("alias") or alias),
         )
         created = False
         print(

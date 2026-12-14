@@ -1190,12 +1190,32 @@ class RepoExistsIdempotencyTest(unittest.TestCase):
         self.assertEqual(result["repo_status"], "exists")
 
     def test_harness_target_variable_marker_confirms_our_repo(self) -> None:
+        # Core пишет в HARNESS_TARGET именно alias target'а (plan["alias"]),
+        # а не owner/repo: маркер должен узнавать это значение.
+        self.gh.existing[self.full_name]["topics"] = []
+        self.gh.repo_variables[
+            f"{self.full_name}:HARNESS_TARGET"
+        ] = "integrations"
+        result = self.create()
+        self.assertEqual(result["repo_status"], "exists")
+
+    def test_legacy_harness_target_full_name_marker_confirms_our_repo(self) -> None:
+        # Обратная совместимость: старые репо (и смоук-режим) хранили в
+        # HARNESS_TARGET owner/repo — это тоже маркер «наш».
         self.gh.existing[self.full_name]["topics"] = []
         self.gh.repo_variables[
             f"{self.full_name}:HARNESS_TARGET"
         ] = self.full_name
         result = self.create()
         self.assertEqual(result["repo_status"], "exists")
+
+    def test_foreign_harness_target_alias_is_not_a_marker(self) -> None:
+        self.gh.existing[self.full_name]["topics"] = []
+        self.gh.repo_variables[
+            f"{self.full_name}:HARNESS_TARGET"
+        ] = "some-other-target"
+        with self.assertRaisesRegex(rb.BootstrapError, "маркер"):
+            self.create()
 
     def test_existing_repo_without_marker_is_fail_closed(self) -> None:
         # Ни topic, ни HARNESS_TARGET, ни description — нельзя понять, наш ли

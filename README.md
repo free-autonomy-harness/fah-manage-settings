@@ -352,7 +352,8 @@ Workflow `.github/workflows/repo-new.yml` запускается только в
 GitHub отвечает 422 «name already exists» — bootstrap пишет `repo already
 exists, continuing with idempotent settings` и до применения settings
 подтверждает маркер «это наш репо»: topic `harness`/`harness-target`/
-`fah-target`, переменная `HARNESS_TARGET` = `owner/repo` или description,
+`fah-target`, переменная `HARNESS_TARGET` = `alias` (для старых репо
+допускается `owner/repo`) или description,
 совпадающий с ожидаемым. Owner/name тоже сверяются; нет маркера или не
 совпало что-то ещё — **fail-closed**, чужой репозиторий не трогаем. Дальше
 применяются только идемпотентные шаги (settings, homepage, Pages, labels,
