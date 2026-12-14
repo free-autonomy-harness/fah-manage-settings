@@ -320,6 +320,7 @@ class ManifestTest(unittest.TestCase):
                 "harness-work-9",
                 "core-233",
                 "core-238",
+                "core-239",
                 "fah-verify-1",
             },
         )
@@ -381,6 +382,10 @@ class ManifestTest(unittest.TestCase):
             ),
         )
         self.assertEqual(POLICIES["core-238"].issue, 223)
+        self.assertEqual(POLICIES["core-239"].issue, 194)
+        self.assertEqual(POLICIES["core-239"].pr, 239)
+        self.assertEqual(POLICIES["core-239"].head_ref, "harness/issue-194")
+        self.assertEqual(len(POLICIES["core-239"].allowed_paths or ()), 20)
         self.assertTrue(POLICIES["fah-verify-1"].enabled)
         self.assertEqual(POLICIES["fah-verify-1"].pr, 3)
         self.assertEqual(POLICIES["fah-verify-1"].head_ref, "harness/issue-2")
