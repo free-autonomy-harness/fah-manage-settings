@@ -38,7 +38,9 @@ concurrency:
 jobs:
   merge:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    # Худший путь: review wait (1500с) + один повтор при unavailable (1500с)
+    # + API/file/TOCTOU проверки. 45 минут меньше 2×1500с и обрывали повтор.
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
         with:
@@ -105,6 +107,8 @@ jobs:
           EXPECTED_HEAD_SHA: ${{ inputs.expected_head_sha }}
           REVIEWER_APP_ID: ${{ secrets.REVIEWER_APP_ID }}
           MANAGE_APP_ID: ${{ secrets.MANAGE_APP_ID }}
+          # Allowlist автора native check run (по умолчанию GitHub Actions).
+          NATIVE_APP_ID: ${{ vars.NATIVE_CI_APP_ID || '15368' }}
           # Trusted pause source. Пустое значение не означает false: merger
           # считает его unknown и fail-closed блокирует merge.
           PAUSE_VALUE: ${{ vars.HARNESS_PAUSED }}
@@ -115,6 +119,7 @@ jobs:
             --expected-head-sha "$EXPECTED_HEAD_SHA" \
             --reviewer-app-id "$REVIEWER_APP_ID" \
             --manage-app-id "$MANAGE_APP_ID" \
+            --native-app-id "$NATIVE_APP_ID" \
             --pause-value "$PAUSE_VALUE" \
             --review-wait-seconds "$REVIEW_WAIT" \
             --out manual-dev-merge-result.json

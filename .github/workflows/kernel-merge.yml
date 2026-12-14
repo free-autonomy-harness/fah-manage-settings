@@ -57,7 +57,9 @@ concurrency:
 jobs:
   merge:
     runs-on: ubuntu-latest
-    timeout-minutes: 50
+    # Худший путь: gates (2400с) + review после rebase (1200с) + повторные
+    # gates (2400с) + mergeable/rebase/API. 50 минут (<3600с) обрывали его.
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
         with:
@@ -170,6 +172,9 @@ jobs:
           # B-01: числовой ID GitHub App независимого ревьюера (fah-verify).
           META_REVIEW_APP_ID: ${{ secrets.REVIEWER_APP_ID || secrets.APP_ID }}
           MANAGE_APP_ID: ${{ secrets.MANAGE_APP_ID }}
+          # Allowlist автора native check run и создателей commit statuses.
+          NATIVE_APP_ID: ${{ vars.NATIVE_CI_APP_ID || '15368' }}
+          STATUS_CREATORS: ${{ vars.KERNEL_MERGE_STATUS_CREATORS || 'github-actions[bot]' }}
           # Сколько ждать свежий meta-review после rebase (секунды, default 1200).
           REVIEW_WAIT: ${{ vars.KERNEL_MERGE_REVIEW_WAIT_SECONDS || '1200' }}
           VERIFY_REPO: ${{ vars.KERNEL_MERGE_VERIFY_REPO || 'free-autonomy-harness/fah-verify' }}
@@ -181,6 +186,8 @@ jobs:
             --paused-value "$HARD_PAUSE"
             --review-app-id "$META_REVIEW_APP_ID"
             --manage-app-id "$MANAGE_APP_ID"
+            --native-app-id "$NATIVE_APP_ID"
+            --status-creator-allowlist "$STATUS_CREATORS"
             --verify-repo "$VERIFY_REPO"
             --review-wait-seconds "$REVIEW_WAIT"
             --out kernel-merge-result.json

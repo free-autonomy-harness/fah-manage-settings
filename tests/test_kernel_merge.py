@@ -28,6 +28,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 from urllib.parse import parse_qs, urlparse
+import hashlib
 
 import yaml
 
@@ -45,6 +46,7 @@ NEW_HEAD_SHA = "c" * 40
 REVIEW_APP_ID = 424242
 MERGE_APP_ID = 130773
 FOREIGN_APP_ID = 999
+NATIVE_APP_ID = 15368
 CREATE = "2026-12-10T00:00:00Z"
 
 
@@ -68,19 +70,37 @@ def native_run(**overrides: object) -> dict:
         "head_sha": HEAD_SHA,
         "status": "completed",
         "conclusion": "success",
-        "app": {"id": FOREIGN_APP_ID},  # нативный CI может идти не от reviewer App
+        "app": {"id": NATIVE_APP_ID},
     }
     base.update(overrides)
     return base
 
 
-def status_item(context: str, state: str, created: str = CREATE) -> dict:
+def status_item(
+    context: str,
+    state: str,
+    created: str = CREATE,
+    *,
+    creator_login: str = "github-actions[bot]",
+    creator_id: int = 41898282,
+) -> dict:
     return {
+        "id": int(
+            hashlib.sha256(
+                f"{context}|{state}|{created}".encode("utf-8")
+            ).hexdigest()[:8],
+            16,
+        ),
         "context": context,
         "state": state,
         "created_at": created,
         "description": f"{context} {state}",
         "target_url": "https://example.invalid",
+        "creator": {
+            "login": creator_login,
+            "id": creator_id,
+            "type": "Bot",
+        },
     }
 
 
@@ -101,6 +121,7 @@ class FakeGH:
         files: list[str] | None = None,
         statuses: list[dict] | None = None,
         status_sequence: list[list[dict]] | None = None,
+        status_pages: list[list[dict]] | None = None,
         native_runs: list[dict] | None = None,
         meta_runs: list[dict] | None = None,
         native_runs_after_rebase: list[dict] | None = None,
@@ -109,6 +130,7 @@ class FakeGH:
         files_after_rebase: list[dict] | None = None,
         variables: dict[str, str] | None = None,
         variables_after_rebase: dict[str, str] | None = None,
+        variables_after_pr_read: dict[str, str] | None = None,
         merge_responses: list[dict] | None = None,
         dispatch_error: GitHubError | None = None,
         mergeable_state: str = "clean",
@@ -124,6 +146,7 @@ class FakeGH:
         issue_state: str = "open",
         issue_labels: list[str] | None = None,
         labels_error: bool = False,
+        pr_body: str = "Closes #51",
     ) -> None:
         self.state = state
         self.merged = merged
@@ -134,6 +157,7 @@ class FakeGH:
         ]
         self.statuses = GOOD_STATUSES if statuses is None else statuses
         self.status_sequence = list(status_sequence) if status_sequence else None
+        self.status_pages = list(status_pages) if status_pages else None
         self.native_runs = [native_run()] if native_runs is None else native_runs
         self.meta_runs = [check_run()] if meta_runs is None else meta_runs
         self.native_runs_after_rebase = native_runs_after_rebase
@@ -142,6 +166,7 @@ class FakeGH:
         self.files_after_rebase = files_after_rebase
         self.variables = variables if variables is not None else {}
         self.variables_after_rebase = variables_after_rebase
+        self.variables_after_pr_read = variables_after_pr_read
         self.merge_responses = merge_responses
         self.dispatch_error = dispatch_error
         self.dispatches: list[dict] = []
@@ -169,6 +194,8 @@ class FakeGH:
             ]
         )
         self.labels_error = labels_error
+        self.pr_body = pr_body
+        self.pr_reads = 0
         self.merge_calls: list[tuple[str, dict]] = []
         self.update_branch_calls: list[dict] = []
         self.comments: list[str] = []
@@ -222,7 +249,16 @@ class FakeGH:
             if self.pr_changed_files is not None and self._page(path) > 1:
                 return []
             return self._current_file_entries()
-        if "/status" in path or path.rstrip("/").endswith("/status"):
+        if "/statuses" in path:
+            sha = path.split("/commits/")[1].split("/")[0]
+            self.status_queries.append(sha)
+            page = self._page(path)
+            if self.status_pages is not None:
+                if page - 1 < len(self.status_pages):
+                    return [dict(item) for item in self.status_pages[page - 1]]
+                return []
+            return [dict(item) for item in self._current_statuses()] if page == 1 else []
+        if path.rstrip("/").endswith("/status"):
             sha = path.split("/commits/")[1].split("/")[0]
             self.status_queries.append(sha)
             return {"state": "success", "statuses": self._current_statuses()}
@@ -243,6 +279,9 @@ class FakeGH:
                 "labels": [{"name": name} for name in self.issue_labels],
             }
         if "/pulls/" in path:
+            self.pr_reads += 1
+            if self.variables_after_pr_read is not None and self.pr_reads > 1:
+                self.variables = dict(self.variables_after_pr_read)
             return {
                 "number": 7,
                 "state": self.state,
@@ -250,6 +289,8 @@ class FakeGH:
                 "merged_at": "2026-12-10T00:00:00Z" if self.merged else None,
                 "mergeable": self.mergeable,
                 "mergeable_state": self.mergeable_state,
+                "title": "kernel: test PR",
+                "body": self.pr_body,
                 "changed_files": (
                     self.pr_changed_files
                     if self.pr_changed_files is not None
@@ -400,6 +441,14 @@ class HappyPathTest(unittest.TestCase):
 class BranchGuardTest(unittest.TestCase):
     def test_non_task_branch_rejected(self) -> None:
         for ref in ("main", "fix-x", "harness/issue-x", "harness/issue-", "harness/other-1"):
+            with self.subTest(ref=ref):
+                gh = FakeGH(head_ref=ref)
+                with self.assertRaises(km.KernelMergeError):
+                    merge(gh)
+                self.assertEqual(gh.merge_calls, [])
+
+    def test_branch_ref_must_be_valid_git_ref(self) -> None:
+        for ref in ("harness/issue-7-..", "harness/issue-7-@{1}", "harness/issue-7-.lock"):
             with self.subTest(ref=ref):
                 gh = FakeGH(head_ref=ref)
                 with self.assertRaises(km.KernelMergeError):
@@ -624,10 +673,13 @@ class RebaseTest(unittest.TestCase):
             ],
             meta_runs_after_rebase=[],  # свежего ревью на новом head нет
         )
-        result = merge(gh, wait_seconds=0.0, poll_interval=0.01)
+        result = merge(
+            gh, wait_seconds=0.0, poll_interval=0.01, review_wait_seconds=0.0
+        )
         self.assertFalse(result["merged"])
         self.assertTrue(gh.comments)
-        self.assertEqual(gh.dispatches, [])  # fingerprint не изменился — без dispatch
+        # После rebase head всегда новый → dispatch обязателен даже без run.
+        self.assertEqual(len(gh.dispatches), 1)
 
     def test_rebase_with_changed_content_dispatches_review_and_merges(self) -> None:
         changed = [
@@ -801,7 +853,7 @@ class RebaseTest(unittest.TestCase):
         self.assertEqual(gh.dispatches, [])
         self.assertTrue(gh.comments)
 
-    def test_rebase_unchanged_fingerprint_does_not_dispatch(self) -> None:
+    def test_rebase_unchanged_fingerprint_still_dispatches_review(self) -> None:
         gh = FakeGH(
             merge_responses=[
                 {"merged": False, "message": "Merge conflict"},
@@ -812,7 +864,11 @@ class RebaseTest(unittest.TestCase):
         )
         result = merge(gh, wait_seconds=5.0, poll_interval=0.01)
         self.assertTrue(result["merged"])
-        self.assertEqual(gh.dispatches, [])
+        # Вердикт привязан к head SHA, а он после rebase новый: dispatch
+        # выполняется всегда, fingerprint лишь диагностируется.
+        self.assertEqual(len(gh.dispatches), 1)
+        self.assertFalse(result["fingerprint_changed"])
+        self.assertEqual(gh.dispatches[0]["data"]["client_payload"]["head_sha"], NEW_HEAD_SHA)
 
     def test_rebase_failure_blocks(self) -> None:
         gh = FakeGH(
@@ -918,6 +974,149 @@ class IssueFinalizationTest(unittest.TestCase):
         self.assertEqual(gh.closed_issues, [])
 
 
+class StatusPaginationTest(unittest.TestCase):
+    def test_all_status_pages_are_read_before_verdict(self) -> None:
+        # Первая страница ровно 100 элементов → merger обязан прочитать
+        # вторую, где лежит более новый failure для external/verify.
+        page1 = [
+            status_item(f"unrelated/{index}", "success") for index in range(98)
+        ] + [
+            status_item("harness/verify", "success"),
+            status_item("external/verify", "success"),
+        ]
+        page2 = [
+            status_item(
+                "external/verify", "failure", "2026-12-11T00:00:00Z"
+            )
+        ]
+        gh = FakeGH(status_pages=[page1, page2])
+        result = merge(gh)
+        self.assertFalse(result["merged"])
+        self.assertIn("external/verify", result["reason"])
+        self.assertEqual(gh.merge_calls, [])
+
+    def test_single_short_page_is_enough(self) -> None:
+        gh = FakeGH()
+        self.assertTrue(merge(gh)["merged"])
+
+
+class NativeProvenanceTest(unittest.TestCase):
+    def test_foreign_native_app_is_not_allowlisted(self) -> None:
+        gh = FakeGH(native_runs=[native_run(app={"id": FOREIGN_APP_ID})])
+        result = merge(gh)
+        self.assertFalse(result["merged"])
+        self.assertIn("allowlist", result["reason"])
+        self.assertEqual(gh.merge_calls, [])
+
+    def test_missing_native_app_identity_blocks(self) -> None:
+        gh = FakeGH(native_runs=[native_run(app=None)])
+        result = merge(gh)
+        self.assertFalse(result["merged"])
+        self.assertEqual(gh.merge_calls, [])
+
+    def test_configured_native_app_id_is_used(self) -> None:
+        gh = FakeGH(native_runs=[native_run(app={"id": 777})])
+        self.assertTrue(merge(gh, native_app_id=777)["merged"])
+
+
+class StatusCreatorTest(unittest.TestCase):
+    def test_unknown_status_creator_blocks(self) -> None:
+        gh = FakeGH(
+            statuses=[
+                status_item(
+                    "harness/verify",
+                    "success",
+                    creator_login="random-user",
+                    creator_id=1,
+                ),
+                status_item("external/verify", "success"),
+            ]
+        )
+        result = merge(gh)
+        self.assertFalse(result["merged"])
+        self.assertIn("creator", result["reason"])
+        self.assertEqual(gh.merge_calls, [])
+
+    def test_missing_status_creator_blocks(self) -> None:
+        item = status_item("harness/verify", "success")
+        item.pop("creator")
+        gh = FakeGH(statuses=[item, status_item("external/verify", "success")])
+        result = merge(gh)
+        self.assertFalse(result["merged"])
+        self.assertIn("creator", result["reason"])
+
+    def test_explicit_creator_allowlist_is_honored(self) -> None:
+        gh = FakeGH(
+            statuses=[
+                status_item(
+                    "harness/verify",
+                    "success",
+                    creator_login="trusted-ci[bot]",
+                    creator_id=555,
+                ),
+                status_item(
+                    "external/verify",
+                    "success",
+                    creator_login="trusted-ci[bot]",
+                    creator_id=555,
+                ),
+            ]
+        )
+        result = merge(gh, status_creator_allowlist=("trusted-ci[bot]",))
+        self.assertTrue(result["merged"])
+
+
+class PauseAfterMergeableTest(unittest.TestCase):
+    def test_kill_switch_is_reread_after_mergeable_wait(self):
+        gh = FakeGH(variables_after_pr_read={"HARNESS_PAUSED": "true"})
+        result = merge(gh)
+        self.assertFalse(result["merged"])
+        self.assertTrue(result["paused"])
+        self.assertEqual(gh.merge_calls, [])
+
+
+class IssueValidationTest(unittest.TestCase):
+    def _assert_no_mutations(self, gh: FakeGH, result: dict) -> None:
+        self.assertTrue(result["merged"])
+        finalization = result["issue_finalization"]
+        self.assertFalse(finalization["validated"])
+        self.assertTrue(finalization["warnings"])
+        self.assertEqual(gh.added_labels, [])
+        self.assertEqual(gh.removed_labels, [])
+        self.assertEqual(gh.issue_comments, [])
+        self.assertEqual(gh.closed_issues, [])
+
+    def test_closed_issue_is_not_mutated(self) -> None:
+        gh = FakeGH(issue_state="closed")
+        with redirect_stderr(io.StringIO()):
+            result = merge(gh, issue_number=51)
+        self._assert_no_mutations(gh, result)
+
+    def test_issue_without_task_label_is_not_mutated(self) -> None:
+        gh = FakeGH(issue_labels=["harness:active"])
+        with redirect_stderr(io.StringIO()):
+            result = merge(gh, issue_number=51)
+        self._assert_no_mutations(gh, result)
+
+    def test_pr_not_linked_to_issue_is_not_mutated(self) -> None:
+        gh = FakeGH(pr_body="No closing reference here")
+        with redirect_stderr(io.StringIO()):
+            result = merge(gh, issue_number=51)
+        self._assert_no_mutations(gh, result)
+
+    def test_closing_url_reference_counts_as_link(self) -> None:
+        gh = FakeGH(
+            pr_body=(
+                "Closes https://github.com/free-autonomy-harness/harness-core"
+                "/issues/51"
+            )
+        )
+        result = merge(gh, issue_number=51)
+        self.assertTrue(result["merged"])
+        self.assertTrue(result["issue_finalization"]["validated"])
+        self.assertEqual(gh.closed_issues, [51])
+
+
 class KernelMergeWorkflowTest(unittest.TestCase):
     def test_dispatch_issue_is_passed_to_merger(self) -> None:
         doc = yaml.safe_load(KERNEL_WORKFLOW.read_text(encoding="utf-8")) or {}
@@ -943,12 +1142,31 @@ class KernelMergeWorkflowTest(unittest.TestCase):
         self.assertIn("--review-wait-seconds", text)
         self.assertIn("--verify-repo", text)
 
+    def test_job_timeout_covers_worst_path(self) -> None:
+        doc = yaml.safe_load(KERNEL_WORKFLOW.read_text(encoding="utf-8")) or {}
+        timeout_seconds = int(doc["jobs"]["merge"]["timeout-minutes"]) * 60
+        # Худший путь: gates + review после rebase + повторные gates.
+        worst = 2 * km.DEFAULT_GATES_WAIT_SECONDS + km.DEFAULT_REVIEW_WAIT_SECONDS
+        self.assertGreater(timeout_seconds, worst)
+
     def test_default_verify_repo_is_fah_verify(self) -> None:
         self.assertEqual(km.DEFAULT_VERIFY_REPO, "free-autonomy-harness/fah-verify")
         self.assertEqual(km.DEFAULT_REVIEW_WAIT_SECONDS, 1200.0)
 
 
 class MiscTest(unittest.TestCase):
+    def test_verify_repo_rejects_traversal_segments(self) -> None:
+        for repo in (
+            "owner/..",
+            "owner/.",
+            "owner/repo/../x",
+            "owner/.hidden",
+            "owner/repo..name",
+        ):
+            with self.subTest(repo=repo):
+                with self.assertRaises(km.KernelMergeError):
+                    km.dispatch_meta_review(FakeGH(), repo, REPO, 7, HEAD_SHA)
+
     def test_already_merged_short_circuits(self) -> None:
         gh = FakeGH(state="closed", merged=True)
         result = merge(gh)

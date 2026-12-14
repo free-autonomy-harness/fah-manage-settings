@@ -13,28 +13,33 @@
    каналом и входом оператора; fork/base-repo mismatch запрещены.  На
    первом снимке допускается ``mergeable_state=blocked``: обязательный
    meta-review ещё не запускался, поэтому GitHub блокирует merge до
-   dispatch.  ``mergeable=false/null`` и ``dirty/unknown`` отклоняются
-   всегда;
+   dispatch.  ``mergeable=null``/``unknown`` сначала перечитывается
+   (GitHub считает mergeability лениво), но неразрешённый null и
+   ``mergeable=false``/``dirty`` отклоняются всегда;
 2. состав файлов читается полностью, проверяется на immune-пути
    ``manage-settings/``/``verify/`` и, если канал задаёт exact-set, должен
    совпасть с ним буквально.  Если GitHub не отдаёт textual patch для
    added/modified файла (большой текстовый файл), patch заменяется только
    contents blob на exact head SHA: строгий UTF-8, без NUL, в разумном
    размере; бинарный/недоступный blob отклоняется как отсутствующий patch.
-   Проверки rename/copy/mode/binary/submodule при этом не ослабляются;
+   Fallback разрешён только при ``changes > 0``: mode-only diff (changes=0)
+   не подменяется чтением неизменившегося blob.  Проверки
+   rename/copy/mode/binary/submodule при этом не ослабляются;
 3. pause state ``HARNESS_PAUSED`` известен (``true``/``false``) в trusted
    manage-repo и в target-repo; отсутствие/ошибка/мусор = fail-closed;
-4. каждый native check канала завершён успешно на exact SHA и создан App,
-   отличным от reviewer и merger;
+4. каждый native check канала завершён успешно на exact SHA и создан
+   ожидаемым native CI App из allowlist (по умолчанию GitHub Actions),
+   а не произвольным App, отличным от reviewer/merger;
 5. merger сам отправляет repository_dispatch ``meta-review`` в fah-verify с
    mode=manual-channel, channel_id и issue-контекстом.  Вердиком считается
-   только НОВЫЙ check run reviewer App на exact SHA, success, с details_url,
-   указывающим на workflow run в fah-verify; старый success не переносится.
-   Failure с ``verdict=unavailable`` в output title/summary отличается от
-   reject: unavailable допускает ровно один повторный dispatch в этом же
-   merge-запуске, reject не повторяется.  Существующий reject на exact SHA
-   (cached reject по check run в GitHub) блокирует повторный запуск без
-   нового dispatch и указывает check id/url в reason;
+   только НОВЫЙ check run reviewer App на exact SHA, success, привязанный
+   к этому PR (payload ``pull_requests``: number/repo/head SHA) и с
+   details_url, указывающим на workflow run в fah-verify; старый success не
+   переносится.  Failure с ``verdict=unavailable`` в output title/summary
+   отличается от reject: unavailable допускает ровно один повторный dispatch
+   в этом же merge-запуске, reject не повторяется.  Существующий reject на
+   exact SHA (cached reject по check run в GitHub) блокирует повторный запуск
+   без нового dispatch и указывает check id/url в reason;
 6. для канала без issue PR title и body обязаны быть non-empty, иначе
    reviewer не получает self-contained контекст и merge запрещён;
 7. непосредственно перед merge PR, paths, pause, native checks и новый
@@ -74,6 +79,12 @@ PAUSE_VARIABLE = "HARNESS_PAUSED"
 DEFAULT_MANIFEST = ROOT / "manual-dev-channels.yml"
 DEFAULT_REVIEW_WAIT_SECONDS = 1500.0
 DEFAULT_POLL_SECONDS = 10.0
+# GitHub Actions App ID: единственный допустимый автор native check runs.
+GITHUB_ACTIONS_APP_ID = 15368
+# GitHub вычисляет mergeable лениво: null/unknown сразу после PR-события не
+# означает отказ, поэтому снимок несколько раз перечитывается.
+MERGEABLE_WAIT_SECONDS = 30.0
+MERGEABLE_POLL_SECONDS = 2.0
 MAX_CHECK_RUN_PAGES = 50
 MAX_FILE_PAGES = 40
 # Contents API на exact SHA используется только когда GitHub не отдал
@@ -158,13 +169,35 @@ def _normalize_literal_path(raw: str, *, context: str) -> str:
 
 
 def _validate_ref(raw: Any, *, field: str) -> str:
+    """Полная проверка branch-ref по правилам ``git check-ref-format``.
+
+    Одного regex мало: git дополнительно запрещает ``..``, ``@{``, ``//``,
+    завершающий ``/``/``.``, компоненты ``.foo`` и ``foo.lock``, управляющие
+    символы и ``~^:?*[\\``.  Ref приходит из frozen policy, поэтому любое
+    расхождение — fail-closed, а не попытка «исправить» имя.
+    """
     if not isinstance(raw, str):
         raise ManualDevMergeError(f"{field}: ожидается строка, got {raw!r}")
     value = raw
     if not REF_RE.fullmatch(value):
         raise ManualDevMergeError(f"{field}: небезопасное имя ветки {raw!r}")
-    if value.endswith("/") or "//" in value or ".." in value or "@{" in value:
+    if (
+        not value
+        or value == "@"
+        or value.startswith(("-", "/", "."))
+        or value.endswith(("/", "."))
+        or ".." in value
+        or "@{" in value
+        or "//" in value
+    ):
         raise ManualDevMergeError(f"{field}: небезопасное имя ветки {raw!r}")
+    if any(ord(char) < 0x20 or ord(char) == 0x7F for char in value):
+        raise ManualDevMergeError(f"{field}: небезопасное имя ветки {raw!r}")
+    if any(char in " ~^:?*[\\" for char in value):
+        raise ManualDevMergeError(f"{field}: небезопасное имя ветки {raw!r}")
+    for component in value.split("/"):
+        if not component or component.startswith(".") or component.endswith(".lock"):
+            raise ManualDevMergeError(f"{field}: небезопасное имя ветки {raw!r}")
     return value
 
 
@@ -174,7 +207,14 @@ def _validate_repo(raw: Any, *, field: str) -> str:
     value = raw
     if not REPO_RE.fullmatch(value):
         raise ManualDevMergeError(f"{field}: ожидается owner/repo, got {raw!r}")
-    if value.split("/", 1)[0].casefold() != OWNER.casefold():
+    owner, name = value.split("/", 1)
+    for segment in (owner, name):
+        # ``.``/``..`` (и любой ``..`` внутри) — path traversal в API-URL.
+        if segment in (".", "..") or ".." in segment or segment.startswith("."):
+            raise ManualDevMergeError(
+                f"{field}: небезопасный сегмент репозитория в {raw!r}"
+            )
+    if owner.casefold() != OWNER.casefold():
         raise ManualDevMergeError(
             f"{field}: repository должен принадлежать {OWNER}, got {value!r}"
         )
@@ -353,6 +393,31 @@ def get_pr(gh: Any, policy: ChannelPolicy) -> dict[str, Any]:
     if not isinstance(data, dict):
         raise ManualDevMergeError("GitHub вернул неожиданный payload PR")
     return data
+
+
+def wait_until_mergeable(
+    gh: Any,
+    policy: ChannelPolicy,
+    *,
+    timeout: float = MERGEABLE_WAIT_SECONDS,
+    poll: float = MERGEABLE_POLL_SECONDS,
+) -> dict[str, Any]:
+    """Дождаться вычисления ``mergeable``/``mergeable_state``.
+
+    GitHub считает mergeability лениво: сразу после PR-события REST отдаёт
+    ``mergeable: null`` и ``mergeable_state: unknown``.  Это не отказ и не
+    разрешение — снимок перечитывается до deadline, после чего решение
+    принимает строгий ``validate_pr`` (null/unknown по-прежнему reject).
+    """
+    deadline = time.monotonic() + max(0.0, timeout)
+    while True:
+        pr = get_pr(gh, policy)
+        mergeable_state = str(pr.get("mergeable_state") or "")
+        if pr.get("mergeable") is not None and mergeable_state != "unknown":
+            return pr
+        if time.monotonic() >= deadline:
+            return pr
+        time.sleep(max(0.01, poll))
 
 
 def _required_checks_not_satisfied_detail(pr: dict[str, Any]) -> str:
@@ -570,8 +635,20 @@ def native_check_verdict(
     *,
     reviewer_app_id: int,
     manage_app_id: int,
+    native_app_id: int = GITHUB_ACTIONS_APP_ID,
 ) -> dict[str, Any]:
-    """Native checks: exact name/SHA, success, App не reviewer/manager."""
+    """Native checks: exact name/SHA, success, App из allowlist нативного CI.
+
+    Allowlist вместо прежнего «любой App, кроме reviewer/merger»: вердикт
+    native check должен приходить от ожидаемого CI App (по умолчанию GitHub
+    Actions ``15368``), а не от произвольного стороннего App.
+    """
+    if native_app_id <= 0:
+        raise ManualDevMergeError("native App ID должен быть положительным")
+    if native_app_id in (reviewer_app_id, manage_app_id):
+        raise ManualDevMergeError(
+            "native App ID не должен совпадать с reviewer/manager App"
+        )
     details: dict[str, Any] = {}
     for name in policy.native_checks:
         runs = [
@@ -598,9 +675,10 @@ def native_check_verdict(
             raise ManualDevMergeError(
                 f"native check {name!r}: App identity отсутствует — provenance неизвестен"
             )
-        if app_id in (reviewer_app_id, manage_app_id):
+        if app_id != native_app_id:
             raise ManualDevMergeError(
-                f"native check {name!r}: App {app_id} совпадает с reviewer/manager"
+                f"native check {name!r}: App {app_id} не входит в allowlist "
+                f"нативного CI ({native_app_id})"
             )
         if status != "completed" or conclusion != "success":
             raise ManualDevMergeError(
@@ -789,6 +867,21 @@ def check_file_entries(
                     raise ManualDevMergeError(
                         f"file {name!r}: GitHub не отдал textual patch — merge запрещён"
                     )
+                # Blob-fallback разрешён только для реальной текстовой правки.
+                # ``changes == 0`` (mode-only/пустой diff) означает, что
+                # содержимого не менялось: подменять отсутствующий patch
+                # чтением того же blob нельзя.
+                changes = entry.get("changes")
+                if (
+                    isinstance(changes, bool)
+                    or not isinstance(changes, int)
+                    or changes <= 0
+                ):
+                    raise ManualDevMergeError(
+                        f"file {name!r}: GitHub не отдал textual patch при "
+                        f"changes={changes!r} (mode-only/empty diff) — "
+                        "blob fallback запрещён, merge запрещён"
+                    )
                 _fetch_text_blob_at_head_sha(gh, policy, head_sha, name)
             else:
                 # Маркеры живут только в заголовках диффа (начало строки).
@@ -914,13 +1007,66 @@ def _review_details_url_ok(url: str) -> bool:
     return bool(run_id) and run_id.isdigit() and int(run_id) > 0
 
 
+def _repo_ref_matches(raw: Any, expected_repo: str) -> bool:
+    """Check-run ``pull_requests[].head/base.repo`` относится к ожидаемому repo.
+
+    GitHub отдаёт в этом поле Repository ``{id, url, name}`` без owner'а,
+    поэтому сверяются имя и (если есть) API-url ``/repos/owner/repo``.
+    """
+    if not isinstance(raw, dict):
+        return False
+    owner, name = expected_repo.split("/", 1)
+    if str(raw.get("name") or "").casefold() != name.casefold():
+        return False
+    url = str(raw.get("url") or "")
+    if url:
+        path = urllib.parse.urlparse(url).path.rstrip("/")
+        if path.casefold() != f"/repos/{owner}/{name}".casefold():
+            return False
+    return True
+
+
+def _review_run_linked_to_pr(
+    run: dict[str, Any], policy: ChannelPolicy, head_sha: str
+) -> bool:
+    """Check run привязан именно к этому PR: number + repo + head SHA.
+
+    Один head SHA может встречаться у нескольких PR (пересозданный PR,
+    зеркальный PR), поэтому ``head_sha`` + имя check недостаточно.  Вердиктом
+    считается только run, чей payload ``pull_requests`` содержит ожидаемые
+    ``number`` и repository для head/base.
+    """
+    entries = run.get("pull_requests")
+    if not isinstance(entries, list) or not entries:
+        return False
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        number = entry.get("number")
+        if isinstance(number, bool) or not isinstance(number, int):
+            continue
+        if number != policy.pr:
+            continue
+        head = entry.get("head") or {}
+        base = entry.get("base") or {}
+        if str(head.get("sha") or "") != head_sha:
+            continue
+        if not _repo_ref_matches(head.get("repo"), policy.repository):
+            continue
+        if not _repo_ref_matches(base.get("repo"), policy.repository):
+            continue
+        return True
+    return False
+
+
 def review_runs_for_sha(
     runs: list[dict[str, Any]],
     head_sha: str,
     reviewer_app_id: int,
     baseline_ids: set[int],
+    policy: ChannelPolicy,
 ) -> list[dict[str, Any]]:
-    """Только новые runs reviewer App на exact SHA."""
+    """Только новые runs reviewer App на exact SHA, привязанные к этому PR."""
     return [
         run
         for run in runs
@@ -928,6 +1074,7 @@ def review_runs_for_sha(
         and str(run.get("head_sha") or "") == head_sha
         and _run_id(run) not in baseline_ids
         and _run_app_id(run) == reviewer_app_id
+        and _review_run_linked_to_pr(run, policy, head_sha)
     ]
 
 
@@ -993,10 +1140,11 @@ def review_verdict(
     head_sha: str,
     reviewer_app_id: int,
     baseline_ids: set[int],
+    policy: ChannelPolicy,
 ) -> tuple[bool, str, dict[str, Any] | None]:
-    """Latest NEW trusted run: exact SHA + success + fah-verify details_url."""
+    """Latest NEW trusted run: exact SHA + PR link + success + fah-verify details_url."""
     candidates = review_runs_for_sha(
-        runs, head_sha, reviewer_app_id, baseline_ids
+        runs, head_sha, reviewer_app_id, baseline_ids, policy
     )
     if not candidates:
         return False, "новый meta-review от reviewer App на exact SHA не найден", None
@@ -1081,7 +1229,7 @@ def wait_for_fresh_review(
             gh, policy.repository, head_sha, REVIEW_CHECK_NAME
         )
         ok, reason, run = review_verdict(
-            runs, head_sha, reviewer_app_id, baseline_ids
+            runs, head_sha, reviewer_app_id, baseline_ids, policy
         )
         if ok:
             return True, reason, run
@@ -1101,10 +1249,65 @@ def merge_manual_dev_pr(
     reviewer_app_id: int,
     manage_app_id: int,
     pause_value: str | None,
+    native_app_id: int = GITHUB_ACTIONS_APP_ID,
     review_wait_seconds: float = DEFAULT_REVIEW_WAIT_SECONDS,
     poll_interval: float = DEFAULT_POLL_SECONDS,
+    mergeable_wait_seconds: float = MERGEABLE_WAIT_SECONDS,
+    mergeable_poll_seconds: float = MERGEABLE_POLL_SECONDS,
 ) -> dict[str, Any]:
-    """Выполнить полный fail-closed manual-channel merge."""
+    """Выполнить полный fail-closed manual-channel merge.
+
+    При любом отказе исключение несёт ``partial_result``: уже собранные факты
+    (head/base SHA, pause source, review run id) не теряются в JSON-отчёте.
+    """
+    result: dict[str, Any] = {
+        "mode": "manual-dev-merge",
+        "channel_id": policy.channel_id,
+        "repo": policy.repository,
+        "pr": policy.pr,
+        "expected_head_sha": expected_head_sha,
+        "merged": False,
+        "paused": False,
+    }
+    try:
+        return _merge_manual_dev_pr(
+            gh,
+            policy,
+            expected_head_sha,
+            reviewer_app_id=reviewer_app_id,
+            manage_app_id=manage_app_id,
+            pause_value=pause_value,
+            native_app_id=native_app_id,
+            review_wait_seconds=review_wait_seconds,
+            poll_interval=poll_interval,
+            mergeable_wait_seconds=mergeable_wait_seconds,
+            mergeable_poll_seconds=mergeable_poll_seconds,
+            result=result,
+        )
+    except Exception as exc:  # noqa: BLE001 — partial-результат нужен и для сбоев
+        if getattr(exc, "partial_result", None) is None:
+            try:
+                exc.partial_result = dict(result)
+            except Exception:  # noqa: BLE001 — экзотический exception без __dict__
+                pass
+        raise
+
+
+def _merge_manual_dev_pr(
+    gh: Any,
+    policy: ChannelPolicy,
+    expected_head_sha: str,
+    *,
+    reviewer_app_id: int,
+    manage_app_id: int,
+    pause_value: str | None,
+    native_app_id: int,
+    review_wait_seconds: float,
+    poll_interval: float,
+    mergeable_wait_seconds: float,
+    mergeable_poll_seconds: float,
+    result: dict[str, Any],
+) -> dict[str, Any]:
     if not policy.enabled:
         raise ManualDevMergeError(
             f"channel {policy.channel_id!r} disabled — merge запрещён"
@@ -1117,20 +1320,19 @@ def merge_manual_dev_pr(
         raise ManualDevMergeError(
             "REVIEWER_APP_ID не должен совпадать с MANAGE_APP_ID"
         )
-
-    result: dict[str, Any] = {
-        "mode": "manual-dev-merge",
-        "channel_id": policy.channel_id,
-        "repo": policy.repository,
-        "pr": policy.pr,
-        "expected_head_sha": expected_head_sha,
-        "merged": False,
-        "paused": False,
-    }
+    if native_app_id <= 0 or native_app_id in (reviewer_app_id, manage_app_id):
+        raise ManualDevMergeError(
+            "native App ID должен быть положительным и отличаться от reviewer/manager"
+        )
 
     # Initial scope/snapshot.  `blocked` is expected here because the fresh
     # meta-review has not been dispatched yet; it never permits merge by itself.
-    pr = get_pr(gh, policy)
+    pr = wait_until_mergeable(
+        gh,
+        policy,
+        timeout=mergeable_wait_seconds,
+        poll=mergeable_poll_seconds,
+    )
     head_sha, base_sha = validate_pr(
         pr, policy, expected_head_sha, allow_blocked=True
     )
@@ -1159,6 +1361,7 @@ def merge_manual_dev_pr(
         head_sha,
         reviewer_app_id=reviewer_app_id,
         manage_app_id=manage_app_id,
+        native_app_id=native_app_id,
     )
     result["native_checks"] = native
 
@@ -1179,7 +1382,7 @@ def merge_manual_dev_pr(
     # dispatch того же SHA reject не изменит, поэтому честно отказываем
     # без dispatch и называем check id/url в reason.
     existing_reviewer_runs = review_runs_for_sha(
-        baseline_runs, head_sha, reviewer_app_id, set()
+        baseline_runs, head_sha, reviewer_app_id, set(), policy
     )
     if existing_reviewer_runs:
         cached_latest = max(existing_reviewer_runs, key=_run_id)
@@ -1208,6 +1411,9 @@ def merge_manual_dev_pr(
         poll=poll_interval,
     )
     result["review"] = reason
+    if review_run is not None:
+        # Partial-факт: даже при отказе/повторе id последнего run сохраняется.
+        result["review_run_id"] = _run_id(review_run)
     if not ok and review_run is not None and _review_is_unavailable(review_run):
         # Ровно один повтор на merge-запуск, только для unavailable.
         # Первый unavailable-run уходит в baseline, иначе ожидание ниже
@@ -1228,6 +1434,8 @@ def merge_manual_dev_pr(
             poll=poll_interval,
         )
         result["review"] = reason
+        if review_run is not None:
+            result["review_run_id"] = _run_id(review_run)
         if not ok and review_run is not None and _review_is_unavailable(review_run):
             raise ManualDevMergeError(
                 reason
@@ -1240,7 +1448,12 @@ def merge_manual_dev_pr(
     result["review_run_id"] = _run_id(review_run or {})
 
     # TOCTOU pass: re-read every mutable gate immediately before merge.
-    final_pr = get_pr(gh, policy)
+    final_pr = wait_until_mergeable(
+        gh,
+        policy,
+        timeout=mergeable_wait_seconds,
+        poll=mergeable_poll_seconds,
+    )
     final_sha, final_base_sha = validate_pr(final_pr, policy, expected_head_sha)
     validate_pr_context(final_pr, policy)
     if final_sha != head_sha:
@@ -1272,6 +1485,7 @@ def merge_manual_dev_pr(
         final_sha,
         reviewer_app_id=reviewer_app_id,
         manage_app_id=manage_app_id,
+        native_app_id=native_app_id,
     )
     result["native_checks"] = native_final
 
@@ -1279,7 +1493,7 @@ def merge_manual_dev_pr(
         gh, policy.repository, final_sha, REVIEW_CHECK_NAME
     )
     review_ok, review_reason, final_review = review_verdict(
-        final_runs, final_sha, reviewer_app_id, baseline_ids
+        final_runs, final_sha, reviewer_app_id, baseline_ids, policy
     )
     result["review"] = review_reason
     if not review_ok:
@@ -1357,6 +1571,11 @@ def main(argv: list[str] | None = None) -> int:
         "--manage-app-id", default="", help="числовой ID App доверенного merger"
     )
     parser.add_argument(
+        "--native-app-id",
+        default=str(GITHUB_ACTIONS_APP_ID),
+        help="числовой ID App нативного CI (allowlist; default GitHub Actions)",
+    )
+    parser.add_argument(
         "--pause-value",
         default=None,
         help=f"trusted repo variable {PAUSE_VARIABLE} (true/false)",
@@ -1393,9 +1612,14 @@ def main(argv: list[str] | None = None) -> int:
             args.reviewer_app_id, flag="--reviewer-app-id"
         )
         manage_app_id = _parse_app_id(args.manage_app_id, flag="--manage-app-id")
+        native_app_id = _parse_app_id(args.native_app_id, flag="--native-app-id")
         if reviewer_app_id == manage_app_id:
             raise ManualDevMergeError(
                 "--reviewer-app-id совпадает с --manage-app-id"
+            )
+        if native_app_id in (reviewer_app_id, manage_app_id):
+            raise ManualDevMergeError(
+                "--native-app-id совпадает с reviewer/manager App"
             )
         token = os.environ.get("GH_TOKEN", "").strip()
         if not token:
@@ -1407,15 +1631,24 @@ def main(argv: list[str] | None = None) -> int:
             args.expected_head_sha,
             reviewer_app_id=reviewer_app_id,
             manage_app_id=manage_app_id,
+            native_app_id=native_app_id,
             pause_value=args.pause_value,
             review_wait_seconds=args.review_wait_seconds,
             poll_interval=args.poll_interval,
         )
     except ManualDevMergeError as exc:
+        # Partial-результат не теряется: paused/review_run_id/head_sha,
+        # собранные до отказа, попадают в JSON-отчёт.
+        partial = getattr(exc, "partial_result", None)
+        if isinstance(partial, dict):
+            result.update(partial)
         result["merged"] = False
         result["reason"] = str(exc)
         print(f"manual_dev_merge: {exc}", file=sys.stderr)
     except Exception as exc:  # noqa: BLE001 — unexpected error is also fail-closed
+        partial = getattr(exc, "partial_result", None)
+        if isinstance(partial, dict):
+            result.update(partial)
         result["merged"] = False
         result["reason"] = f"{type(exc).__name__}: {str(exc)[:400]}"
         print(f"manual_dev_merge: ошибка: {result['reason']}", file=sys.stderr)
