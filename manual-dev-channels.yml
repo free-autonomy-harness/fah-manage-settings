@@ -313,3 +313,100 @@ channels:
       - tests/test_publish_lessons.py
       - tests/test_shell_support.py
       - tests/test_structured_memory.py
+
+  fah-docs-split2-c1:
+    enabled: true
+    repository: free-autonomy-harness/fah-docs
+    base_ref: main
+    head_ref: split2/c1-guides-a
+    pr: 2
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - .github/workflows/ci.yml
+      - guides/agent-guide-core.md
+      - guides/agent-guide-manage-settings.md
+      - guides/agent-guide-verify.md
+      - guides/agent-guide-work.md
+      - guides/security.md
+      - guides/spec-flow.md
+
+  fah-docs-split2-c2:
+    enabled: true
+    repository: free-autonomy-harness/fah-docs
+    base_ref: main
+    head_ref: split2/c2-guides-b
+    pr: 3
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - architecture/architecture.md
+      - guides/bootstrap.md
+      - operations/operations.md
+
+  fah-docs-split2-c3:
+    enabled: true
+    repository: free-autonomy-harness/fah-docs
+    base_ref: main
+    head_ref: split2/c3-capabilities-a
+    pr: 4
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - guides/CAPABILITIES.md
+
+  fah-docs-split2-c4:
+    enabled: true
+    repository: free-autonomy-harness/fah-docs
+    base_ref: main
+    head_ref: split2/c4-capabilities-b
+    pr: 5
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - guides/CAPABILITIES.md
+
+  fah-docs-split2-c5:
+    enabled: true
+    repository: free-autonomy-harness/fah-docs
+    base_ref: main
+    head_ref: split2/c5-runbook-a
+    pr: 6
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - runbooks/operator-runbook.md
+
+  fah-docs-split2-c6:
+    enabled: true
+    repository: free-autonomy-harness/fah-docs
+    base_ref: main
+    head_ref: split2/c6-runbook-b
+    pr: 7
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - runbooks/operator-runbook.md
+
+  fah-docs-split2-c7:
+    enabled: true
+    repository: free-autonomy-harness/fah-docs
+    base_ref: main
+    head_ref: split2/c7-tooling
+    pr: 8
+    native_checks: [docs]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - .github/workflows/ci.yml
+      - .github/workflows/test.yml
+      - .gitignore
+      - README.md
+      - scripts/check_docs.py
+      - tests/test_check_docs.py

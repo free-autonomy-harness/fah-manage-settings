@@ -338,6 +338,13 @@ class ManifestTest(unittest.TestCase):
                 "core-241",
                 "fah-manage-settings-6",
                 "fah-shell-memory-3",
+                "fah-docs-split2-c1",
+                "fah-docs-split2-c2",
+                "fah-docs-split2-c3",
+                "fah-docs-split2-c4",
+                "fah-docs-split2-c5",
+                "fah-docs-split2-c6",
+                "fah-docs-split2-c7",
             },
         )
         self.assertTrue(POLICIES["fah-shell-1"].enabled)
@@ -495,6 +502,14 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual(memory.head_ref, "manual/memory-rebased-real")
         self.assertEqual(memory.native_checks, ("unit",))
         self.assertEqual(len(memory.allowed_paths or ()), 11)
+        for index in range(1, 8):
+            chunk = POLICIES[f"fah-docs-split2-c{index}"]
+            self.assertTrue(chunk.enabled)
+            self.assertEqual(chunk.pr, index + 1)
+        self.assertEqual(POLICIES["fah-docs-split2-c7"].native_checks, ("docs",))
+        self.assertEqual(POLICIES["fah-docs-split2-c1"].native_checks, ("test",))
+        self.assertEqual(len(POLICIES["fah-docs-split2-c1"].allowed_paths or ()), 7)
+        self.assertEqual(len(POLICIES["fah-docs-split2-c7"].allowed_paths or ()), 6)
         producer = POLICIES["core-241"]
         self.assertTrue(producer.enabled)
         self.assertEqual(producer.pr, 241)
