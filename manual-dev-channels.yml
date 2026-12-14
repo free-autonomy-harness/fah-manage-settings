@@ -121,15 +121,16 @@ channels:
       - tests/test_health_closed_queue.py
 
   fah-verify-1:
-    enabled: false
+    enabled: true
     repository: free-autonomy-harness/fah-verify
     base_ref: main
-    head_ref: manual/leaf-modes-230-231
-    pr: 1
+    # Bootstrap-only ref: existing main reviewer recognises harness/issue-2
+    # as kernel mode and publishes a fresh App verdict on the same exact tree.
+    head_ref: harness/issue-2
+    pr: 3
     native_checks: [test]
     issue: null
     issue_repo: null
-    # Policy зафиксирован, но канал останется disabled до merge bridge.
     allowed_paths:
       - .github/workflows/meta-review.yml
       - checks.yml

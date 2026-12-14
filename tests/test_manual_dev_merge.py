@@ -381,24 +381,13 @@ class ManifestTest(unittest.TestCase):
             ),
         )
         self.assertEqual(POLICIES["core-238"].issue, 223)
-        self.assertFalse(POLICIES["fah-verify-1"].enabled)
+        self.assertTrue(POLICIES["fah-verify-1"].enabled)
+        self.assertEqual(POLICIES["fah-verify-1"].pr, 3)
+        self.assertEqual(POLICIES["fah-verify-1"].head_ref, "harness/issue-2")
 
-    def test_unknown_and_disabled_channels_are_rejected(self) -> None:
+    def test_unknown_channel_is_rejected(self) -> None:
         with self.assertRaises(mdm.ManualDevMergeError):
             mdm.get_channel(POLICIES, "does-not-exist")
-        with self.assertRaises(mdm.ManualDevMergeError):
-            mdm.get_channel(POLICIES, "fah-verify-1")
-
-        policy = POLICIES["fah-verify-1"]
-        gh = FakeGH(
-            policy=policy,
-            files=list(policy.allowed_paths or []),
-            native_runs=[native_run("test")],
-        )
-        with self.assertRaises(mdm.ManualDevMergeError):
-            merge(gh, policy=policy)
-        self.assertEqual(gh.dispatches, [])
-        self.assertEqual(gh.merge_calls, [])
 
     def test_manifest_rejects_unknown_and_missing_keys(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
