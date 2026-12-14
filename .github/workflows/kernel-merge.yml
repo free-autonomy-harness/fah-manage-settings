@@ -2,7 +2,7 @@ name: manage / kernel-merge
 
 # Доверенный merge kernel PR (core) после независимого AI-review.
 #
-# Зачем: PR в harness-core, задевающий kernel-пути (guard/verify/publish/...),
+# Зачем: PR в fah-core, задевающий kernel-пути (guard/verify/publish/...),
 # раньше требовал ручного approve владельца. Теперь контур замкнут:
 #   1. core/publish dispatch'ит `meta-review` в fah-verify (независимый
 #      AI-ревьюер ставит check run `meta-review` на head SHA);
@@ -32,7 +32,7 @@ on:
   workflow_dispatch:
     inputs:
       pr:
-        description: "номер kernel PR в harness-core"
+        description: "номер kernel PR в fah-core"
         required: true
         type: string
       head_sha:
@@ -103,7 +103,7 @@ jobs:
 
       # Намеренно БЕЗ permission-*: токен берёт все права установки App
       # (Administration: write нужен, чтобы обойти branch protection).
-      # `repositories` сужает токен до harness-core и fah-verify: fah-verify
+      # `repositories` сужает токен до fah-core и fah-verify: fah-verify
       # нужен, чтобы после rebase с изменившимся diff автоматически отправить
       # `repository_dispatch meta-review` (contents:write). Если установке App
       # не хватает доступа на fah-verify, dispatch вернёт 403/404 и мерджер
@@ -115,7 +115,7 @@ jobs:
           app-id: ${{ secrets.MANAGE_APP_ID }}
           private-key: ${{ secrets.MANAGE_APP_PRIVATE_KEY }}
           owner: ${{ github.repository_owner }}
-          repositories: harness-core,fah-verify
+          repositories: fah-core,fah-verify
 
       - name: Resolve PR coordinates
         id: pr
@@ -130,19 +130,19 @@ jobs:
           MANUAL_ISSUE: ${{ inputs.issue }}
         run: |
           if [ "$EVENT_NAME" = "repository_dispatch" ]; then
-            repo="${DISPATCH_REPO:-free-autonomy-harness/harness-core}"
+            repo="${DISPATCH_REPO:-free-autonomy-harness/fah-core}"
             pr="$DISPATCH_PR"
             sha="$DISPATCH_SHA"
             issue="$DISPATCH_ISSUE"
           else
-            repo="free-autonomy-harness/harness-core"
+            repo="free-autonomy-harness/fah-core"
             pr="$MANUAL_PR"
             sha="$MANUAL_SHA"
             issue="$MANUAL_ISSUE"
           fi
           case "$repo" in
-            free-autonomy-harness/harness-core) ;;
-            *) echo "::error::kernel-merge работает только с free-autonomy-harness/harness-core, got '$repo'"; exit 1 ;;
+            free-autonomy-harness/fah-core) ;;
+            *) echo "::error::kernel-merge работает только с free-autonomy-harness/fah-core, got '$repo'"; exit 1 ;;
           esac
           case "$pr" in
             ''|*[!0-9]*) echo "::error::pr должен быть числом, got '$pr'"; exit 1 ;;

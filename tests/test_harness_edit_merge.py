@@ -33,7 +33,7 @@ sys.path.insert(0, str(SCRIPTS))
 
 import harness_edit_merge as hem  # noqa: E402
 
-REPO = "free-autonomy-harness/harness-work"
+REPO = "free-autonomy-harness/fah-work"
 HEAD_SHA = "a" * 40
 NEW_HEAD_SHA = "c" * 40
 # Идентичности App: ревьюер (verify) и merger (manage) — разные App.
@@ -494,7 +494,7 @@ class ScopeTest(unittest.TestCase):
             head={
                 "sha": HEAD_SHA,
                 "ref": "harness/meta-edit/x",
-                "repo": {"full_name": "some-fork/harness-work"},
+                "repo": {"full_name": "some-fork/fah-work"},
             }
         )
         with self.assertRaises(hem.HarnessEditMergeError):
@@ -810,7 +810,7 @@ class MergeFlowTest(unittest.TestCase):
 
     # M-04 на уровне merge: форк-PR запрещён.
     def test_no_merge_for_fork_pr(self) -> None:
-        gh = FakeGH(head_repo="some-fork/harness-work")
+        gh = FakeGH(head_repo="some-fork/fah-work")
         with self.assertRaises(hem.HarnessEditMergeError) as ctx:
             self._merge(gh)
         self.assertIn("другого репозитория", str(ctx.exception))

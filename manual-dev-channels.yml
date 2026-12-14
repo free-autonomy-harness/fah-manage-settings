@@ -102,7 +102,7 @@ channels:
 
   core-233:
     enabled: true
-    repository: free-autonomy-harness/harness-core
+    repository: free-autonomy-harness/fah-core
     base_ref: main
     head_ref: manual/leaf-verify-manifests-230-231
     pr: 233
@@ -153,13 +153,13 @@ channels:
 
   core-239:
     enabled: true
-    repository: free-autonomy-harness/harness-core
+    repository: free-autonomy-harness/fah-core
     base_ref: main
     head_ref: harness/issue-194
     pr: 239
     native_checks: [test]
     issue: 194
-    issue_repo: free-autonomy-harness/harness-core
+    issue_repo: free-autonomy-harness/fah-core
     allowed_paths:
       - .github/workflows/chronicle.yml
       - .github/workflows/publish.yml
@@ -732,7 +732,7 @@ channels:
   # repository+head_ref channel.
   core-248:
     enabled: true
-    repository: free-autonomy-harness/harness-core
+    repository: free-autonomy-harness/fah-core
     base_ref: main
     head_ref: fix/oauth-target-manifest
     pr: 248
@@ -745,7 +745,7 @@ channels:
 
   core-249:
     enabled: true
-    repository: free-autonomy-harness/harness-core
+    repository: free-autonomy-harness/fah-core
     base_ref: main
     head_ref: fix/chronicle-v2-gaps
     pr: 249
@@ -760,7 +760,7 @@ channels:
 
   core-250:
     enabled: true
-    repository: free-autonomy-harness/harness-core
+    repository: free-autonomy-harness/fah-core
     base_ref: main
     head_ref: fix/giveup-terminal-guards
     pr: 250
@@ -792,7 +792,7 @@ channels:
 
   core-251:
     enabled: true
-    repository: free-autonomy-harness/harness-core
+    repository: free-autonomy-harness/fah-core
     base_ref: main
     head_ref: docs/chronicle-canonical-url
     pr: 251
@@ -807,7 +807,7 @@ channels:
 
   core-252:
     enabled: true
-    repository: free-autonomy-harness/harness-core
+    repository: free-autonomy-harness/fah-core
     base_ref: main
     head_ref: fix/chronicle-robustness
     pr: 252
@@ -869,7 +869,7 @@ channels:
 
   core-256:
     enabled: true
-    repository: free-autonomy-harness/harness-core
+    repository: free-autonomy-harness/fah-core
     base_ref: main
     head_ref: feat/targets-work-manifest
     pr: 256
@@ -882,7 +882,7 @@ channels:
 
   core-257:
     enabled: true
-    repository: free-autonomy-harness/harness-core
+    repository: free-autonomy-harness/fah-core
     base_ref: main
     head_ref: fix/intake-targeted-issues
     pr: 257
@@ -903,7 +903,7 @@ channels:
 
   core-258:
     enabled: true
-    repository: free-autonomy-harness/harness-core
+    repository: free-autonomy-harness/fah-core
     base_ref: main
     head_ref: prep/rename-fah-names
     pr: 258
@@ -1019,7 +1019,7 @@ channels:
 
   harness-work-13:
     enabled: true
-    repository: free-autonomy-harness/harness-work
+    repository: free-autonomy-harness/fah-work
     base_ref: main
     head_ref: fix/test-user-ledger-parent-final
     pr: 13
@@ -1033,7 +1033,7 @@ channels:
 
   harness-work-14:
     enabled: true
-    repository: free-autonomy-harness/harness-work
+    repository: free-autonomy-harness/fah-work
     base_ref: main
     head_ref: fix/role-models-savant-muse
     pr: 14
@@ -1048,7 +1048,7 @@ channels:
 
   harness-work-15:
     enabled: true
-    repository: free-autonomy-harness/harness-work
+    repository: free-autonomy-harness/fah-work
     base_ref: main
     head_ref: fix/retire-testuser-project-card
     pr: 15
@@ -1098,7 +1098,7 @@ channels:
   # older core PRs outside the requested candidate set.
   core-259:
     enabled: true
-    repository: free-autonomy-harness/harness-core
+    repository: free-autonomy-harness/fah-core
     base_ref: main
     head_ref: prep/core-ab-switch
     pr: 259
@@ -1111,7 +1111,7 @@ channels:
 
   core-260:
     enabled: true
-    repository: free-autonomy-harness/harness-core
+    repository: free-autonomy-harness/fah-core
     base_ref: main
     head_ref: prep/core-docs-switch2
     pr: 260
@@ -1152,7 +1152,7 @@ channels:
 
   core-262:
     enabled: true
-    repository: free-autonomy-harness/harness-core
+    repository: free-autonomy-harness/fah-core
     base_ref: main
     head_ref: feat/target-register-combined
     pr: 262
@@ -1171,7 +1171,7 @@ channels:
 
   core-263:
     enabled: true
-    repository: free-autonomy-harness/harness-core
+    repository: free-autonomy-harness/fah-core
     base_ref: main
     head_ref: feat/project-card
     pr: 263
@@ -1187,7 +1187,7 @@ channels:
 
   harness-work-16:
     enabled: true
-    repository: free-autonomy-harness/harness-work
+    repository: free-autonomy-harness/fah-work
     base_ref: main
     head_ref: fix/lessons-extract-repoint
     pr: 16
@@ -1202,7 +1202,7 @@ channels:
 
   harness-work-17:
     enabled: true
-    repository: free-autonomy-harness/harness-work
+    repository: free-autonomy-harness/fah-work
     base_ref: main
     head_ref: feat/memory-mode-full
     pr: 17
@@ -1237,7 +1237,7 @@ channels:
     # No check-runs on this head yet: harness-console gains CI in
     # harness-console-19; native `test` must be re-run on this head before merge.
     enabled: true
-    repository: free-autonomy-harness/harness-console
+    repository: free-autonomy-harness/fah-console
     base_ref: main
     head_ref: fix/run-issue-recognition
     pr: 18
@@ -1250,7 +1250,7 @@ channels:
 
   harness-console-19:
     enabled: true
-    repository: free-autonomy-harness/harness-console
+    repository: free-autonomy-harness/fah-console
     base_ref: main
     head_ref: feat/console-ci
     pr: 19

@@ -2,7 +2,7 @@
 """Доверенный merge для замороженных manual-development каналов.
 
 Это отдельный узкий контур для dev-PR, которые нельзя закрыть обычным
-``kernel-merge`` (у него allow-list только для harness-core).  Политика
+``kernel-merge`` (у него allow-list только для fah-core).  Политика
 канала хранится в ``manual-dev-channels.yml``; workflow_dispatch передаёт
 только ``channel_id`` и ожидаемый ``expected_head_sha``.
 

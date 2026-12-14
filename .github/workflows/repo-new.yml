@@ -62,7 +62,7 @@ jobs:
       # repo_bootstrap.py подключает её по --core-scripts core-checkout/scripts.
       - uses: actions/checkout@v4
         with:
-          repository: free-autonomy-harness/harness-core
+          repository: free-autonomy-harness/fah-core
           path: core-checkout
           persist-credentials: false
 

@@ -1,7 +1,7 @@
 """Тесты доверенного merge kernel PR (manage-settings/scripts/kernel_merge.py).
 
 Главный инвариант: kernel PR (ветка harness/issue-*, multi-file, в
-harness-core) мержится ТОЛЬКО когда все гейты зелёные:
+fah-core) мержится ТОЛЬКО когда все гейты зелёные:
 
 - check run `meta-review` на head SHA = success, создан App ревьюера
   (REVIEW_APP_ID), и это НЕ App мерджера;
@@ -37,7 +37,7 @@ sys.path.insert(0, str(SCRIPTS))
 import kernel_merge as km  # noqa: E402
 from gh import GitHubError  # noqa: E402
 
-REPO = "free-autonomy-harness/harness-core"
+REPO = "free-autonomy-harness/fah-core"
 ROOT = Path(__file__).resolve().parents[1]
 KERNEL_WORKFLOW = ROOT / ".github" / "workflows" / "kernel-merge.yml"
 HEAD_SHA = "a" * 40
@@ -407,7 +407,7 @@ class BranchGuardTest(unittest.TestCase):
                 self.assertEqual(gh.merge_calls, [])
 
     def test_fork_head_repo_rejected(self) -> None:
-        gh = FakeGH(head_repo="some-fork/harness-core")
+        gh = FakeGH(head_repo="some-fork/fah-core")
         with self.assertRaises(km.KernelMergeError):
             merge(gh)
 
@@ -847,7 +847,7 @@ class IssueFinalizationTest(unittest.TestCase):
         self.assertEqual(gh.closed_issues, [51])
         self.assertTrue(gh.issue_comments)
         self.assertIn(
-            "https://github.com/free-autonomy-harness/harness-core/pull/7",
+            "https://github.com/free-autonomy-harness/fah-core/pull/7",
             gh.issue_comments[0],
         )
 
@@ -939,7 +939,7 @@ class KernelMergeWorkflowTest(unittest.TestCase):
         text = KERNEL_WORKFLOW.read_text(encoding="utf-8")
         # Admin App-токен должен видеть fah-verify, иначе dispatch meta-review
         # после rebase получит 403/404 и merge будет fail-closed отклонён.
-        self.assertIn("repositories: harness-core,fah-verify", text)
+        self.assertIn("repositories: fah-core,fah-verify", text)
         self.assertIn("--review-wait-seconds", text)
         self.assertIn("--verify-repo", text)
 
