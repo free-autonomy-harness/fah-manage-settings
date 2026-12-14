@@ -159,6 +159,7 @@ channels:
       - .github/workflows/publish.yml
       - .github/workflows/scaffold.yml
       - deploy/scaffold.py
+      - publish/deploy.py
       - publish/pr.py
       - publish/revert.py
       - publish/run.py
@@ -167,7 +168,9 @@ channels:
       - scripts/premerge_gate.py
       - targets/core.yml
       - tests/test_chronicle.py
+      - tests/test_common.py
       - tests/test_flow.py
+      - tests/test_guard.py
       - tests/test_premerge_direct_review.py
       - tests/test_premerge_gate.py
       - tests/test_premerge_gate_integration.py
@@ -674,6 +677,349 @@ channels:
     base_ref: main
     head_ref: chore/policy-memory-bc
     pr: 16
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - manual-dev-channels.yml
+      - tests/test_manual_dev_merge.py
+
+  # Policy batch 2: verified PR queue (core/docs/verify/work). Each entry
+  # was checked against origin/main first: no duplicate repository+PR or
+  # repository+head_ref channel.
+  core-248:
+    enabled: true
+    repository: free-autonomy-harness/harness-core
+    base_ref: main
+    head_ref: fix/oauth-target-manifest
+    pr: 248
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - targets/oauth-worker-tool.yml
+      - tests/test_targets.py
+
+  core-249:
+    enabled: true
+    repository: free-autonomy-harness/harness-core
+    base_ref: main
+    head_ref: fix/chronicle-v2-gaps
+    pr: 249
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - .github/workflows/chronicle.yml
+      - scripts/chronicle.py
+      - tests/test_chronicle.py
+      - tests/test_chronicle_workflow.py
+
+  core-250:
+    enabled: true
+    repository: free-autonomy-harness/harness-core
+    base_ref: main
+    head_ref: fix/giveup-terminal-guards
+    pr: 250
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - publish/run.py
+      - scripts/bootstrap_labels.py
+      - scripts/common.py
+      - scripts/dispatch.py
+      - scripts/notify.py
+      - scripts/progress_check.py
+      - scripts/resume.py
+      - tests/test_common.py
+      - tests/test_dispatch_comment_rescue.py
+      - tests/test_dispatch_dry_run.py
+      - tests/test_dispatch_slots.py
+      - tests/test_flow.py
+      - tests/test_freellmapi_llm.py
+      - tests/test_idle_watchdog.py
+      - tests/test_kernel_auto_merge.py
+      - tests/test_merge_summary.py
+      - tests/test_progress_check.py
+      - tests/test_publish.py
+      - tests/test_publish_stagnation.py
+      - tests/test_resume_publish.py
+      - tests/test_safe_exit.py
+
+  core-251:
+    enabled: true
+    repository: free-autonomy-harness/harness-core
+    base_ref: main
+    head_ref: docs/chronicle-canonical-url
+    pr: 251
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - docs/CAPABILITIES.md
+      - docs/architecture.md
+      - docs/operations.md
+      - scripts/chronicle.py
+
+  core-252:
+    enabled: true
+    repository: free-autonomy-harness/harness-core
+    base_ref: main
+    head_ref: fix/chronicle-robustness
+    pr: 252
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - scripts/chronicle.py
+      - tests/test_chronicle.py
+
+  core-253:
+    enabled: true
+    repository: free-autonomy-harness/harness-core
+    base_ref: main
+    head_ref: fix/target-bridge-cleanup
+    pr: 253
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - .github/workflows/target-register.yml
+      - docs/operator-runbook.md
+      - scripts/common.py
+      - scripts/target_register.py
+      - tests/test_common.py
+      - tests/test_target_register.py
+
+  core-254:
+    enabled: true
+    repository: free-autonomy-harness/harness-core
+    base_ref: main
+    head_ref: fix/ab-report-quality-followup
+    pr: 254
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - scripts/ab_report.py
+      - tests/test_ab_report.py
+
+  core-255:
+    # Disabled: stacked on core-254 (base fix/ab-report-quality-followup).
+    # Enabling it now would merge into the predecessor branch; after the
+    # predecessor lands, GitHub retargets the PR to main and a frozen
+    # base_ref would go stale. Re-enable with base_ref: main after retarget.
+    enabled: false
+    repository: free-autonomy-harness/harness-core
+    base_ref: main
+    head_ref: fix/ab-report-validpr
+    pr: 255
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - scripts/ab_report.py
+      - tests/test_ab_report.py
+
+  core-256:
+    enabled: true
+    repository: free-autonomy-harness/harness-core
+    base_ref: main
+    head_ref: feat/targets-work-manifest
+    pr: 256
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - targets/work.yml
+      - tests/test_targets.py
+
+  core-257:
+    enabled: true
+    repository: free-autonomy-harness/harness-core
+    base_ref: main
+    head_ref: fix/intake-targeted-issues
+    pr: 257
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - .github/workflows/dispatch.yml
+      - scripts/dispatch.py
+      - tests/test_active_issue_progress.py
+      - tests/test_dispatch_comment_rescue.py
+      - tests/test_dispatch_dry_run.py
+      - tests/test_dispatch_intake.py
+      - tests/test_dispatch_slots.py
+      - tests/test_dispatch_subissues.py
+      - tests/test_dispatch_triggers.py
+      - tests/test_freellmapi_llm.py
+
+  core-258:
+    enabled: true
+    repository: free-autonomy-harness/harness-core
+    base_ref: main
+    head_ref: prep/rename-fah-names
+    pr: 258
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - .github/workflows/chronicle.yml
+      - .github/workflows/daily.yml
+      - .github/workflows/dispatch.yml
+      - .github/workflows/harness-edit.yml
+      - .github/workflows/lessons.yml
+      - .github/workflows/publish.yml
+      - .github/workflows/state.yml
+      - .github/workflows/target-register.yml
+      - README.md
+      - scripts/ab_batch.py
+      - scripts/ab_batch.yml
+      - scripts/audit_autonomy.py
+      - scripts/bootstrap_labels.py
+      - scripts/check_app.py
+      - scripts/chronicle.py
+      - scripts/diary_archive.py
+      - scripts/dispatch.py
+      - scripts/harness_edit.py
+      - scripts/issues_cleanup.py
+      - scripts/migrate_project_parents.py
+      - scripts/probe_budget.py
+      - scripts/project_report.py
+      - scripts/publish_lessons.py
+      - scripts/repo_new.py
+      - scripts/state.py
+      - targets/console.yml
+      - targets/core.yml
+      - tests/test_ab_batch.py
+      - tests/test_ab_batch_token.py
+      - tests/test_audit_autonomy.py
+      - tests/test_chronicle.py
+      - tests/test_chronicle_workflow.py
+      - tests/test_deploy.py
+      - tests/test_dispatch_comment_rescue.py
+      - tests/test_dispatch_subissues.py
+      - tests/test_freellmapi_llm.py
+      - tests/test_harness_edit.py
+      - tests/test_kernel_auto_merge.py
+      - tests/test_lessons.py
+      - tests/test_migrate_project_parents.py
+      - tests/test_profiles.py
+      - tests/test_publish.py
+      - tests/test_repo_new.py
+
+  fah-docs-14:
+    enabled: true
+    repository: free-autonomy-harness/fah-docs
+    base_ref: main
+    head_ref: docs/capabilities-sync-c1-c4
+    pr: 14
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - guides/CAPABILITIES.md
+
+  fah-docs-15:
+    # C6 final; the older fah-docs-split2-c6 channel (PR 7) points at a
+    # closed PR and stays as an audit record.
+    enabled: true
+    repository: free-autonomy-harness/fah-docs
+    base_ref: main
+    head_ref: split2/c6-final
+    pr: 15
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - runbooks/operator-runbook.md
+
+  fah-verify-10:
+    enabled: true
+    repository: free-autonomy-harness/fah-verify
+    base_ref: main
+    head_ref: fix/qualitative-gate-main
+    pr: 10
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - .github/workflows/meta-review.yml
+      - README.md
+      - docs/agent-guide.md
+      - scripts/meta_review.py
+      - tests/test_meta_review.py
+      - tests/test_meta_review_workflow.py
+
+  fah-verify-11:
+    enabled: true
+    repository: free-autonomy-harness/fah-verify
+    base_ref: main
+    head_ref: fix/verify-app-identity-main
+    pr: 11
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - .github/workflows/meta-review.yml
+      - README.md
+      - docs/agent-guide.md
+      - scripts/reviewer_app_identity.py
+      - tests/test_immunity.py
+      - tests/test_meta_review_workflow.py
+      - tests/test_reviewer_app_identity.py
+
+  harness-work-13:
+    enabled: true
+    repository: free-autonomy-harness/harness-work
+    base_ref: main
+    head_ref: fix/test-user-ledger-parent-final
+    pr: 13
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - scripts/test_user_requests.py
+      - tests/test_test_user.py
+      - tests/test_test_user_requests.py
+
+  harness-work-14:
+    enabled: true
+    repository: free-autonomy-harness/harness-work
+    base_ref: main
+    head_ref: fix/role-models-savant-muse
+    pr: 14
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - scripts/prompt.en.md
+      - scripts/prompt.md
+      - scripts/subagent_protocol.py
+      - tests/test_subagent_roles.py
+
+  harness-work-15:
+    enabled: true
+    repository: free-autonomy-harness/harness-work
+    base_ref: main
+    head_ref: fix/retire-testuser-project-card
+    pr: 15
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - scripts/test_user.py
+      - tests/test_project_card.py
+      - tests/test_test_user.py
+
+  fah-manage-settings-18:
+    enabled: true
+    repository: free-autonomy-harness/fah-manage-settings
+    base_ref: main
+    head_ref: chore/policy-batch2
+    pr: 18
     native_checks: [test]
     issue: null
     issue_repo: null
