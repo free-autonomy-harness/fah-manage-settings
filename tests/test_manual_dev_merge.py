@@ -400,6 +400,10 @@ class ManifestTest(unittest.TestCase):
                 "fah-docs-split2-c5",
                 "fah-docs-split2-c6",
                 "fah-docs-split2-c7",
+                "fah-shell-labcheck-4",
+                "harness-work-10",
+                "fah-verify-8",
+                "fah-manage-settings-7",
             },
         )
         self.assertTrue(POLICIES["fah-shell-1"].enabled)
@@ -614,6 +618,44 @@ class ManifestTest(unittest.TestCase):
             ),
         )
         self.assertEqual(len(POLICIES["fah-docs-split2-c1"].allowed_paths or ()), 7)
+        labcheck = POLICIES["fah-shell-labcheck-4"]
+        self.assertTrue(labcheck.enabled)
+        self.assertEqual(labcheck.repository, "free-autonomy-harness/fah-shell")
+        self.assertEqual(labcheck.pr, 4)
+        self.assertEqual(labcheck.head_ref, "fix/lab-check-judge-env")
+        self.assertEqual(labcheck.native_checks, ("unit",))
+        self.assertEqual(
+            labcheck.allowed_paths,
+            (
+                "README.md",
+                "scripts/harness2_install_check.py",
+                "scripts/harness2_lab.sh",
+                "tests/test_harness2_lab_workflow.py",
+            ),
+        )
+        gitleaks = POLICIES["harness-work-10"]
+        self.assertTrue(gitleaks.enabled)
+        self.assertEqual(gitleaks.pr, 10)
+        self.assertEqual(
+            gitleaks.allowed_paths,
+            (
+                ".github/workflows/agent.yml",
+                "scripts/gitleaks_scan.py",
+                "tests/test_gitleaks_gate.py",
+            ),
+        )
+        truncation = POLICIES["fah-verify-8"]
+        self.assertTrue(truncation.enabled)
+        self.assertEqual(truncation.pr, 8)
+        self.assertEqual(len(truncation.allowed_paths or ()), 11)
+        self.assertIn("scripts/meta_review.py", truncation.allowed_paths or ())
+        policy_self = POLICIES["fah-manage-settings-7"]
+        self.assertTrue(policy_self.enabled)
+        self.assertEqual(policy_self.pr, 7)
+        self.assertEqual(
+            policy_self.allowed_paths,
+            ("manual-dev-channels.yml", "tests/test_manual_dev_merge.py"),
+        )
         self.assertEqual(
             POLICIES["fah-docs-split2-c2"].allowed_paths,
             (
