@@ -235,3 +235,18 @@ channels:
       - README.md
       - scripts/repo_bootstrap.py
       - tests/test_repo_bootstrap.py
+
+  fah-manage-settings-operational-5:
+    enabled: true
+    repository: free-autonomy-harness/fah-manage-settings
+    base_ref: main
+    head_ref: manual/bootstrap-verify-reviewer
+    pr: 5
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - .github/workflows/manual-dev-merge.yml
+      - manual-dev-channels.yml
+      - scripts/manual_dev_merge.py
+      - tests/test_manual_dev_merge.py

@@ -333,6 +333,7 @@ class ManifestTest(unittest.TestCase):
                 "fah-verify-1",
                 "oauth-worker-tool-1",
                 "fah-manage-settings-2",
+                "fah-manage-settings-operational-5",
             },
         )
         self.assertTrue(POLICIES["fah-shell-1"].enabled)
@@ -452,6 +453,19 @@ class ManifestTest(unittest.TestCase):
                 "README.md",
                 "scripts/repo_bootstrap.py",
                 "tests/test_repo_bootstrap.py",
+            ),
+        )
+        operational = POLICIES["fah-manage-settings-operational-5"]
+        self.assertTrue(operational.enabled)
+        self.assertEqual(operational.pr, 5)
+        self.assertEqual(operational.head_ref, "manual/bootstrap-verify-reviewer")
+        self.assertEqual(
+            operational.allowed_paths,
+            (
+                ".github/workflows/manual-dev-merge.yml",
+                "manual-dev-channels.yml",
+                "scripts/manual_dev_merge.py",
+                "tests/test_manual_dev_merge.py",
             ),
         )
 
