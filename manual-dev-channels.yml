@@ -203,8 +203,8 @@ channels:
     base_ref: main
     # Default-branch reviewer recognises harness/issue-* as kernel mode;
     # candidate code never dispatches or certifies its own review.
-    head_ref: harness/issue-2-manual
-    pr: 5
+    head_ref: harness/issue-2-manual-rebased
+    pr: 7
     native_checks: [test]
     issue: null
     issue_repo: null

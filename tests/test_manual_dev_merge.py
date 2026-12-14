@@ -414,8 +414,8 @@ class ManifestTest(unittest.TestCase):
             ("scripts/meta_review.py", "tests/test_meta_review.py"),
         )
         self.assertTrue(POLICIES["fah-verify-1"].enabled)
-        self.assertEqual(POLICIES["fah-verify-1"].pr, 5)
-        self.assertEqual(POLICIES["fah-verify-1"].head_ref, "harness/issue-2-manual")
+        self.assertEqual(POLICIES["fah-verify-1"].pr, 7)
+        self.assertEqual(POLICIES["fah-verify-1"].head_ref, "harness/issue-2-manual-rebased")
         self.assertEqual(len(POLICIES["fah-verify-1"].allowed_paths or ()), 6)
         oauth = POLICIES["oauth-worker-tool-1"]
         self.assertTrue(oauth.enabled)
