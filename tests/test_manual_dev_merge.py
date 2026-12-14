@@ -409,6 +409,7 @@ class ManifestTest(unittest.TestCase):
                 "fah-manage-settings-9",
                 "fah-manage-settings-10",
                 "fah-manage-settings-13",
+                "fah-manage-settings-14",
                 "fah-shell-memory-part1",
                 "fah-verify-budget",
                 "fah-shell-memory-a",
@@ -661,7 +662,7 @@ class ManifestTest(unittest.TestCase):
             2: "split2/c2-on-main",
             3: "split2/c3-final",
             4: "split2/c4-final",
-            5: "split2/c5-runbook-a",
+            5: "split2/c5-final",
             6: "split2/c6-runbook-b",
             7: "split2/c7-tooling",
         }
@@ -673,7 +674,7 @@ class ManifestTest(unittest.TestCase):
             # C2 was rebased onto main and recreated as PR #9 (old stacked #3
             # closed); C3 was likewise rebased onto main as PR #11 (old #10
             # closed).
-            self.assertEqual(chunk.pr, {2: 9, 3: 11, 4: 12}.get(index, index + 1))
+            self.assertEqual(chunk.pr, {2: 9, 3: 11, 4: 12, 5: 13}.get(index, index + 1))
             self.assertEqual(chunk.head_ref, head_ref)
             self.assertEqual(
                 chunk.native_checks, ("docs",) if index == 7 else ("test",)
@@ -774,6 +775,13 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual(policy_self.pr, 7)
         self.assertEqual(
             policy_self.allowed_paths,
+            ("manual-dev-channels.yml", "tests/test_manual_dev_merge.py"),
+        )
+        policy_self14 = POLICIES["fah-manage-settings-14"]
+        self.assertTrue(policy_self14.enabled)
+        self.assertEqual(policy_self14.pr, 14)
+        self.assertEqual(
+            policy_self14.allowed_paths,
             ("manual-dev-channels.yml", "tests/test_manual_dev_merge.py"),
         )
         policy_self13 = POLICIES["fah-manage-settings-13"]
