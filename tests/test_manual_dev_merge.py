@@ -638,7 +638,7 @@ class ManifestTest(unittest.TestCase):
             2: "split2/c2-on-main",
             3: "split2/c3-final",
             4: "split2/c4-final",
-            5: "split2/c5-runbook-a",
+            5: "split2/c5-final",
             6: "split2/c6-runbook-b",
             7: "split2/c7-tooling",
         }
@@ -650,7 +650,7 @@ class ManifestTest(unittest.TestCase):
             # C2 was rebased onto main and recreated as PR #9 (old stacked #3
             # closed); C3 was likewise rebased onto main as PR #11 (old #10
             # closed).
-            self.assertEqual(chunk.pr, {2: 9, 3: 11, 4: 12}.get(index, index + 1))
+            self.assertEqual(chunk.pr, {2: 9, 3: 11, 4: 12, 5: 13}.get(index, index + 1))
             self.assertEqual(chunk.head_ref, head_ref)
             self.assertEqual(
                 chunk.native_checks, ("docs",) if index == 7 else ("test",)

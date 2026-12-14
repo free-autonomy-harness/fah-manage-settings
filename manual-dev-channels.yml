@@ -402,8 +402,8 @@ channels:
     enabled: true
     repository: free-autonomy-harness/fah-docs
     base_ref: main
-    head_ref: split2/c5-runbook-a
-    pr: 6
+    head_ref: split2/c5-final
+    pr: 13
     native_checks: [test]
     issue: null
     issue_repo: null
