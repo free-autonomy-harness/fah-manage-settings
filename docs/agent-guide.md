@@ -49,9 +49,15 @@ GitHub `fah-manage-settings` (декларативная настройка ор
 
 `bootstrap/app-manifest.yml` — файл-источник прав Admin App. Ожидаемые права:
 `administration`, `contents`, `issues`, `pull_requests`, `actions`, `pages`,
-`variables` — `write`; `checks` — `write`; `metadata` — `read`. Права
-проверяются через `GET /app/installations` и практические пробы
+`variables` — `write`; `checks`, `statuses` — `read`; `metadata` —
+`read`. Права проверяются через `GET /app/installations` и практические пробы
 (`app_permissions.py`). Права App меняются только в UI GitHub.
+`pull_requests: write` и `checks` подтверждены живыми прогонами (run
+47627002710 и merge run 48067435843): `Checks: write` нужен App ревьюера,
+который создаёт check run `meta-review`, Admin App его только читает.
+`statuses: read` нужен merger'ам — они читают commit statuses
+`harness/verify`/`external/verify`; rebase (`update-branch`) дополнительно
+требует `contents: write`.
 
 ## Доверенные merge
 

@@ -79,8 +79,8 @@
 
 | Секция | Смысл |
 |---|---|
-| `default_permissions` | ожидаемые права, выданные App: `administration`, `contents`, `issues`, `pull_requests`, `actions`, `pages`, `variables` — `write`, `checks` — `write`, `metadata` — `read`. Право `variables` выдано 2026-12-04 и подтверждено фактом (живой смоук поставил `HARNESS_TARGET`, проба `GET /repos/{repo}/actions/variables` отвечает 200). Нюанс: в карте прав установки (`GET /app/installations`) ключа `variables` нет — GitHub не отдаёт его там, поэтому проверка подтверждает его практической пробой. `pull_requests: write` подтверждено живым прогоном (run 47627002710), `checks: write` — живым merge мета-правки (run 48067435843); факт добирает `manage / app-permissions` (run 47694129282 показал, что одного `Checks: read` мало: токен ревьюера не выдавался) |
-| `required_permissions` | обязательные права и уровень: `administration`, `contents`, `issues`, `variables`, `pull_requests`, `checks` — `write`. Проверка сравнивает факт с этим списком и при нехватке завершается с кодом 1 (fail-closed). Если факт ниже манифеста, `manage / app-permissions` честно падает — это сигнал выдать право в UI, а не сбой харнеса |
+| `default_permissions` | ожидаемые права, выданные App: `administration`, `contents`, `issues`, `pull_requests`, `actions`, `pages`, `variables` — `write`, `checks`, `statuses` — `read`, `metadata` — `read`. Право `variables` выдано 2026-12-04 и подтверждено фактом (живой смоук поставил `HARNESS_TARGET`, проба `GET /repos/{repo}/actions/variables` отвечает 200). Нюанс: в карте прав установки (`GET /app/installations`) ключа `variables` нет — GitHub не отдаёт его там, поэтому проверка подтверждает его практической пробой. `pull_requests: write` подтверждено живым прогоном (run 47627002710), `checks` — живым merge мета-правки (run 48067435843): App читает check-runs. `Checks: write` нужен App ревьюера, который создаёт check run `meta-review` (run 47694129282 показал, что с одним `Checks: read` токен ревьюера не выдавался), Admin App его только читает. `statuses: read` нужен merger'ам: `kernel_merge.py` читает commit statuses `harness/verify`/`external/verify` |
+| `required_permissions` | обязательные права и уровень: `administration`, `contents`, `issues`, `variables`, `pull_requests` — `write`, `checks`, `statuses` — `read`. Проверка сравнивает факт с этим списком и при нехватке завершается с кодом 1 (fail-closed). Если факт ниже манифеста, `manage / app-permissions` честно падает — это сигнал выдать право в UI, а не сбой харнеса |
 | `permission_usage` | где нужно каждое право — по 403 сразу понятно, что чинить |
 | `installation` | `owner: free-autonomy-harness`, `repository_access: all` — иначе новые репозитории не подхватятся |
 | `default_events` | пустой список: события App не используются |
@@ -135,17 +135,22 @@ python3 scripts/app_permissions.py \
 
 ## Токен App без `permission-*`
 
-В `repo-new.yml` и `app-permissions.yml` у шага
+В `repo-new.yml`, `app-permissions.yml`, `spec-merge.yml`,
+`harness-edit-merge.yml`, `kernel-merge.yml` и `manual-dev-merge.yml` у шага
 `actions/create-github-app-token@v2` намеренно **не** перечислены инпуты
-`permission-*`: заданы только `app-id`, `private-key` и `owner`. Токен получает
-все права, реально выданные установке App, поэтому новое право, выданное в UI,
-подхватывается сразу — без правки workflow. Явный список сужал бы токен и ломал
-шаги: `create-github-app-token` падает целиком, если у установки нет
-запрошенного права.
+`permission-*`: заданы только `app-id`, `private-key` и `owner` (и
+`repositories`, где токен надо сузить). Токен получает все права, реально
+выданные установке App, поэтому новое право, выданное в UI, подхватывается
+сразу — без правки workflow. Явный список сужал бы токен и ломал шаги:
+`create-github-app-token` падает целиком, если у установки нет запрошенного
+права.
 
-Во всех трёх workflow также не задан `repositories`: `owner` без этого инпута
-означает токен на все репозитории установки, а не только на `manage-settings`.
-Какие из них настраивать, ограничивает `settings.yml`, а не scope токена.
+`owner` без `repositories` означает токен на все репозитории установки, а не
+только на `manage-settings` (так в `repo-new`, `app-permissions` и
+`spec-merge`). Где scope надо сузить, `repositories` задан: `kernel-merge.yml`
+— `harness-core,fah-verify`, `harness-edit-merge.yml` — `harness-work`,
+`manual-dev-merge.yml` — замороженные репозитории каналов. Какие репозитории
+настраивать, ограничивает `settings.yml`, а не scope токена.
 
 `manage.yml` — осознанное исключение: его основной токен запрашивает явно
 `administration: write`, `contents: write`, `issues: read`. Pages вынесен в
@@ -174,7 +179,9 @@ Workflow `.github/workflows/harness-edit-merge.yml` запускается то�
 Инпуты: `repo` (по умолчанию `free-autonomy-harness/harness-work`), `pr`.
 Токен — Admin App (без `permission-*`, как в `spec-merge`): нужен
 `Administration: write`, чтобы обойти branch protection (`enforce_admins=false`
-в целевых репо).
+в целевых репо), плюс `Pull requests: write` (чтение PR/files и merge),
+`Checks` (чтение `meta-review`), `Contents: write` (`update-branch`),
+`Variables: read` (kill switch) и `Issues: write` (комментарии в PR).
 
 Двойной гейт (`scripts/harness_edit_merge.py`):
 
@@ -198,17 +205,18 @@ merge запрещён (нужен новый review).
 Ошибки — в stderr, JSON-лог — в step summary (и артефактом
 `harness-edit-merge-result`).
 
-Живая предпосылка (нужно одно действие владельца): Admin App
-`free-autonomy-harness-settings` сейчас **не** имеет прав `Pull requests: write`
-и `Checks: write` (живой факт: run 47566486105, `update-branch` → 403
-`Must have admin rights`). Пока они не выданы в UI:
+Живые предпосылки: Admin App `free-autonomy-harness-settings` имеет права
+`Pull requests: write` и `Checks: read` (подтверждено живыми прогонами:
+`pull_requests: write` — run 47627002710, `update-branch` перестал отвечать
+403; `checks` — merge мета-правки run 48067435843, App читает check runs).
+`manage / app-permissions` сверяет факт с манифестом и падает fail-closed,
+если карта установки разойдётся с ним. Если check runs не читаются (403),
+merger пишет в PR «merge не выполнен» и **не мержит** (approve-вердикт
+ревьюера не помогает: гейт review не пройден).
 
-- `manage / app-permissions` падает fail-closed с `missing: pull_requests, checks`;
-- merger читает check runs с 403 → комментарий в PR «merge не выполнен» и
-  **без merge** (approve-вердикт ревьюера не помогает: гейт review не пройден).
-
-Выдать: Org → Settings → GitHub Apps → `free-autonomy-harness-settings` →
-Repository permissions → `Pull requests: read & write`, `Checks: read & write`.
+Если `app-permissions` показывает missing: Org → Settings → GitHub Apps →
+`free-autonomy-harness-settings` → Repository permissions →
+`Pull requests: read & write`, `Checks: read`.
 
 ## Доверенный merge kernel PR: `manage / kernel-merge`
 
@@ -244,10 +252,14 @@ Actor-гейт: автоматический `repository_dispatch` — толь�
 `HARNESS_BOT_ACTOR`), ручной запуск (`workflow_dispatch`) — только от
 `HARNESS_OPERATOR`; любой другой actor = fail-closed. Merge выполняется
 Admin App (как у meta-edit мерджера); Admin App должен иметь те же права,
-что для `harness-edit-merge` (`Pull requests: write`, `Checks: write`), и
-быть установленным на `fah-verify` с `Contents: write` — иначе авто-dispatch
+что для `harness-edit-merge` (`Pull requests: write`, `Checks: read`, `Contents:
+write`, `Statuses: read`, `Variables: read`, `Issues: write`), и быть
+установленным на `fah-verify` с `Contents: write` — иначе авто-dispatch
 `meta-review` после rebase получит 403/404 и merge будет fail-closed отклонён
 с комментарием (workflow выдаёт токену `repositories: harness-core,fah-verify`).
+`Checks: read` нужен для чтения check run `meta-review`, `Statuses: read` —
+для чтения commit statuses `harness/verify`/`external/verify`,
+`Contents: write` — для `update-branch` (rebase) в core.
 
 Выключатель всего контура: переменная `HARNESS_KERNEL_AUTO_MERGE=false` в
 core (`vars` publish workflow). Если dispatch невозможен (нет
@@ -333,10 +345,11 @@ duplicate-quarantine marker, а не владелец задачи. Exact path-s
 3. Нужна variable `HARNESS_OPERATOR` с login оператора. В manage-repo и в
    каждом target-repo нужна `HARNESS_PAUSED` со значением `false` (или `true`
    для явной остановки); отсутствие считается unknown и запрещает merge.
-4. Admin App должен быть установлен на `harness-core`, `harness-work`,
-   `fah-shell`, `fah-docs` и `fah-verify` и иметь фактические права на
-   merge/dispatch/read checks/variables. Token workflow ограничен этими
-   репозиториями.
+4. Admin App должен быть установлен на репозитории каналов: `harness-core`,
+   `harness-work`, `fah-shell`, `fah-docs`, `fah-verify`, `oauth-worker-tool`
+   и `fah-manage-settings` (ровно этот список в `repositories:` workflow) и
+   иметь фактические права на merge/dispatch/read checks/statuses/variables.
+   Token workflow ограничен этими репозиториями.
 5. Оператор передаёт exact текущий 40-символьный SHA выбранного PR. Старый
    SHA, форк, изменившийся head/ref/path или неполный PR-files list блокируют
    merge.
@@ -448,16 +461,22 @@ app-permissions` и запишет результат в дневник.
 
 ## Почему отдельный App
 
-Токен `manage-settings` имеет `administration: write` и `contents: write`. Если бы эти права
-были у `free-autonomy-harness-bot`, модель из `work/agent` потенциально могла бы менять
-защиту веток. Разделение ключей не даёт рантайм-агенту админских прав.
+Admin App нужен `administration: write` (защита веток, создание репо),
+`contents: write` (ветки, rebase), `pull_requests: write` (merge),
+`checks` (read) и `statuses: read` (вердикт и commit
+statuses), `issues: write`, `variables: read`. Если бы эти права были у
+`free-autonomy-harness-bot`, модель из `work/agent` потенциально могла бы
+менять защиту веток. Разделение ключей не даёт рантайм-агенту админских прав.
 
-Токен выдаётся `actions/create-github-app-token@v2`. Во всех workflow передан
-`owner`, но **не передан `repositories`** — значит токен действует на все
-репозитории установки Admin App, а не только на `manage-settings`. Список
-`settings.yml` ограничивает то, что меняет код, но не scope самого токена.
-Это осознанно для discovery новых репозиториев и для работы `repo-new` с только
-что созданным репозиторием; учитывайте при аудите прав.
+Токен выдаётся `actions/create-github-app-token@v2`. `owner` передан во всех
+workflow; `repositories` задан только там, где scope надо сузить
+(`kernel-merge` → `harness-core,fah-verify`, `harness-edit-merge` →
+`harness-work`, `manual-dev-merge` → frozen-репозитории каналов). В
+`repo-new`/`app-permissions`/`spec-merge` `repositories` нет — токен действует
+на все репозитории установки Admin App, а не только на `manage-settings`.
+Список `settings.yml` ограничивает то, что меняет код, но не scope самого
+токена. Это осознанно для discovery новых репозиториев и для работы
+`repo-new` с только что созданным репозиторием; учитывайте при аудите прав.
 
 ## Устаревшее (не использовать)
 

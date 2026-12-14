@@ -29,25 +29,30 @@ redirect_url: https://github.com/free-autonomy-harness/fah-manage-settings
 # GitHub не отдаёт его там; поэтому проверка подтверждает variables практической
 # пробой, а не по карте.
 #
-# P-H2.7c: pull_requests/checks write подтверждены живыми прогонами
+# P-H2.7c: pull_requests/checks выданы и подтверждены живыми прогонами
 # 2026-12-08 (merge мета-правки, run 48067435843); окончательный факт
-# снимает manage / app-permissions:
-#   * pull_requests: write — merge PR мета-редактора + update-branch (rebase);
-#   * checks: write       — ревьюер ставит check run `meta-review`, merger его
-#                           читает (write включает read; одного read мало —
-#                           живой факт run 47694129282: токен не выдавался).
-# Их нужно выдать владельцу руками в UI (Org -> Apps ->
-# free-autonomy-harness-settings -> Repository permissions: Pull requests:
-# read & write, Checks: read & write). Факт подтверждает
-# manage / app-permissions; без write проверка fail-closed (missing), а
-# merger meta-edit PR не видит вердикт ревьюера.
+# сверяет manage / app-permissions:
+#   * pull_requests: write — чтение PR/files и merge PR мета-редактора;
+#   * checks: read        — merger читает check run `meta-review` на head SHA
+#                           (kernel_merge.py, harness_edit_merge.py). Write
+#                           нужен App ревьюера, который создаёт check run
+#                           (живой факт run 47694129282: с read токен
+#                           ревьюера не выдавался) — это другой App, не Admin.
+#   * contents: write     — rebase (update-branch): GitHub требует write
+#                           contents head-репозитория, одного pull_requests
+#                           мало (REST «Update a pull request branch»).
+# Права меняются только в UI (Org -> Apps -> free-autonomy-harness-settings ->
+# Repository permissions: Pull requests: read & write, Checks: read).
+# Без нужного права manage / app-permissions fail-closed (missing), а merger
+# не видит вердикт ревьюера.
 # Имена ключей — как в GitHub API карты прав установки: pull_requests, checks.
 default_permissions:
   administration: write
   contents: write
   issues: write
   pull_requests: write
-  checks: write
+  checks: read
+  statuses: read
   actions: write
   pages: write
   variables: write
@@ -70,16 +75,21 @@ required_permissions:
   # прогонами 2026-12-08; факт добирает manage / app-permissions (fail-closed,
   # если карта установки разойдётся с манифестом).
   pull_requests: write
-  checks: write
+  checks: read
+  # kernel_merge читает combined status harness/verify + external/verify
+  # (GET /commits/{sha}/status) и check runs meta-review. Write не нужен:
+  # статусы и check runs создают verify-workflow'ы и App ревьюера.
+  statuses: read
 
 # Где право нужно — чтобы по 403 сразу понять, чего не хватает.
 permission_usage:
   administration: "создание/удаление репо, PATCH /repos (настройки), branch protection"
-  contents: "чтение кода, ветки, коммиты, PR"
-  issues: "issue в новом репо, комментарии в дневник harness-core#15"
-  variables: "переменные репо (PUT /repos/{repo}/actions/variables) — отдельное право!"
-  pull_requests: "merge PR мета-редактора (P-H2.7c) и update-branch (rebase) в spec-merge; выдано и подтверждено живым прогоном (run 47627002710)"
-  checks: "ревьюер ставит check run `meta-review` на head SHA (P-H2.7b), merger читает его перед merge (P-H2.7c); нужен Checks: write (read недостаточно — живой run 47694129282: токен не выдавался), без права merger не видит вердикт и не сливает PR (fail-closed)"
+  contents: "чтение кода/веток/коммитов/PR, создание и удаление task-веток (git refs), rebase update-branch и repository_dispatch в fah-verify (GitHub требует contents: write; одного pull_requests мало)"
+  issues: "issue в новом репо, комментарии в дневник harness-core#15, labels и close queue-issue"
+  variables: "переменные репо (PUT /repos/{repo}/actions/variables) — отдельное право! Также read kill switches HARNESS_META_EDIT_PAUSE/HARNESS_PAUSED"
+  pull_requests: "чтение PR/files и merge PR (PUT /pulls/{n}/merge); выдано и подтверждено живым прогоном (run 47627002710). update-branch дополнительно требует contents: write"
+  checks: "merger читает check run `meta-review` на head SHA (P-H2.7c), ревьюер его создаёт (P-H2.7b). Admin App достаточно read; write нужен App ревьюера (живой run 47694129282: с read токен не выдавался). Без права merger не видит вердикт и не сливает PR (fail-closed)"
+  statuses: "чтение commit statuses harness/verify + external/verify перед kernel/manual-dev merge (GET /commits/{sha}/status); write не нужен"
   actions: "запуск workflow, артефакты, отмена прогонов"
   pages: "build_type=workflow для Pages (P0.2), статус сборки"
   metadata: "метаданные репо (всегда read, без него токен не работает)"
