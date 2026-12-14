@@ -408,6 +408,7 @@ class ManifestTest(unittest.TestCase):
                 "fah-manage-settings-8",
                 "fah-manage-settings-9",
                 "fah-manage-settings-10",
+                "fah-manage-settings-13",
                 "fah-shell-memory-part1",
                 "fah-verify-budget",
             },
