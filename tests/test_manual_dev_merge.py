@@ -411,6 +411,9 @@ class ManifestTest(unittest.TestCase):
                 "fah-manage-settings-13",
                 "fah-shell-memory-part1",
                 "fah-verify-budget",
+                "fah-shell-memory-a",
+                "harness-work-11",
+                "fah-manage-settings-12",
             },
         )
         self.assertTrue(POLICIES["fah-shell-1"].enabled)
@@ -633,6 +636,26 @@ class ManifestTest(unittest.TestCase):
             ),
         )
         self.assertEqual(len(memory_part1.allowed_paths or ()), 6)
+        memory_a = POLICIES["fah-shell-memory-a"]
+        self.assertTrue(memory_a.enabled)
+        self.assertEqual(memory_a.repository, "free-autonomy-harness/fah-shell")
+        self.assertEqual(memory_a.base_ref, "main")
+        self.assertEqual(memory_a.pr, 7)
+        self.assertEqual(memory_a.head_ref, "manual/memory-a-structured")
+        self.assertEqual(memory_a.native_checks, ("unit",))
+        self.assertIsNone(memory_a.issue)
+        self.assertIsNone(memory_a.issue_repo)
+        self.assertEqual(
+            memory_a.allowed_paths,
+            (
+                "README.md",
+                "scripts/shell_support.py",
+                "scripts/structured_memory.py",
+                "tests/test_shell_support.py",
+                "tests/test_structured_memory.py",
+            ),
+        )
+        self.assertEqual(len(memory_a.allowed_paths or ()), 5)
         docs_heads = {
             1: "split2/c1-guides-a",
             2: "split2/c2-on-main",
@@ -698,6 +721,29 @@ class ManifestTest(unittest.TestCase):
                 "tests/test_gitleaks_gate.py",
             ),
         )
+        test_user_concurrency = POLICIES["harness-work-11"]
+        self.assertTrue(test_user_concurrency.enabled)
+        self.assertEqual(
+            test_user_concurrency.repository,
+            "free-autonomy-harness/harness-work",
+        )
+        self.assertEqual(test_user_concurrency.base_ref, "main")
+        self.assertEqual(test_user_concurrency.pr, 11)
+        self.assertEqual(
+            test_user_concurrency.head_ref, "fix/test-user-concurrency-rebased"
+        )
+        self.assertEqual(test_user_concurrency.native_checks, ("test",))
+        self.assertIsNone(test_user_concurrency.issue)
+        self.assertIsNone(test_user_concurrency.issue_repo)
+        self.assertEqual(
+            test_user_concurrency.allowed_paths,
+            (
+                ".github/workflows/test-user.yml",
+                "docs/agent-guide.md",
+                "tests/test_test_user_requests.py",
+            ),
+        )
+        self.assertEqual(len(test_user_concurrency.allowed_paths or ()), 3)
         truncation = POLICIES["fah-verify-8"]
         self.assertTrue(truncation.enabled)
         self.assertEqual(truncation.pr, 8)
@@ -774,6 +820,24 @@ class ManifestTest(unittest.TestCase):
         self.assertIsNone(policy_self10.issue_repo)
         self.assertEqual(
             policy_self10.allowed_paths,
+            ("manual-dev-channels.yml", "tests/test_manual_dev_merge.py"),
+        )
+        policy_self12 = POLICIES["fah-manage-settings-12"]
+        self.assertTrue(policy_self12.enabled)
+        self.assertEqual(
+            policy_self12.repository,
+            "free-autonomy-harness/fah-manage-settings",
+        )
+        self.assertEqual(policy_self12.base_ref, "main")
+        self.assertEqual(
+            policy_self12.head_ref, "chore/policy-memory-testuser-final"
+        )
+        self.assertEqual(policy_self12.pr, 12)
+        self.assertEqual(policy_self12.native_checks, ("test",))
+        self.assertIsNone(policy_self12.issue)
+        self.assertIsNone(policy_self12.issue_repo)
+        self.assertEqual(
+            policy_self12.allowed_paths,
             ("manual-dev-channels.yml", "tests/test_manual_dev_merge.py"),
         )
         self.assertFalse(POLICIES["fah-verify-1"].enabled)
