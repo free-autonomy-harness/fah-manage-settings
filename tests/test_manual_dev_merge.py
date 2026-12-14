@@ -88,6 +88,7 @@ class FakeGH:
         draft: bool = False,
         merged: bool = False,
         mergeable_state: str = "clean",
+        mergeable_state_after_dispatch: str | None = None,
         mergeable: bool | None = True,
         title: str = "manual channel PR",
         body: str = "Explicit frozen manual development change.",
@@ -122,6 +123,7 @@ class FakeGH:
         self.draft = draft
         self.merged = merged
         self.mergeable_state = mergeable_state
+        self.mergeable_state_after_dispatch = mergeable_state_after_dispatch
         self.mergeable = mergeable
         self.title = title
         self.body = body
@@ -161,6 +163,11 @@ class FakeGH:
         if self.native_after_dispatch is not None and self.dispatches:
             return self.native_after_dispatch
         return self.native_runs
+
+    def _current_mergeable_state(self) -> str:
+        if self.mergeable_state_after_dispatch is not None and self.dispatches:
+            return self.mergeable_state_after_dispatch
+        return self.mergeable_state
 
     def _current_review(self) -> list[dict]:
         out = list(self.review_runs)
@@ -225,7 +232,7 @@ class FakeGH:
                     "repo": {"full_name": self.base_repo},
                 },
                 "mergeable": self.mergeable,
-                "mergeable_state": self.mergeable_state,
+                "mergeable_state": self._current_mergeable_state(),
                 "changed_files": (
                     self.changed_files
                     if self.changed_files is not None
@@ -591,6 +598,76 @@ class ScopeTest(unittest.TestCase):
                 with self.assertRaises(mdm.ManualDevMergeError):
                     merge(gh)
                 self.assertEqual(gh.merge_calls, [])
+
+
+class BlockedMergeableStateTest(unittest.TestCase):
+    """Initial `blocked` is allowed so the merger can dispatch fresh review."""
+
+    def test_initial_blocked_dispatches_fresh_review(self) -> None:
+        gh = FakeGH(mergeable_state="blocked", mergeable_state_after_dispatch="clean")
+        result = merge(gh)
+        self.assertTrue(result["merged"])
+        self.assertEqual(len(gh.dispatches), 1)
+        self.assertEqual(gh.dispatches[0][1]["client_payload"]["head_sha"], HEAD_SHA)
+        self.assertEqual(len(gh.merge_calls), 1)
+
+    def test_final_clean_merges_exact_sha_squash_without_force(self) -> None:
+        gh = FakeGH(mergeable_state="blocked", mergeable_state_after_dispatch="clean")
+        merge(gh)
+        self.assertEqual(len(gh.merge_calls), 1)
+        _path, payload = gh.merge_calls[0]
+        self.assertEqual(payload["sha"], HEAD_SHA)
+        self.assertEqual(payload["merge_method"], "squash")
+        self.assertNotIn("force", payload)
+        self.assertNotIn("FORCE", {str(key).upper() for key in payload})
+        self.assertNotIn("force", json.dumps(payload).casefold())
+
+    def test_final_blocked_never_merges(self) -> None:
+        for state in ("blocked", "dirty", "unknown"):
+            with self.subTest(state=state):
+                gh = FakeGH(
+                    mergeable_state="blocked",
+                    mergeable_state_after_dispatch=state,
+                )
+                with self.assertRaises(mdm.ManualDevMergeError):
+                    merge(gh)
+                self.assertEqual(len(gh.dispatches), 1)
+                self.assertEqual(gh.merge_calls, [])
+
+    def test_initial_dirty_unknown_or_unmergeable_never_dispatches(self) -> None:
+        for kwargs in (
+            {"mergeable_state": "dirty"},
+            {"mergeable_state": "unknown"},
+            {"mergeable_state": "blocked", "mergeable": False},
+            {"mergeable_state": "blocked", "mergeable": None},
+        ):
+            with self.subTest(kwargs=kwargs):
+                gh = FakeGH(**kwargs)
+                with self.assertRaises(mdm.ManualDevMergeError):
+                    merge(gh)
+                self.assertEqual(gh.dispatches, [])
+                self.assertEqual(gh.merge_calls, [])
+
+    def test_initial_clean_still_merges(self) -> None:
+        gh = FakeGH(mergeable_state="clean")
+        self.assertTrue(merge(gh)["merged"])
+        self.assertEqual(len(gh.merge_calls), 1)
+
+    def test_validate_pr_gate_depends_on_phase(self) -> None:
+        gh = FakeGH(mergeable_state="blocked")
+        pr = gh.get(f"/repos/{gh.policy.repository}/pulls/{gh.policy.pr}")
+        self.assertEqual(
+            mdm.validate_pr(pr, gh.policy, HEAD_SHA, allow_blocked=True)[0],
+            HEAD_SHA,
+        )
+        with self.assertRaises(mdm.ManualDevMergeError):
+            mdm.validate_pr(pr, gh.policy, HEAD_SHA)
+
+        # mergeable=false stays rejected even on the initial permissive pass.
+        gh = FakeGH(mergeable_state="blocked", mergeable=False)
+        pr = gh.get(f"/repos/{gh.policy.repository}/pulls/{gh.policy.pr}")
+        with self.assertRaises(mdm.ManualDevMergeError):
+            mdm.validate_pr(pr, gh.policy, HEAD_SHA, allow_blocked=True)
 
 
 class PathPolicyTest(unittest.TestCase):

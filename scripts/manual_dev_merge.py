@@ -10,7 +10,11 @@
 
 1. PR открыт, не draft, принадлежит ровно замороженному repository;
    base/head ref, номер PR и exact 40-символьный head SHA совпадают с
-   каналом и входом оператора; fork/base-repo mismatch запрещены;
+   каналом и входом оператора; fork/base-repo mismatch запрещены.  На
+   первом снимке допускается ``mergeable_state=blocked``: обязательный
+   meta-review ещё не запускался, поэтому GitHub блокирует merge до
+   dispatch.  ``mergeable=false/null`` и ``dirty/unknown`` отклоняются
+   всегда;
 2. состав файлов читается полностью, проверяется на immune-пути
    ``manage-settings/``/``verify/`` и, если канал задаёт exact-set, должен
    совпасть с ним буквально;
@@ -25,8 +29,9 @@
 6. для канала без issue PR title и body обязаны быть non-empty, иначе
    reviewer не получает self-contained контекст и merge запрещён;
 7. непосредственно перед merge PR, paths, pause, native checks и новый
-   review перечитываются; base SHA также должен остаться тем же.  Merge API
-   получает exact ``sha`` head SHA.
+   review перечитываются; base SHA также должен остаться тем же.  На этом
+   TOCTOU-снимке ``blocked`` уже не принимается: mergeable_state обязан быть
+   ``clean`` или ``unstable``.  Merge API получает exact ``sha`` head SHA.
 
 Процесс не поддерживает FORCE, rebase, issue labels/close/delete и произвольный
 repository.  Неизвестный или disabled канал всегда отклоняется.
@@ -82,6 +87,12 @@ BAD_PATCH_MARKERS = (
     "GIT binary patch",
 )
 ALLOWED_FILE_STATUSES = frozenset({"added", "modified", "removed"})
+
+# Initial snapshot may be `blocked`: the mandatory meta-review has not been
+# dispatched yet, so GitHub refuses merge until this merger reviews the PR.
+# The TOCTOU snapshot before PUT merge stays strict.
+INITIAL_MERGEABLE_STATES = frozenset({"clean", "unstable", "blocked"})
+FINAL_MERGEABLE_STATES = frozenset({"clean", "unstable"})
 
 TOP_LEVEL_KEYS = frozenset({"version", "owner", "channels"})
 CHANNEL_KEYS = frozenset(
@@ -333,8 +344,18 @@ def validate_pr(
     pr: dict[str, Any],
     policy: ChannelPolicy,
     expected_head_sha: str,
+    *,
+    allow_blocked: bool = False,
 ) -> tuple[str, str]:
-    """Проверить exact repository/base/head/PR/SHA и reject fork/scope drift."""
+    """Проверить exact repository/base/head/PR/SHA и reject fork/scope drift.
+
+    ``allow_blocked=True`` используется только для первого снимка: GitHub
+    помечает PR как ``blocked``, пока не запущен обязательный meta-review.
+    Merger сам отправляет dispatch, поэтому initial ``blocked`` допустим.
+    Перед merge (TOCTOU) вызов идёт со значением по умолчанию: принимаются
+    только ``clean``/``unstable``.  ``mergeable`` false/null и
+    ``dirty``/``unknown`` отклоняются в обоих режимах.
+    """
     number = pr.get("number")
     if isinstance(number, bool) or not isinstance(number, int) or number != policy.pr:
         raise ManualDevMergeError(
@@ -387,7 +408,10 @@ def validate_pr(
         )
 
     mergeable_state = str(pr.get("mergeable_state") or "")
-    if mergeable_state not in ("clean", "unstable"):
+    allowed_states = (
+        INITIAL_MERGEABLE_STATES if allow_blocked else FINAL_MERGEABLE_STATES
+    )
+    if mergeable_state not in allowed_states:
         raise ManualDevMergeError(
             f"PR не mergeable (mergeable_state={mergeable_state or 'missing'})"
         )
@@ -838,9 +862,12 @@ def merge_manual_dev_pr(
         "paused": False,
     }
 
-    # Initial scope/snapshot.
+    # Initial scope/snapshot.  `blocked` is expected here because the fresh
+    # meta-review has not been dispatched yet; it never permits merge by itself.
     pr = get_pr(gh, policy)
-    head_sha, base_sha = validate_pr(pr, policy, expected_head_sha)
+    head_sha, base_sha = validate_pr(
+        pr, policy, expected_head_sha, allow_blocked=True
+    )
     validate_pr_context(pr, policy)
     result["head_sha"] = head_sha
     result["base_sha"] = base_sha
