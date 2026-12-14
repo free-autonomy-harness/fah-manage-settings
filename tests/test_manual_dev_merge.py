@@ -330,6 +330,7 @@ class ManifestTest(unittest.TestCase):
                 "core-239",
                 "core-240",
                 "fah-verify-1",
+                "oauth-worker-tool-1",
             },
         )
         self.assertTrue(POLICIES["fah-shell-1"].enabled)
@@ -400,6 +401,29 @@ class ManifestTest(unittest.TestCase):
         self.assertTrue(POLICIES["fah-verify-1"].enabled)
         self.assertEqual(POLICIES["fah-verify-1"].pr, 3)
         self.assertEqual(POLICIES["fah-verify-1"].head_ref, "harness/issue-2")
+        oauth = POLICIES["oauth-worker-tool-1"]
+        self.assertTrue(oauth.enabled)
+        self.assertEqual(
+            oauth.repository, "free-autonomy-harness/oauth-worker-tool"
+        )
+        self.assertEqual(oauth.base_ref, "main")
+        self.assertEqual(oauth.head_ref, "feat/server-oauth-worker")
+        self.assertEqual(oauth.pr, 1)
+        self.assertEqual(oauth.native_checks, ("test",))
+        self.assertIsNone(oauth.issue)
+        self.assertIsNone(oauth.issue_repo)
+        self.assertEqual(
+            oauth.allowed_paths,
+            (
+                ".github/workflows/ci.yml",
+                ".gitignore",
+                "README.md",
+                "package.json",
+                "test/worker.test.js",
+                "worker.js",
+                "wrangler.toml",
+            ),
+        )
 
     def test_unknown_channel_is_rejected(self) -> None:
         with self.assertRaises(mdm.ManualDevMergeError):
@@ -1030,7 +1054,16 @@ class WorkflowTest(unittest.TestCase):
         token = self._step(doc, "Admin App token")
         self.assertEqual(
             token["with"]["repositories"],
-            "harness-core,harness-work,fah-shell,fah-docs,fah-verify",
+            "harness-core,harness-work,fah-shell,fah-docs,fah-verify,"
+            "oauth-worker-tool",
+        )
+        self.assertFalse(
+            [
+                key
+                for key in token["with"]
+                if str(key).startswith("permission-")
+            ],
+            "Admin App token не должен добавлять отдельные permission-* scopes",
         )
 
     def test_merge_step_uses_env_not_raw_input_interpolation(self) -> None:

@@ -190,3 +190,21 @@ channels:
       - tests/test_meta_review_workflow.py
       - tests/test_profiles.py
       - tests/test_verify_workflow.py
+
+  oauth-worker-tool-1:
+    enabled: true
+    repository: free-autonomy-harness/oauth-worker-tool
+    base_ref: main
+    head_ref: feat/server-oauth-worker
+    pr: 1
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - .github/workflows/ci.yml
+      - .gitignore
+      - README.md
+      - package.json
+      - test/worker.test.js
+      - worker.js
+      - wrangler.toml
