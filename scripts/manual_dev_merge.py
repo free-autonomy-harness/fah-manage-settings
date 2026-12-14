@@ -17,7 +17,11 @@
    всегда;
 2. состав файлов читается полностью, проверяется на immune-пути
    ``manage-settings/``/``verify/`` и, если канал задаёт exact-set, должен
-   совпасть с ним буквально;
+   совпасть с ним буквально.  Если GitHub не отдаёт textual patch для
+   added/modified файла (большой текстовый файл), patch заменяется только
+   contents blob на exact head SHA: строгий UTF-8, без NUL, в разумном
+   размере; бинарный/недоступный blob отклоняется как отсутствующий patch.
+   Проверки rename/copy/mode/binary/submodule при этом не ослабляются;
 3. pause state ``HARNESS_PAUSED`` известен (``true``/``false``) в trusted
    manage-repo и в target-repo; отсутствие/ошибка/мусор = fail-closed;
 4. каждый native check канала завершён успешно на exact SHA и создан App,
@@ -25,7 +29,12 @@
 5. merger сам отправляет repository_dispatch ``meta-review`` в fah-verify с
    mode=manual-channel, channel_id и issue-контекстом.  Вердиком считается
    только НОВЫЙ check run reviewer App на exact SHA, success, с details_url,
-   указывающим на workflow run в fah-verify; старый success не переносится;
+   указывающим на workflow run в fah-verify; старый success не переносится.
+   Failure с ``verdict=unavailable`` в output title/summary отличается от
+   reject: unavailable допускает ровно один повторный dispatch в этом же
+   merge-запуске, reject не повторяется.  Существующий reject на exact SHA
+   (cached reject по check run в GitHub) блокирует повторный запуск без
+   нового dispatch и указывает check id/url в reason;
 6. для канала без issue PR title и body обязаны быть non-empty, иначе
    reviewer не получает self-contained контекст и merge запрещён;
 7. непосредственно перед merge PR, paths, pause, native checks и новый
@@ -39,6 +48,8 @@ repository.  Неизвестный или disabled канал всегда от
 from __future__ import annotations
 
 import argparse
+import base64
+import binascii
 import json
 import os
 import re
@@ -65,6 +76,10 @@ DEFAULT_REVIEW_WAIT_SECONDS = 1500.0
 DEFAULT_POLL_SECONDS = 10.0
 MAX_CHECK_RUN_PAGES = 50
 MAX_FILE_PAGES = 40
+# Contents API на exact SHA используется только когда GitHub не отдал
+# textual patch (большой текстовый файл).  Лимит совпадает с практическим
+# пределом contents payload и не даёт раздуть проверку произвольным blob.
+MAX_TEXT_BLOB_BYTES = 1_048_576
 
 CHANNEL_ID_RE = re.compile(r"^[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?$")
 REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
@@ -340,6 +355,55 @@ def get_pr(gh: Any, policy: ChannelPolicy) -> dict[str, Any]:
     return data
 
 
+def _required_checks_not_satisfied_detail(pr: dict[str, Any]) -> str:
+    """Детализация ``blocked`` только из уже прочитанных данных PR.
+
+    Отдельный GraphQL/REST-запрос не делается: если в payload PR нет
+    ``statusCheckRollup`` (обычный REST ``GET /pulls`` его не отдаёт),
+    честно остаётся общий текст без выдуманных имён checks.  Если rollup
+    присутствует, перечисляются только те его контексты, которые не
+    успешны (CheckRun не ``COMPLETED/SUCCESS``, StatusContext не
+    ``SUCCESS``); успешные контексты в список не попадают.
+    """
+    rollup = pr.get("statusCheckRollup")
+    unsatisfied: list[str] = []
+    seen: set[str] = set()
+    parsed_any = False
+    if isinstance(rollup, list):
+        for entry in rollup:
+            if not isinstance(entry, dict):
+                continue
+            name = str(entry.get("name") or entry.get("context") or "").strip()
+            if not name or name in seen:
+                continue
+            parsed_any = True
+            if "state" in entry and "conclusion" not in entry and "status" not in entry:
+                state = str(entry.get("state") or "")
+                satisfied = state.casefold() == "success"
+                detail = state or "missing"
+            elif "status" in entry or "conclusion" in entry:
+                status = str(entry.get("status") or "")
+                conclusion = str(entry.get("conclusion") or "")
+                satisfied = (
+                    status.casefold() == "completed"
+                    and conclusion.casefold() == "success"
+                )
+                detail = f"{status or 'missing'}/{conclusion or 'none'}"
+            else:
+                satisfied = False
+                detail = "unknown"
+            if not satisfied:
+                seen.add(name)
+                unsatisfied.append(f"{name} ({detail})")
+    if unsatisfied:
+        return "required checks not satisfied: " + ", ".join(unsatisfied)
+    if parsed_any:
+        # Rollup доступен и весь успешен: blocked по иной причине, а не
+        # по checks — не придумываем недостающие checks.
+        return "statusCheckRollup has no unsatisfied checks"
+    return "required checks not satisfied"
+
+
 def validate_pr(
     pr: dict[str, Any],
     policy: ChannelPolicy,
@@ -412,6 +476,12 @@ def validate_pr(
         INITIAL_MERGEABLE_STATES if allow_blocked else FINAL_MERGEABLE_STATES
     )
     if mergeable_state not in allowed_states:
+        if mergeable_state == "blocked":
+            raise ManualDevMergeError(
+                "PR не mergeable (mergeable_state=blocked): blocked ("
+                + _required_checks_not_satisfied_detail(pr)
+                + ")"
+            )
         raise ManualDevMergeError(
             f"PR не mergeable (mergeable_state={mergeable_state or 'missing'})"
         )
@@ -574,8 +644,128 @@ def get_pr_files(
     return entries
 
 
-def check_file_entries(entries: list[dict[str, Any]]) -> list[str]:
-    """Literal paths + безопасный diff entry; никаких path aliases/rename."""
+def _validate_text_blob_contents(
+    data: Any, *, name: str
+) -> None:
+    """Contents payload обязан быть именно текстовым file blob на этом пути.
+
+    Любая неожиданность (не dict, не file, submodule, не base64, ``size``
+    не совпал с декодированным содержимым, пустой/слишком большой blob,
+    не строгий UTF-8 или NUL) — reject: отсутствующий patch нельзя
+    заменять непроверяемым содержимым.
+    """
+    if not isinstance(data, dict):
+        raise ManualDevMergeError(
+            f"file {name!r}: GitHub contents вернул неожиданный payload — merge запрещён"
+        )
+    if data.get("submodule_git_url") or str(data.get("type") or "") != "file":
+        raise ManualDevMergeError(
+            f"file {name!r}: contents blob не является обычным текстовым файлом "
+            f"(type={str(data.get('type') or 'missing')!r}) — merge запрещён"
+        )
+    data_path = data.get("path")
+    if data_path is not None and str(data_path) != name:
+        raise ManualDevMergeError(
+            f"file {name!r}: contents path mismatch ({str(data_path)!r}) — merge запрещён"
+        )
+    if str(data.get("encoding") or "").casefold() != "base64":
+        raise ManualDevMergeError(
+            f"file {name!r}: contents encoding "
+            f"{str(data.get('encoding') or 'missing')!r} не base64 — merge запрещён"
+        )
+    content = data.get("content")
+    if not isinstance(content, str) or not content.strip():
+        raise ManualDevMergeError(
+            f"file {name!r}: contents blob пустой/отсутствует — merge запрещён"
+        )
+    declared_size = data.get("size")
+    if (
+        isinstance(declared_size, int)
+        and not isinstance(declared_size, bool)
+        and declared_size > MAX_TEXT_BLOB_BYTES
+    ):
+        raise ManualDevMergeError(
+            f"file {name!r}: contents blob слишком большой "
+            f"({declared_size} > {MAX_TEXT_BLOB_BYTES}) — merge запрещён"
+        )
+    try:
+        raw = base64.b64decode("".join(content.split()), validate=True)
+    except (binascii.Error, ValueError) as exc:
+        raise ManualDevMergeError(
+            f"file {name!r}: contents blob не является валидным base64 — merge запрещён"
+        ) from exc
+    if not raw:
+        raise ManualDevMergeError(
+            f"file {name!r}: contents blob пустой — merge запрещён"
+        )
+    if len(raw) > MAX_TEXT_BLOB_BYTES:
+        raise ManualDevMergeError(
+            f"file {name!r}: contents blob слишком большой "
+            f"({len(raw)} > {MAX_TEXT_BLOB_BYTES}) — merge запрещён"
+        )
+    if (
+        isinstance(declared_size, int)
+        and not isinstance(declared_size, bool)
+        and declared_size != len(raw)
+    ):
+        raise ManualDevMergeError(
+            f"file {name!r}: contents size mismatch "
+            f"(declared={declared_size}, decoded={len(raw)}) — merge запрещён"
+        )
+    if b"\x00" in raw:
+        raise ManualDevMergeError(
+            f"file {name!r}: contents blob содержит NUL и не является текстовым файлом "
+            "— merge запрещён"
+        )
+    try:
+        raw.decode("utf-8")  # strict: UnicodeDecodeError недопустим как текст
+    except UnicodeDecodeError as exc:
+        raise ManualDevMergeError(
+            f"file {name!r}: contents blob не является строгим UTF-8 — merge запрещён"
+        ) from exc
+
+
+def _fetch_text_blob_at_head_sha(
+    gh: Any, policy: ChannelPolicy, head_sha: str, name: str
+) -> None:
+    """Скачать/проверить текстовый blob через contents API на exact SHA."""
+    if not SHA_RE.fullmatch(str(head_sha or "")):
+        raise ManualDevMergeError(
+            f"file {name!r}: нет exact head SHA для contents fallback — merge запрещён"
+        )
+    quoted_path = urllib.parse.quote(name, safe="/")
+    quoted_ref = urllib.parse.quote(str(head_sha), safe="")
+    url = f"/repos/{policy.repository}/contents/{quoted_path}?ref={quoted_ref}"
+    try:
+        data = gh.get(url)
+    except GitHubError as exc:
+        raise ManualDevMergeError(
+            f"file {name!r}: GitHub не отдал textual patch, а contents blob "
+            f"на exact SHA недоступен (GitHub {exc.status}) — merge запрещён"
+        ) from exc
+    except Exception as exc:  # noqa: BLE001 — transport error fail-closed
+        raise ManualDevMergeError(
+            f"file {name!r}: GitHub не отдал textual patch, а contents blob "
+            f"на exact SHA не читается ({type(exc).__name__}) — merge запрещён"
+        ) from exc
+    _validate_text_blob_contents(data, name=name)
+
+
+def check_file_entries(
+    entries: list[dict[str, Any]],
+    *,
+    gh: Any = None,
+    policy: ChannelPolicy | None = None,
+    head_sha: str | None = None,
+) -> list[str]:
+    """Literal paths + безопасный diff entry; никаких path aliases/rename.
+
+    Отсутствующий patch у added/modified допустим только как замена на
+    contents blob на exact head SHA (``gh``+``policy``+``head_sha`` все
+    заданы) и только после строгой текстовой валидации blob.  Без них —
+    прежний fail-closed reject.  Rename/copy и запрещённые patch markers
+    (mode/binary/submodule) проверяются до любого fallback и не ослаблены.
+    """
     if not entries:
         raise ManualDevMergeError("PR пустой — нечего merge")
     names: list[str] = []
@@ -595,14 +785,17 @@ def check_file_entries(entries: list[dict[str, Any]]) -> list[str]:
         if status in ("added", "modified"):
             patch = entry.get("patch")
             if not isinstance(patch, str) or not patch.strip():
-                raise ManualDevMergeError(
-                    f"file {name!r}: GitHub не отдал textual patch — merge запрещён"
-                )
-            for marker in BAD_PATCH_MARKERS:
-                if marker in patch:
+                if gh is None or policy is None or head_sha is None:
                     raise ManualDevMergeError(
-                        f"file {name!r}: patch содержит запрещённый marker {marker!r}"
+                        f"file {name!r}: GitHub не отдал textual patch — merge запрещён"
                     )
+                _fetch_text_blob_at_head_sha(gh, policy, head_sha, name)
+            else:
+                for marker in BAD_PATCH_MARKERS:
+                    if marker in patch:
+                        raise ManualDevMergeError(
+                            f"file {name!r}: patch содержит запрещённый marker {marker!r}"
+                        )
         if name in names:
             raise ManualDevMergeError(f"duplicate PR path {name!r}")
         names.append(name)
@@ -635,7 +828,10 @@ def check_path_policy(names: list[str], policy: ChannelPolicy) -> None:
         if extra:
             details.append("extra=" + ", ".join(extra))
         raise ManualDevMergeError(
-            "path scope mismatch: " + "; ".join(details or ["sets differ"])
+            "path scope mismatch: "
+            + "; ".join(details or ["sets differ"])
+            + "; allowed="
+            + ", ".join(sorted(policy.allowed_paths))
         )
 
 
@@ -731,6 +927,63 @@ def review_runs_for_sha(
     ]
 
 
+_VERDICT_RE = re.compile(r"verdict\W{0,4}(unavailable|reject)\b")
+
+
+def _review_output_texts(run: dict[str, Any]) -> tuple[str, str]:
+    output = run.get("output")
+    if not isinstance(output, dict):
+        return "", ""
+    return str(output.get("title") or ""), str(output.get("summary") or "")
+
+
+def _review_is_unavailable(run: dict[str, Any]) -> bool:
+    """Completed ``failure`` именно с verdict unavailable, а не reject.
+
+    Признак берётся только из ``output.title``/``output.summary`` уже
+    прочитанного check run: слово ``unavailable`` в title
+    (``meta-review: reviewer unavailable``), ``verdict ... unavailable``
+    в summary (``Verdict: `unavailable` `` у fah-verify) либо фраза
+    ``reviewer unavailable`` в summary fallback-прогона.  Явный reject
+    (``reject`` в title или ``verdict ... reject`` в summary) всегда
+    выигрывает: reject с прозой про unavailable не превращается в
+    unavailable и не получает повторный dispatch.
+    """
+    if str(run.get("status") or "") != "completed":
+        return False
+    if str(run.get("conclusion") or "") != "failure":
+        return False
+    title, summary = _review_output_texts(run)
+    title_l = title.casefold()
+    summary_l = summary.casefold()
+    if "reject" in title_l:
+        return False
+    match = _VERDICT_RE.search(summary_l)
+    if match is not None and match.group(1) == "reject":
+        return False
+    if "unavailable" in title_l:
+        return True
+    if match is not None and match.group(1) == "unavailable":
+        return True
+    return "reviewer unavailable" in summary_l
+
+
+def _review_is_reject(run: dict[str, Any]) -> bool:
+    """Completed ``failure`` без unavailable-признака — именно reject для merger."""
+    return (
+        str(run.get("status") or "") == "completed"
+        and str(run.get("conclusion") or "") == "failure"
+        and not _review_is_unavailable(run)
+    )
+
+
+def _review_run_ref(run: dict[str, Any]) -> str:
+    return (
+        f"check id={_run_id(run)}, "
+        f"details_url={str(run.get('details_url') or 'missing')}"
+    )
+
+
 def review_verdict(
     runs: list[dict[str, Any]],
     head_sha: str,
@@ -750,7 +1003,16 @@ def review_verdict(
     if status != "completed":
         return False, f"новый meta-review ещё не завершён ({status})", latest
     if conclusion != "success":
-        return False, f"новый meta-review неуспешен ({conclusion or 'none'})", latest
+        if _review_is_unavailable(latest):
+            kind = "unavailable"
+        elif _review_is_reject(latest):
+            kind = "reject"
+        else:
+            kind = conclusion or "none"
+        return False, (
+            f"новый meta-review неуспешен ({conclusion or 'none'}); "
+            f"verdict={kind}, {_review_run_ref(latest)}"
+        ), latest
     if not _review_details_url_ok(details_url):
         return False, (
             "новый meta-review имеет неверный details_url: ожидается workflow run "
@@ -883,7 +1145,7 @@ def merge_manual_dev_pr(
         raise ManualDevMergeError(f"pause включён: {pause_source}")
 
     entries = get_pr_files(gh, policy, pr)
-    names = check_file_entries(entries)
+    names = check_file_entries(entries, gh=gh, policy=policy, head_sha=head_sha)
     check_path_policy(names, policy)
     result["files"] = names
 
@@ -907,8 +1169,30 @@ def merge_manual_dev_pr(
     }
     result["baseline_review_ids"] = sorted(baseline_ids)
 
+    # Cached reject: последний reviewer run на exact SHA уже completed
+    # failure без unavailable-признака.  GitHub check run — единственный
+    # «кеш» между запусками, отдельное состояние не вводится: повторный
+    # dispatch того же SHA reject не изменит, поэтому честно отказываем
+    # без dispatch и называем check id/url в reason.
+    existing_reviewer_runs = review_runs_for_sha(
+        baseline_runs, head_sha, reviewer_app_id, set()
+    )
+    if existing_reviewer_runs:
+        cached_latest = max(existing_reviewer_runs, key=_run_id)
+        if _review_is_reject(cached_latest):
+            cached_reason = (
+                "cached meta-review reject на exact SHA: "
+                + _review_run_ref(cached_latest)
+                + " — новый dispatch не выполняется; нужен новый SHA "
+                "после исправления причин reject"
+            )
+            result["review"] = cached_reason
+            result["review_run_id"] = _run_id(cached_latest)
+            raise ManualDevMergeError(cached_reason)
+
     dispatch_meta_review(gh, policy, head_sha)
     result["meta_review_dispatched"] = True
+    result["meta_review_dispatch_count"] = 1
 
     ok, reason, review_run = wait_for_fresh_review(
         gh,
@@ -920,6 +1204,33 @@ def merge_manual_dev_pr(
         poll=poll_interval,
     )
     result["review"] = reason
+    if not ok and review_run is not None and _review_is_unavailable(review_run):
+        # Ровно один повтор на merge-запуск, только для unavailable.
+        # Первый unavailable-run уходит в baseline, иначе ожидание ниже
+        # снова увидело бы именно его как latest candidate.
+        first_unavailable = review_run
+        result["review_unavailable_run_id"] = _run_id(first_unavailable)
+        baseline_ids = set(baseline_ids)
+        baseline_ids.add(_run_id(first_unavailable))
+        dispatch_meta_review(gh, policy, head_sha)
+        result["meta_review_dispatch_count"] = 2
+        ok, reason, review_run = wait_for_fresh_review(
+            gh,
+            policy,
+            head_sha,
+            reviewer_app_id=reviewer_app_id,
+            baseline_ids=baseline_ids,
+            timeout=review_wait_seconds,
+            poll=poll_interval,
+        )
+        result["review"] = reason
+        if not ok and review_run is not None and _review_is_unavailable(review_run):
+            raise ManualDevMergeError(
+                reason
+                + "; meta-review unavailable после единственного повтора "
+                f"(первый {_review_run_ref(first_unavailable)}; "
+                f"повтор {_review_run_ref(review_run)}); merge запрещён"
+            )
     if not ok:
         raise ManualDevMergeError(reason)
     result["review_run_id"] = _run_id(review_run or {})
@@ -933,7 +1244,9 @@ def merge_manual_dev_pr(
     if final_base_sha != base_sha:
         raise ManualDevMergeError("base SHA изменился во время review")
     final_entries = get_pr_files(gh, policy, final_pr)
-    final_names = check_file_entries(final_entries)
+    final_names = check_file_entries(
+        final_entries, gh=gh, policy=policy, head_sha=final_sha
+    )
     check_path_policy(final_names, policy)
     if final_names != names:
         raise ManualDevMergeError("состав/paths PR изменились во время review")

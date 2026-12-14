@@ -8,6 +8,7 @@ TOCTOU блокируют merge.
 """
 from __future__ import annotations
 
+import base64
 import io
 import json
 import os
@@ -17,7 +18,7 @@ import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 import yaml
 
@@ -67,6 +68,32 @@ def review_run(**overrides: object) -> dict:
     return base
 
 
+def unavailable_run(**overrides: object) -> dict:
+    base: dict = {
+        "id": 200,
+        "conclusion": "failure",
+        "output": {
+            "title": "meta-review: reviewer unavailable",
+            "summary": "Verdict: `unavailable`\n\n- reviewer unavailable",
+        },
+    }
+    base.update(overrides)
+    return review_run(**base)
+
+
+def reject_run(**overrides: object) -> dict:
+    base: dict = {
+        "id": 300,
+        "conclusion": "failure",
+        "output": {
+            "title": "meta-review: reject",
+            "summary": "Verdict: `reject`\n\n- changes are unsafe",
+        },
+    }
+    base.update(overrides)
+    return review_run(**base)
+
+
 class FakeGH:
     """Local API double; ни одного live request."""
 
@@ -101,6 +128,9 @@ class FakeGH:
         pause_error: GitHubError | None = None,
         dispatch_creates_run: bool = True,
         dispatched_review: dict | None = None,
+        dispatched_reviews: list[dict] | None = None,
+        status_check_rollup: list[dict] | None = None,
+        contents_blobs: dict[str, bytes] | None = None,
         head_after_dispatch: str | None = None,
         files_after_dispatch: list[str] | None = None,
         pause_after_dispatch: str | None = None,
@@ -136,6 +166,10 @@ class FakeGH:
         self.pause_error = pause_error
         self.dispatch_creates_run = dispatch_creates_run
         self.dispatched_review = dispatched_review
+        self.dispatched_reviews = list(dispatched_reviews or [])
+        self.status_check_rollup = status_check_rollup
+        self.contents_blobs = dict(contents_blobs or {})
+        self.contents_requests: list[str] = []
         self.head_after_dispatch = head_after_dispatch
         self.files_after_dispatch = files_after_dispatch
         self.pause_after_dispatch = pause_after_dispatch
@@ -188,6 +222,22 @@ class FakeGH:
         ]
 
     def get(self, path: str) -> object:
+        if "/contents/" in path:
+            self.contents_requests.append(path)
+            parsed = urlparse(path)
+            marker = "/contents/"
+            literal = unquote(parsed.path.split(marker, 1)[1])
+            if literal not in self.contents_blobs:
+                raise GitHubError(404, "Not Found", path)
+            raw = self.contents_blobs[literal]
+            return {
+                "type": "file",
+                "encoding": "base64",
+                "content": base64.b64encode(raw).decode("ascii"),
+                "size": len(raw),
+                "path": literal,
+                "name": literal.rsplit("/", 1)[-1],
+            }
         if "/files" in path:
             query = parse_qs(urlparse(path).query)
             page = int(query.get("page", ["1"])[0])
@@ -239,6 +289,8 @@ class FakeGH:
                     else len(self._current_files())
                 ),
             }
+            if self.status_check_rollup is not None:
+                pr["statusCheckRollup"] = [dict(x) for x in self.status_check_rollup]
             if not self.omit_pr_number:
                 pr["number"] = self.pr_number
             if not self.omit_changed_files:
@@ -257,9 +309,12 @@ class FakeGH:
             if self.pause_after_dispatch is not None:
                 self.pause_value = self.pause_after_dispatch
             if self.dispatch_creates_run:
-                run = self.dispatched_review or review_run(
-                    id=max([self._run_id(x) for x in self.review_runs] + [100]) + 1
-                )
+                if self.dispatched_reviews:
+                    run = self.dispatched_reviews.pop(0)
+                else:
+                    run = self.dispatched_review or review_run(
+                        id=max([self._run_id(x) for x in self.review_runs] + [100]) + 1
+                    )
                 self.review_runs.append(dict(run))
             return None
         if "/comments" in path:
@@ -735,6 +790,70 @@ class BlockedMergeableStateTest(unittest.TestCase):
                 self.assertEqual(len(gh.dispatches), 1)
                 self.assertEqual(gh.merge_calls, [])
 
+    def test_final_blocked_without_rollup_uses_honest_generic_reason(self) -> None:
+        gh = FakeGH(
+            mergeable_state="blocked",
+            mergeable_state_after_dispatch="blocked",
+        )
+        with self.assertRaises(mdm.ManualDevMergeError) as ctx:
+            merge(gh)
+        self.assertIn(
+            "blocked (required checks not satisfied)", str(ctx.exception)
+        )
+        self.assertNotIn("statusCheckRollup:", str(ctx.exception))
+        self.assertEqual(gh.merge_calls, [])
+
+    def test_final_blocked_with_rollup_lists_only_unsatisfied_checks(self) -> None:
+        gh = FakeGH(
+            mergeable_state="blocked",
+            mergeable_state_after_dispatch="blocked",
+            status_check_rollup=[
+                {
+                    "__typename": "CheckRun",
+                    "name": "meta-review",
+                    "status": "COMPLETED",
+                    "conclusion": "FAILURE",
+                },
+                {
+                    "__typename": "CheckRun",
+                    "name": "unit",
+                    "status": "COMPLETED",
+                    "conclusion": "SUCCESS",
+                },
+                {"__typename": "StatusContext", "context": "test", "state": "FAILURE"},
+                {
+                    "__typename": "StatusContext",
+                    "context": "docs",
+                    "state": "SUCCESS",
+                },
+            ],
+        )
+        with self.assertRaises(mdm.ManualDevMergeError) as ctx:
+            merge(gh)
+        reason = str(ctx.exception)
+        self.assertIn("required checks not satisfied:", reason)
+        self.assertIn("meta-review (COMPLETED/FAILURE)", reason)
+        self.assertIn("test (FAILURE)", reason)
+        self.assertNotIn("unit (", reason)
+        self.assertNotIn("docs (", reason)
+        self.assertEqual(gh.merge_calls, [])
+
+    def test_final_blocked_with_all_successful_rollup_is_honest(self) -> None:
+        gh = FakeGH(
+            mergeable_state="blocked",
+            mergeable_state_after_dispatch="blocked",
+            status_check_rollup=[
+                {"name": "unit", "status": "COMPLETED", "conclusion": "SUCCESS"},
+                {"context": "docs", "state": "SUCCESS"},
+            ],
+        )
+        with self.assertRaises(mdm.ManualDevMergeError) as ctx:
+            merge(gh)
+        reason = str(ctx.exception)
+        self.assertIn("statusCheckRollup has no unsatisfied checks", reason)
+        self.assertNotIn("required checks not satisfied:", reason)
+        self.assertEqual(gh.merge_calls, [])
+
     def test_initial_dirty_unknown_or_unmergeable_never_dispatches(self) -> None:
         for kwargs in (
             {"mergeable_state": "dirty"},
@@ -797,6 +916,22 @@ class PathPolicyTest(unittest.TestCase):
                     merge(gh, policy=policy)
                 self.assertEqual(gh.merge_calls, [])
 
+    def test_path_scope_mismatch_reason_includes_allowed_set(self) -> None:
+        policy = POLICIES["core-233"]
+        gh = FakeGH(
+            policy=policy,
+            files=["scripts/unexpected.py"],
+            native_runs=[native_run("test")],
+        )
+        with self.assertRaises(mdm.ManualDevMergeError) as ctx:
+            merge(gh, policy=policy)
+        reason = str(ctx.exception)
+        self.assertIn("path scope mismatch:", reason)
+        self.assertIn("extra=scripts/unexpected.py", reason)
+        self.assertIn("allowed=", reason)
+        for allowed in policy.allowed_paths or ():
+            self.assertIn(allowed, reason)
+
     def test_immune_paths_are_always_rejected(self) -> None:
         for name in (
             "verify/scripts/meta_review.py",
@@ -837,6 +972,111 @@ class PathPolicyTest(unittest.TestCase):
         gh = FakeGH(omit_changed_files=True)
         with self.assertRaises(mdm.ManualDevMergeError):
             merge(gh)
+        self.assertEqual(gh.merge_calls, [])
+
+
+class MissingPatchBlobTest(unittest.TestCase):
+    """Большой текстовый файл без patch: только строгий contents blob на SHA."""
+
+    PATH = "guides/CAPABILITIES.md"
+
+    def _gh(self, blob: bytes | None = None, **overrides: object) -> FakeGH:
+        kwargs: dict = {
+            "files": [self.PATH],
+            "file_entries": [{"filename": self.PATH, "status": "modified"}],
+        }
+        if blob is not None:
+            kwargs["contents_blobs"] = {self.PATH: blob}
+        kwargs.update(overrides)
+        return FakeGH(**kwargs)
+
+    def test_missing_patch_with_text_blob_on_exact_sha_merges(self) -> None:
+        gh = self._gh(blob=("# Capabilities\n" * 400).encode("utf-8"))
+        result = merge(gh)
+        self.assertTrue(result["merged"])
+        self.assertEqual(result["files"], [self.PATH])
+        self.assertEqual(len(gh.dispatches), 1)
+        self.assertEqual(len(gh.merge_calls), 1)
+        # Initial + TOCTOU проверки ходят в contents именно на exact SHA.
+        self.assertEqual(len(gh.contents_requests), 2)
+        for request in gh.contents_requests:
+            self.assertIn(f"/contents/{self.PATH}?", request)
+            self.assertIn(f"ref={HEAD_SHA}", request)
+
+    def test_missing_patch_with_binary_blob_is_rejected(self) -> None:
+        gh = self._gh(blob=b"hello\x00world\xff\xfe")
+        with self.assertRaises(mdm.ManualDevMergeError) as ctx:
+            merge(gh)
+        self.assertIn("NUL", str(ctx.exception))
+        self.assertEqual(gh.dispatches, [])
+        self.assertEqual(gh.merge_calls, [])
+
+    def test_missing_patch_with_non_utf8_blob_is_rejected(self) -> None:
+        gh = self._gh(blob=b"\xff\xfe invalid \x80")
+        with self.assertRaises(mdm.ManualDevMergeError) as ctx:
+            merge(gh)
+        self.assertIn("UTF-8", str(ctx.exception))
+        self.assertEqual(gh.dispatches, [])
+        self.assertEqual(gh.merge_calls, [])
+
+    def test_missing_patch_with_404_blob_is_rejected(self) -> None:
+        gh = self._gh()  # contents_blobs пуст: fake отвечает GitHub 404
+        with self.assertRaises(mdm.ManualDevMergeError) as ctx:
+            merge(gh)
+        self.assertIn("contents blob", str(ctx.exception))
+        self.assertIn("404", str(ctx.exception))
+        self.assertEqual(len(gh.contents_requests), 1)
+        self.assertEqual(gh.dispatches, [])
+        self.assertEqual(gh.merge_calls, [])
+
+    def test_missing_patch_with_oversized_blob_is_rejected(self) -> None:
+        gh = self._gh(blob=b"a" * (mdm.MAX_TEXT_BLOB_BYTES + 1))
+        with self.assertRaises(mdm.ManualDevMergeError) as ctx:
+            merge(gh)
+        self.assertIn("слишком большой", str(ctx.exception))
+        self.assertEqual(gh.dispatches, [])
+        self.assertEqual(gh.merge_calls, [])
+
+    def test_missing_patch_without_fetcher_context_still_rejected(self) -> None:
+        with self.assertRaises(mdm.ManualDevMergeError) as ctx:
+            mdm.check_file_entries(
+                [{"filename": self.PATH, "status": "added"}]
+            )
+        self.assertIn("GitHub не отдал textual patch", str(ctx.exception))
+
+    def test_rename_with_missing_patch_still_rejected_without_blob_fetch(self) -> None:
+        gh = self._gh(
+            blob=b"# text\n",
+            file_entries=[
+                {
+                    "filename": self.PATH,
+                    "previous_filename": "guides/OLD.md",
+                    "status": "modified",
+                }
+            ],
+        )
+        with self.assertRaises(mdm.ManualDevMergeError) as ctx:
+            merge(gh)
+        self.assertIn("rename/copy запрещены", str(ctx.exception))
+        self.assertEqual(gh.contents_requests, [])
+        self.assertEqual(gh.dispatches, [])
+        self.assertEqual(gh.merge_calls, [])
+
+    def test_binary_patch_marker_still_rejected_without_blob_fetch(self) -> None:
+        gh = self._gh(
+            blob=b"# text\n",
+            file_entries=[
+                {
+                    "filename": self.PATH,
+                    "status": "modified",
+                    "patch": "@@\nGIT binary patch\n",
+                }
+            ],
+        )
+        with self.assertRaises(mdm.ManualDevMergeError) as ctx:
+            merge(gh)
+        self.assertIn("GIT binary patch", str(ctx.exception))
+        self.assertEqual(gh.contents_requests, [])
         self.assertEqual(gh.merge_calls, [])
 
 
@@ -949,6 +1189,142 @@ class ReviewTest(unittest.TestCase):
         with self.assertRaises(mdm.ManualDevMergeError):
             merge(gh)
         self.assertEqual(gh.merge_calls, [])
+
+    def test_unavailable_detection_uses_output_title_and_summary(self) -> None:
+        self.assertTrue(mdm._review_is_unavailable(unavailable_run()))
+        self.assertTrue(
+            mdm._review_is_unavailable(
+                unavailable_run(
+                    output={
+                        "title": "meta-review",
+                        "summary": "Verdict: unavailable\n\n- provider down",
+                    }
+                )
+            )
+        )
+        self.assertTrue(
+            mdm._review_is_unavailable(
+                unavailable_run(
+                    output={
+                        "title": "meta-review: unavailable",
+                        "summary": "- provider down",
+                    }
+                )
+            )
+        )
+        self.assertFalse(mdm._review_is_unavailable(reject_run()))
+        self.assertTrue(mdm._review_is_reject(reject_run()))
+        self.assertFalse(mdm._review_is_unavailable(review_run()))
+        # Явный reject с прозой про unavailable остаётся reject.
+        self.assertFalse(
+            mdm._review_is_unavailable(
+                reject_run(
+                    output={
+                        "title": "meta-review: reject",
+                        "summary": "Verdict: `reject`\n\n- evidence unavailable",
+                    }
+                )
+            )
+        )
+
+    def test_unavailable_then_approve_merges_with_one_retry(self) -> None:
+        gh = FakeGH(
+            dispatched_reviews=[
+                unavailable_run(id=201),
+                review_run(id=202),
+            ]
+        )
+        result = merge(gh)
+        self.assertTrue(result["merged"])
+        self.assertEqual(len(gh.dispatches), 2)
+        self.assertEqual(result["meta_review_dispatch_count"], 2)
+        self.assertEqual(result["review_unavailable_run_id"], 201)
+        self.assertEqual(result["review_run_id"], 202)
+        self.assertEqual(len(gh.merge_calls), 1)
+
+    def test_unavailable_twice_fails_after_exactly_one_retry(self) -> None:
+        gh = FakeGH(
+            dispatched_reviews=[
+                unavailable_run(id=201),
+                unavailable_run(id=202),
+            ]
+        )
+        with self.assertRaises(mdm.ManualDevMergeError) as ctx:
+            merge(gh)
+        reason = str(ctx.exception)
+        self.assertIn("verdict=unavailable", reason)
+        self.assertIn("единственного повтора", reason)
+        self.assertIn("check id=201", reason)
+        self.assertIn("check id=202", reason)
+        self.assertIn(VERIFY_DETAILS, reason)
+        self.assertEqual(len(gh.dispatches), 2)
+        self.assertEqual(gh.merge_calls, [])
+
+    def test_unavailable_from_summary_only_is_retried_once(self) -> None:
+        gh = FakeGH(
+            dispatched_reviews=[
+                unavailable_run(
+                    id=211,
+                    output={
+                        "title": "meta-review",
+                        "summary": "Verdict: `unavailable`\n\n- provider down",
+                    },
+                ),
+                review_run(id=212),
+            ]
+        )
+        result = merge(gh)
+        self.assertTrue(result["merged"])
+        self.assertEqual(len(gh.dispatches), 2)
+
+    def test_reject_is_not_retried_and_reason_names_check(self) -> None:
+        gh = FakeGH(dispatched_reviews=[reject_run(id=301)])
+        with self.assertRaises(mdm.ManualDevMergeError) as ctx:
+            merge(gh)
+        reason = str(ctx.exception)
+        self.assertIn("verdict=reject", reason)
+        self.assertIn("check id=301", reason)
+        self.assertIn(VERIFY_DETAILS, reason)
+        self.assertEqual(len(gh.dispatches), 1)
+        self.assertEqual(gh.merge_calls, [])
+
+    def test_plain_failure_without_unavailable_marker_is_not_retried(self) -> None:
+        gh = FakeGH(dispatched_review=review_run(conclusion="failure"))
+        with self.assertRaises(mdm.ManualDevMergeError):
+            merge(gh)
+        self.assertEqual(len(gh.dispatches), 1)
+        self.assertEqual(gh.merge_calls, [])
+
+    def test_cached_reject_blocks_rerun_without_dispatch(self) -> None:
+        cached_url = (
+            "https://github.com/free-autonomy-harness/fah-verify/actions/runs/4242"
+        )
+        gh = FakeGH(
+            review_runs=[
+                reject_run(id=42, details_url=cached_url),
+            ]
+        )
+        with self.assertRaises(mdm.ManualDevMergeError) as ctx:
+            merge(gh)
+        reason = str(ctx.exception)
+        self.assertIn("cached meta-review reject", reason)
+        self.assertIn("check id=42", reason)
+        self.assertIn(cached_url, reason)
+        self.assertEqual(gh.dispatches, [])
+        self.assertEqual(gh.merge_calls, [])
+
+    def test_cached_unavailable_does_not_block_fresh_dispatch(self) -> None:
+        gh = FakeGH(review_runs=[unavailable_run(id=42)])
+        result = merge(gh)
+        self.assertTrue(result["merged"])
+        self.assertEqual(len(gh.dispatches), 1)
+        self.assertEqual(result["baseline_review_ids"], [42])
+
+    def test_cached_success_does_not_block_fresh_dispatch(self) -> None:
+        gh = FakeGH(review_runs=[review_run(id=42)])
+        result = merge(gh)
+        self.assertTrue(result["merged"])
+        self.assertEqual(len(gh.dispatches), 1)
 
     def test_review_on_other_sha_is_rejected(self) -> None:
         gh = FakeGH(dispatched_review=review_run(head_sha=NEW_HEAD_SHA))
