@@ -239,8 +239,8 @@ channels:
     enabled: true
     repository: free-autonomy-harness/oauth-worker-tool
     base_ref: main
-    head_ref: feat/deploy-hardening-final
-    pr: 2
+    head_ref: feat/deploy-hardening-rebased
+    pr: 3
     native_checks: [test]
     issue: null
     issue_repo: null

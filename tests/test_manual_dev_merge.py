@@ -518,8 +518,8 @@ class ManifestTest(unittest.TestCase):
             oauth2.repository, "free-autonomy-harness/oauth-worker-tool"
         )
         self.assertEqual(oauth2.base_ref, "main")
-        self.assertEqual(oauth2.head_ref, "feat/deploy-hardening-final")
-        self.assertEqual(oauth2.pr, 2)
+        self.assertEqual(oauth2.head_ref, "feat/deploy-hardening-rebased")
+        self.assertEqual(oauth2.pr, 3)
         self.assertEqual(oauth2.native_checks, ("test",))
         self.assertIsNone(oauth2.issue)
         self.assertIsNone(oauth2.issue_repo)
