@@ -634,7 +634,7 @@ class ManifestTest(unittest.TestCase):
         docs_heads = {
             1: "split2/c1-guides-a",
             2: "split2/c2-on-main",
-            3: "split2/c3-on-main",
+            3: "split2/c3-final",
             4: "split2/c4-capabilities-b",
             5: "split2/c5-runbook-a",
             6: "split2/c6-runbook-b",
@@ -646,8 +646,9 @@ class ManifestTest(unittest.TestCase):
             self.assertEqual(chunk.repository, "free-autonomy-harness/fah-docs")
             self.assertEqual(chunk.base_ref, "main")
             # C2 was rebased onto main and recreated as PR #9 (old stacked #3
-            # closed); C3 was likewise rebased onto main as PR #10.
-            self.assertEqual(chunk.pr, {2: 9, 3: 10}.get(index, index + 1))
+            # closed); C3 was likewise rebased onto main as PR #11 (old #10
+            # closed).
+            self.assertEqual(chunk.pr, {2: 9, 3: 11}.get(index, index + 1))
             self.assertEqual(chunk.head_ref, head_ref)
             self.assertEqual(
                 chunk.native_checks, ("docs",) if index == 7 else ("test",)
