@@ -234,6 +234,21 @@ channels:
       - worker.js
       - wrangler.toml
 
+  oauth-worker-tool-2:
+    enabled: true
+    repository: free-autonomy-harness/oauth-worker-tool
+    base_ref: main
+    head_ref: feat/deploy-hardening-final
+    pr: 2
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - .github/workflows/ci.yml
+      - README.md
+      - test/config.test.js
+      - wrangler.toml
+
   fah-manage-settings-2:
     enabled: true
     repository: free-autonomy-harness/fah-manage-settings

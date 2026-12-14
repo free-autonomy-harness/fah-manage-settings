@@ -388,6 +388,7 @@ class ManifestTest(unittest.TestCase):
                 "fah-verify-legacy-6",
                 "fah-verify-1",
                 "oauth-worker-tool-1",
+                "oauth-worker-tool-2",
                 "fah-manage-settings-2",
                 "fah-manage-settings-operational-5",
                 "core-241",
@@ -506,6 +507,26 @@ class ManifestTest(unittest.TestCase):
                 "package.json",
                 "test/worker.test.js",
                 "worker.js",
+                "wrangler.toml",
+            ),
+        )
+        oauth2 = POLICIES["oauth-worker-tool-2"]
+        self.assertTrue(oauth2.enabled)
+        self.assertEqual(
+            oauth2.repository, "free-autonomy-harness/oauth-worker-tool"
+        )
+        self.assertEqual(oauth2.base_ref, "main")
+        self.assertEqual(oauth2.head_ref, "feat/deploy-hardening-final")
+        self.assertEqual(oauth2.pr, 2)
+        self.assertEqual(oauth2.native_checks, ("test",))
+        self.assertIsNone(oauth2.issue)
+        self.assertIsNone(oauth2.issue_repo)
+        self.assertEqual(
+            oauth2.allowed_paths,
+            (
+                ".github/workflows/ci.yml",
+                "README.md",
+                "test/config.test.js",
                 "wrangler.toml",
             ),
         )
