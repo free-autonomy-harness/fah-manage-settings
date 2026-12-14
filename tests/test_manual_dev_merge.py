@@ -405,6 +405,7 @@ class ManifestTest(unittest.TestCase):
                 "harness-work-10",
                 "fah-verify-8",
                 "fah-manage-settings-7",
+                "fah-manage-settings-8",
             },
         )
         self.assertTrue(POLICIES["fah-shell-1"].enabled)
@@ -678,6 +679,16 @@ class ManifestTest(unittest.TestCase):
             policy_self.allowed_paths,
             ("manual-dev-channels.yml", "tests/test_manual_dev_merge.py"),
         )
+        policy_self8 = POLICIES["fah-manage-settings-8"]
+        self.assertTrue(policy_self8.enabled)
+        self.assertEqual(policy_self8.pr, 8)
+        self.assertEqual(
+            policy_self8.allowed_paths,
+            ("manual-dev-channels.yml", "tests/test_manual_dev_merge.py"),
+        )
+        self.assertFalse(POLICIES["fah-verify-1"].enabled)
+        self.assertFalse(POLICIES["fah-manage-settings-operational-5"].enabled)
+        self.assertFalse(POLICIES["fah-docs-1"].enabled)
         self.assertEqual(
             POLICIES["fah-docs-split2-c2"].allowed_paths,
             (
