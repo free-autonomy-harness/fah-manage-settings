@@ -15,6 +15,7 @@ import sys
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
+from dataclasses import replace
 from pathlib import Path
 from unittest import mock
 from urllib.parse import parse_qs, urlparse
@@ -99,6 +100,7 @@ class FakeGH:
         review_runs: list[dict] | None = None,
         pause_value: str | None = "false",
         pause_error: GitHubError | None = None,
+        post_error: Exception | None = None,
         dispatch_creates_run: bool = True,
         dispatched_review: dict | None = None,
         head_after_dispatch: str | None = None,
@@ -134,6 +136,7 @@ class FakeGH:
         self.review_runs = list(review_runs or [])
         self.pause_value = pause_value
         self.pause_error = pause_error
+        self.post_error = post_error
         self.dispatch_creates_run = dispatch_creates_run
         self.dispatched_review = dispatched_review
         self.head_after_dispatch = head_after_dispatch
@@ -249,6 +252,8 @@ class FakeGH:
         raise AssertionError(f"unexpected GET {path}")
 
     def post(self, path: str, data: dict | None = None) -> object:
+        if self.post_error is not None:
+            raise self.post_error
         payload = data or {}
         if path.endswith("/dispatches"):
             self.dispatches.append((path, payload))
@@ -504,6 +509,100 @@ class HappyPathTest(unittest.TestCase):
         client = gh.dispatches[0][1]["client_payload"]
         self.assertNotIn("issue_repo", client)
         self.assertNotIn("issue_number", client)
+
+    def test_fah_verify_bootstrap_uses_workflow_dispatch(self) -> None:
+        policy = POLICIES["fah-verify-1"]
+        gh = FakeGH(
+            policy=policy,
+            files=list(policy.allowed_paths or []),
+            native_runs=[native_run("test")],
+        )
+        result = merge(gh, policy=policy)
+        self.assertTrue(result["merged"])
+        path, payload = gh.dispatches[0]
+        self.assertEqual(
+            path,
+            "/repos/free-autonomy-harness/fah-verify/actions/workflows/"
+            "meta-review.yml/dispatches",
+        )
+        self.assertEqual(
+            payload,
+            {
+                "ref": "harness/issue-2",
+                "inputs": {
+                    "repo": "free-autonomy-harness/fah-verify",
+                    "pr": "3",
+                    "head_sha": HEAD_SHA,
+                    "mode": "manual-channel",
+                    "channel_id": "fah-verify-1",
+                },
+            },
+        )
+        self.assertNotIn("event_type", payload)
+        self.assertNotIn("client_payload", payload)
+
+    def test_bootstrap_issue_context_is_forwarded_as_workflow_inputs(self) -> None:
+        policy = replace(
+            POLICIES["fah-verify-1"],
+            issue=194,
+            issue_repo="free-autonomy-harness/harness-core",
+        )
+        gh = FakeGH(
+            policy=policy,
+            files=list(policy.allowed_paths or []),
+            native_runs=[native_run("test")],
+        )
+        self.assertTrue(merge(gh, policy=policy)["merged"])
+        inputs = gh.dispatches[0][1]["inputs"]
+        self.assertEqual(
+            inputs["issue_repo"], "free-autonomy-harness/harness-core"
+        )
+        self.assertEqual(inputs["issue_number"], "194")
+
+    def test_non_bootstrap_channel_keeps_repository_dispatch(self) -> None:
+        policy = POLICIES["fah-shell-1"]
+        gh = FakeGH(
+            policy=policy,
+            native_runs=[native_run("unit")],
+        )
+        self.assertTrue(merge(gh, policy=policy)["merged"])
+        path, payload = gh.dispatches[0]
+        self.assertEqual(
+            path, "/repos/free-autonomy-harness/fah-verify/dispatches"
+        )
+        self.assertEqual(payload["event_type"], "meta-review")
+        self.assertIn("client_payload", payload)
+        self.assertNotIn("inputs", payload)
+
+
+class DispatchFailClosedTest(unittest.TestCase):
+    def test_bootstrap_workflow_dispatch_http_error_blocks_merge(self) -> None:
+        policy = POLICIES["fah-verify-1"]
+        gh = FakeGH(
+            policy=policy,
+            files=list(policy.allowed_paths or []),
+            native_runs=[native_run("test")],
+            post_error=GitHubError(
+                422,
+                "Unprocessable Entity",
+                "/actions/workflows/meta-review.yml/dispatches",
+            ),
+        )
+        with self.assertRaisesRegex(mdm.ManualDevMergeError, "merge запрещён"):
+            merge(gh, policy=policy)
+        self.assertEqual(gh.dispatches, [])
+        self.assertEqual(gh.merge_calls, [])
+
+    def test_repository_dispatch_http_error_blocks_merge(self) -> None:
+        gh = FakeGH(
+            post_error=GitHubError(
+                500, "Server Error", "/repos/free-autonomy-harness/fah-verify/dispatches"
+            )
+        )
+        with self.assertRaisesRegex(mdm.ManualDevMergeError, "merge запрещён"):
+            merge(gh)
+        self.assertEqual(gh.dispatches, [])
+        self.assertEqual(gh.merge_calls, [])
 
 
 class IssueLessContextTest(unittest.TestCase):
