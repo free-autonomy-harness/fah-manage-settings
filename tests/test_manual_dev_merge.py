@@ -337,6 +337,7 @@ class ManifestTest(unittest.TestCase):
                 "fah-manage-settings-operational-5",
                 "core-241",
                 "fah-manage-settings-6",
+                "fah-shell-memory-3",
             },
         )
         self.assertTrue(POLICIES["fah-shell-1"].enabled)
@@ -488,6 +489,12 @@ class ManifestTest(unittest.TestCase):
                 "tests/test_manual_dev_merge.py",
             ),
         )
+        memory = POLICIES["fah-shell-memory-3"]
+        self.assertTrue(memory.enabled)
+        self.assertEqual(memory.pr, 3)
+        self.assertEqual(memory.head_ref, "manual/memory-rebased-real")
+        self.assertEqual(memory.native_checks, ("unit",))
+        self.assertEqual(len(memory.allowed_paths or ()), 11)
         producer = POLICIES["core-241"]
         self.assertTrue(producer.enabled)
         self.assertEqual(producer.pr, 241)
