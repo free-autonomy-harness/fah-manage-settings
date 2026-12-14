@@ -56,7 +56,9 @@ GitHub `fah-manage-settings` (декларативная настройка ор
 ## Доверенные merge
 
 - `manage / spec-merge` — сливает только PR, меняющие ровно один data-файл
-  `SPEC.md` (перепроверка после rebase). Konflikты — один rebase-retry.
+  `SPEC.md` (allow-list зашит в код, не в input; target только из
+  `ALLOWED_REPOS`; actor gate: оператор или бот харнеса; merge с exact head
+  SHA, перепроверка после rebase). Конфликты — один rebase-retry.
 - `manage / harness-edit-merge` — сливает PR мета-редактора в `fah-work` только
   при kill switch off + label `harness:meta-edit` + ровно один файл allow-list
   + `meta-review` = success на том же head SHA. Kill switch

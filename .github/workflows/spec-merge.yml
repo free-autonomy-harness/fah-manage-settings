@@ -7,7 +7,10 @@ name: manage / spec-merge
 # спецификации» встаёт на ручном шаге.
 #
 # Guard: `scripts/spec_merge.py` сливает ТОЛЬКО PR, меняющие ровно один
-# data-файл из --allowed-files (по умолчанию SPEC.md). Код в такой PR не
+# data-файл `SPEC.md` (allow-list зашит в код, не в input), только в
+# разрешённый проект (`ALLOWED_REPOS`), только из main того же репо и только
+# от доверенного автора. Merge API получает exact head SHA, поэтому подмена
+# ветки между guard и merge отклоняется GitHub'ом. Код в такой PR не
 # попадёт. Обход branch protection возможен, потому что у Admin App есть
 # `Administration: write`, а в целевых репо `enforce_admins=false`.
 on:
@@ -21,11 +24,6 @@ on:
         description: "номер PR со SPEC.md"
         required: true
         type: string
-      allowed_files:
-        description: "разрешённые файлы (через запятую); по умолчанию SPEC.md"
-        required: false
-        type: string
-        default: "SPEC.md"
 
 permissions:
   contents: read
@@ -47,6 +45,29 @@ jobs:
         with:
           python-version: "3.12"
 
+      # Запуск: оператор вручную или доверенный бот харнеса (test-user
+      # диспатчит merge SPEC PR своим App-токеном). Пустая/чужая identity —
+      # fail-closed, как в manual-dev-merge.
+      - name: Actor gate
+        env:
+          ACTOR: ${{ github.actor }}
+          OPERATOR: ${{ vars.HARNESS_OPERATOR }}
+        run: |
+          if [ -z "$OPERATOR" ]; then
+            echo "::error::var HARNESS_OPERATOR не задана — actor gate fail-closed"
+            exit 1
+          fi
+          if [ "$ACTOR" = "$OPERATOR" ]; then
+            echo "actor '$ACTOR' = HARNESS_OPERATOR"
+          elif [ "$ACTOR" = "free-autonomy-harness-bot[bot]" ]; then
+            echo "actor '$ACTOR' = доверенный бот харнеса"
+          elif [ "$ACTOR" = "free-autonomy-harness-settings[bot]" ]; then
+            echo "actor '$ACTOR' = доверенный бот харнеса"
+          else
+            echo "::error::actor '$ACTOR' не оператор и не доверенный бот харнеса"
+            exit 1
+          fi
+
       # Намеренно БЕЗ permission-*: токен берёт все права установки App
       # (Administration: write нужен, чтобы обойти branch protection).
       - name: Admin App token
@@ -62,12 +83,10 @@ jobs:
           GH_TOKEN: ${{ steps.app.outputs.token }}
           MERGE_REPO: ${{ inputs.repo }}
           MERGE_PR: ${{ inputs.pr }}
-          ALLOWED_FILES: ${{ inputs.allowed_files }}
         run: |
           python3 scripts/spec_merge.py \
             --repo "$MERGE_REPO" \
             --pr "$MERGE_PR" \
-            --allowed-files "$ALLOWED_FILES" \
             --out spec-merge-result.json
 
       - name: Append result to step summary

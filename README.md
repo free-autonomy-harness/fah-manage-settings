@@ -23,7 +23,7 @@
 | `scripts/apply.py` | применяет `settings.yml`: защита веток, ветки задач, Pages |
 | `scripts/app_permissions.py` | самопроверка фактических прав App по манифесту и публикация отчёта |
 | `scripts/repo_bootstrap.py` | CLI создания и удаления репозиториев (`manage / repo-new`) |
-| `scripts/spec_merge.py` | доверенный merge SPEC PR (data-файл) |
+| `scripts/spec_merge.py` | доверенный merge SPEC PR (ровно один data-файл `SPEC.md`) |
 | `scripts/harness_edit_merge.py` | доверенный merge meta-edit PR (правка базового харнеса, P-H2.7c) |
 | `scripts/manual_dev_merge.py` | доверенный merge по frozen manual-channel policy |
 | `manual-dev-channels.yml` | frozen repository/base/head/PR/native/path/issue policy manual-dev каналов |
@@ -162,6 +162,32 @@ python3 scripts/app_permissions.py \
 | `GET /user/installations` требует PAT, авторизованный к этому App (иначе 403) | Этот endpoint не используется для снятия прав установки harness'ом; нужен user-to-server/PAT-доступ, а не installation-токен |
 | 403 на чтении branch protection в приватном репо бесплатной org («Upgrade to GitHub Pro») | `apply.py` пропускает такой репозиторий и продолжает прогон |
 | `create-github-app-token` падает целиком при запросе невыданного `permission-*` | Поэтому в `repo-new`/`app-permissions` список прав не задаётся, а Pages в `manage.yml` получает отдельный необязательный токен |
+
+## Доверенный merge SPEC PR: `manage / spec-merge`
+
+Workflow `.github/workflows/spec-merge.yml` (только `workflow_dispatch`) сливает
+PR, который меняет **ровно один** файл `SPEC.md` в корне проекта. `SPEC.md` —
+data-файл (снимок требований), поэтому admin-токен может обойти branch
+protection; guard в `scripts/spec_merge.py` ограничивает это жёстко:
+
+- allow-list файлов зашит в код (`ALLOWED_DATA_FILES = ("SPEC.md",)`), а не
+  приходит из workflow input; пути под `.github/`, `scripts/`, `publish/`
+  отклоняются явно;
+- target-репозиторий только из `ALLOWED_REPOS` (проекты харнеса, deny by
+  default): произвольный repo из input не принимается;
+- PR открыт, base = `main`, base repo = target, head repo = base (форк/чужой
+  PR запрещён), автор — участник org (OWNER/MEMBER/COLLABORATOR) или
+  доверенный бот харнеса;
+- head SHA уходит в merge payload (`sha`): если ветка обновится между guard и
+  merge, GitHub отклонит merge, а не сольёт другой коммит;
+- при конфликте — один rebase-retry (`update-branch`). После него PR
+  перечитывается: scope/файлы проверяются заново, merge идёт только на head,
+  который наблюдали после rebase; если head успел измениться ещё раз — отказ.
+
+Actor gate: запускать workflow может `HARNESS_OPERATOR` или доверенный бот
+харнеса (test-user диспатчит merge автоматически). Если после rebase конфликт
+остался, в PR уходит комментарий; PR бота харнеса закрывается как устаревший
+снимок.
 
 ## Доверенный merge meta-edit PR: `manage / harness-edit-merge`
 
