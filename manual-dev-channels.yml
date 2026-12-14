@@ -197,7 +197,6 @@ channels:
     issue_repo: null
     allowed_paths:
       - .github/workflows/meta-review.yml
-      - .github/workflows/verify.yml
       - README.md
       - docs/agent-guide.md
       - review/manual_channel_review_prompt.md
@@ -205,7 +204,6 @@ channels:
       - tests/test_immunity.py
       - tests/test_meta_review.py
       - tests/test_meta_review_workflow.py
-      - tests/test_verify_workflow.py
 
   oauth-worker-tool-1:
     enabled: true
