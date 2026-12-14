@@ -392,6 +392,14 @@ class ManifestTest(unittest.TestCase):
                 "fah-manage-settings-operational-5",
                 "core-241",
                 "fah-manage-settings-6",
+                "fah-shell-memory-3",
+                "fah-docs-split2-c1",
+                "fah-docs-split2-c2",
+                "fah-docs-split2-c3",
+                "fah-docs-split2-c4",
+                "fah-docs-split2-c5",
+                "fah-docs-split2-c6",
+                "fah-docs-split2-c7",
             },
         )
         self.assertTrue(POLICIES["fah-shell-1"].enabled)
@@ -534,7 +542,7 @@ class ManifestTest(unittest.TestCase):
             ),
         )
         merger_fix = POLICIES["fah-manage-settings-6"]
-        self.assertTrue(merger_fix.enabled)
+        self.assertFalse(merger_fix.enabled)
         self.assertEqual(merger_fix.pr, 6)
         self.assertEqual(
             merger_fix.allowed_paths,
@@ -544,6 +552,104 @@ class ManifestTest(unittest.TestCase):
                 "tests/test_manual_dev_merge.py",
             ),
         )
+        memory = POLICIES["fah-shell-memory-3"]
+        self.assertTrue(memory.enabled)
+        self.assertEqual(memory.repository, "free-autonomy-harness/fah-shell")
+        self.assertEqual(memory.base_ref, "main")
+        self.assertEqual(memory.pr, 3)
+        self.assertEqual(memory.head_ref, "manual/memory-rebased-real")
+        self.assertEqual(memory.native_checks, ("unit",))
+        self.assertIsNone(memory.issue)
+        self.assertIsNone(memory.issue_repo)
+        self.assertEqual(
+            memory.allowed_paths,
+            (
+                ".github/workflows/memory-facts.yml",
+                "README.md",
+                "scripts/extract_lesson.py",
+                "scripts/publish_lessons.py",
+                "scripts/shell_support.py",
+                "scripts/structured_memory.py",
+                "tests/test_extract_lesson.py",
+                "tests/test_memory_workflow.py",
+                "tests/test_publish_lessons.py",
+                "tests/test_shell_support.py",
+                "tests/test_structured_memory.py",
+            ),
+        )
+        self.assertEqual(len(memory.allowed_paths or ()), 11)
+        docs_heads = {
+            1: "split2/c1-guides-a",
+            2: "split2/c2-guides-b",
+            3: "split2/c3-capabilities-a",
+            4: "split2/c4-capabilities-b",
+            5: "split2/c5-runbook-a",
+            6: "split2/c6-runbook-b",
+            7: "split2/c7-tooling",
+        }
+        for index, head_ref in docs_heads.items():
+            chunk = POLICIES[f"fah-docs-split2-c{index}"]
+            self.assertTrue(chunk.enabled)
+            self.assertEqual(chunk.repository, "free-autonomy-harness/fah-docs")
+            self.assertEqual(chunk.base_ref, "main")
+            self.assertEqual(chunk.pr, index + 1)
+            self.assertEqual(chunk.head_ref, head_ref)
+            self.assertEqual(
+                chunk.native_checks, ("docs",) if index == 7 else ("test",)
+            )
+            self.assertIsNone(chunk.issue)
+            self.assertIsNone(chunk.issue_repo)
+        self.assertEqual(POLICIES["fah-docs-split2-c7"].native_checks, ("docs",))
+        self.assertEqual(POLICIES["fah-docs-split2-c1"].native_checks, ("test",))
+        self.assertEqual(
+            POLICIES["fah-docs-split2-c1"].allowed_paths,
+            (
+                ".github/workflows/ci.yml",
+                "guides/agent-guide-core.md",
+                "guides/agent-guide-manage-settings.md",
+                "guides/agent-guide-verify.md",
+                "guides/agent-guide-work.md",
+                "guides/security.md",
+                "guides/spec-flow.md",
+            ),
+        )
+        self.assertEqual(len(POLICIES["fah-docs-split2-c1"].allowed_paths or ()), 7)
+        self.assertEqual(
+            POLICIES["fah-docs-split2-c2"].allowed_paths,
+            (
+                "architecture/architecture.md",
+                "guides/bootstrap.md",
+                "operations/operations.md",
+            ),
+        )
+        self.assertEqual(
+            POLICIES["fah-docs-split2-c3"].allowed_paths,
+            ("guides/CAPABILITIES.md",),
+        )
+        self.assertEqual(
+            POLICIES["fah-docs-split2-c4"].allowed_paths,
+            ("guides/CAPABILITIES.md",),
+        )
+        self.assertEqual(
+            POLICIES["fah-docs-split2-c5"].allowed_paths,
+            ("runbooks/operator-runbook.md",),
+        )
+        self.assertEqual(
+            POLICIES["fah-docs-split2-c6"].allowed_paths,
+            ("runbooks/operator-runbook.md",),
+        )
+        self.assertEqual(
+            POLICIES["fah-docs-split2-c7"].allowed_paths,
+            (
+                ".github/workflows/ci.yml",
+                ".github/workflows/test.yml",
+                ".gitignore",
+                "README.md",
+                "scripts/check_docs.py",
+                "tests/test_check_docs.py",
+            ),
+        )
+        self.assertEqual(len(POLICIES["fah-docs-split2-c7"].allowed_paths or ()), 6)
         producer = POLICIES["core-241"]
         self.assertTrue(producer.enabled)
         self.assertEqual(producer.pr, 241)
