@@ -468,6 +468,7 @@ class ManifestTest(unittest.TestCase):
                 "fah-manage-settings-17",
                 "fah-manage-settings-20",
                 "fah-manage-settings-21",
+                "fah-manage-settings-23",
             },
         )
         self.assertFalse(POLICIES["fah-shell-1"].enabled)
@@ -1766,6 +1767,46 @@ class ManifestTest(unittest.TestCase):
             policy_self21.allowed_paths,
             ("manual-dev-channels.yml", "tests/test_manual_dev_merge.py"),
         )
+
+        manage23 = POLICIES["fah-manage-settings-23"]
+        self.assertTrue(manage23.enabled)
+        self.assertEqual(
+            manage23.repository,
+            "free-autonomy-harness/fah-manage-settings",
+        )
+        self.assertEqual(manage23.base_ref, "main")
+        self.assertEqual(manage23.head_ref, "chore/rename-fah-refs")
+        self.assertEqual(manage23.pr, 23)
+        self.assertEqual(manage23.native_checks, ("test",))
+        self.assertIsNone(manage23.issue)
+        self.assertIsNone(manage23.issue_repo)
+        self.assertEqual(
+            manage23.allowed_paths,
+            (
+                ".github/workflows/app-permissions.yml",
+                ".github/workflows/harness-edit-merge.yml",
+                ".github/workflows/kernel-merge.yml",
+                ".github/workflows/manual-dev-merge.yml",
+                ".github/workflows/repo-new.yml",
+                "README.md",
+                "bootstrap/app-manifest.yml",
+                "docs/agent-guide.md",
+                "manual-dev-channels.yml",
+                "scripts/harness_edit_merge.py",
+                "scripts/kernel_merge.py",
+                "scripts/manual_dev_merge.py",
+                "scripts/repo_bootstrap.py",
+                "settings.yml",
+                "tests/test_harness_edit_merge.py",
+                "tests/test_immunity.py",
+                "tests/test_kernel_merge.py",
+                "tests/test_manual_dev_merge.py",
+                "tests/test_pages.py",
+                "tests/test_repo_bootstrap.py",
+                "tests/test_repository_names.py",
+            ),
+        )
+        self.assertEqual(len(manage23.allowed_paths or ()), 21)
 
     def test_unknown_channel_is_rejected(self) -> None:
         with self.assertRaises(mdm.ManualDevMergeError):
