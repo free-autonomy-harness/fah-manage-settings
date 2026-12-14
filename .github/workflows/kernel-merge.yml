@@ -19,7 +19,12 @@ name: manage / kernel-merge
 #      - `harness/verify` + `external/verify` (commit statuses) и нативный
 #        check `test` = success;
 #      - kill switches HARNESS_META_EDIT_PAUSE / HARNESS_PAUSED не включены;
-#      - PR не трогает immune-пути `manage-settings/` и `verify/`.
+#      - PR не трогает immune-пути `manage-settings/` и `verify/`;
+#      - terminal give-up: ни PR, ни связанная issue (payload `issue`/
+#        `issue_repo`, ветка `harness/issue-<N>`) не помечены
+#        `harness:give-up` — проверяется fail-closed перед гейтами, перед
+#        merge, перед dispatch свежего meta-review после rebase и перед
+#        повторным merge (scripts/kernel_merge.py: assert_not_given_up).
 #
 # Actor-гейт: автоматический вызов разрешён только от `free-autonomy-harness-bot[bot]`
 # (роль harness App; можно переопределить переменной HARNESS_BOT_ACTOR),
@@ -42,6 +47,11 @@ on:
         default: ""
       issue:
         description: "номер queue-issue для финализации после merge (необязательно)"
+        required: false
+        type: string
+        default: ""
+      issue_repo:
+        description: "owner/repo queue-issue (необязательно; пусто = репозиторий PR)"
         required: false
         type: string
         default: ""
@@ -125,20 +135,24 @@ jobs:
           DISPATCH_PR: ${{ github.event.client_payload.pr }}
           DISPATCH_SHA: ${{ github.event.client_payload.head_sha }}
           DISPATCH_ISSUE: ${{ github.event.client_payload.issue }}
+          DISPATCH_ISSUE_REPO: ${{ github.event.client_payload.issue_repo }}
           MANUAL_PR: ${{ inputs.pr }}
           MANUAL_SHA: ${{ inputs.head_sha }}
           MANUAL_ISSUE: ${{ inputs.issue }}
+          MANUAL_ISSUE_REPO: ${{ inputs.issue_repo }}
         run: |
           if [ "$EVENT_NAME" = "repository_dispatch" ]; then
             repo="${DISPATCH_REPO:-free-autonomy-harness/fah-core}"
             pr="$DISPATCH_PR"
             sha="$DISPATCH_SHA"
             issue="$DISPATCH_ISSUE"
+            issue_repo="$DISPATCH_ISSUE_REPO"
           else
             repo="free-autonomy-harness/fah-core"
             pr="$MANUAL_PR"
             sha="$MANUAL_SHA"
             issue="$MANUAL_ISSUE"
+            issue_repo="$MANUAL_ISSUE_REPO"
           fi
           case "$repo" in
             free-autonomy-harness/fah-core) ;;
@@ -151,10 +165,16 @@ jobs:
             '') ;;
             *[!0-9]*) echo "::error::issue должен быть числом, got '$issue'"; exit 1 ;;
           esac
+          case "$issue_repo" in
+            '') ;;
+            */*) ;;
+            *) echo "::error::issue_repo должен быть owner/repo, got '$issue_repo'"; exit 1 ;;
+          esac
           echo "repo=$repo" >> "$GITHUB_OUTPUT"
           echo "pr=$pr" >> "$GITHUB_OUTPUT"
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
           echo "issue=$issue" >> "$GITHUB_OUTPUT"
+          echo "issue_repo=$issue_repo" >> "$GITHUB_OUTPUT"
 
       - name: Merge kernel PR
         env:
@@ -163,6 +183,7 @@ jobs:
           MERGE_PR: ${{ steps.pr.outputs.pr }}
           MERGE_SHA: ${{ steps.pr.outputs.sha }}
           MERGE_ISSUE: ${{ steps.pr.outputs.issue }}
+          MERGE_ISSUE_REPO: ${{ steps.pr.outputs.issue_repo }}
           # Kill switches: repo variables репозитория настроек. Пусто = не заданы;
           # дополнительно merger проверяет переменные в целевом репозитории.
           META_EDIT_PAUSE: ${{ vars.HARNESS_META_EDIT_PAUSE }}
@@ -191,6 +212,9 @@ jobs:
           if [ -n "$MERGE_ISSUE" ]; then
             args+=(--issue "$MERGE_ISSUE")
           fi
+          if [ -n "$MERGE_ISSUE_REPO" ]; then
+            args+=(--issue-repo "$MERGE_ISSUE_REPO")
+          fi
           python3 scripts/kernel_merge.py "${args[@]}"
 
       - name: Append result to step summary
@@ -214,6 +238,8 @@ jobs:
               print(f"- mergeable_state: `{r.get('mergeable_state')}`")
           if r.get("rebase_attempted"):
               print("- rebase: attempted")
+          if r.get("give_up_refs"):
+              print(f"- give_up checked (absent): {', '.join(r['give_up_refs'])}")
           for name, value in (r.get("gates") or {}).items():
               print(f"- gate {name}: `{value}`")
           if r.get("reason"):

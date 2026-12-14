@@ -2,7 +2,10 @@ name: manage / repo-new
 
 # A5: создание репозитория в org от Manage Admin App.
 # - mode=test — смоук: harness-test-<UTC-timestamp> создаётся и удаляется.
-# - mode=create — рабочее репо под задачу (нужны name и alias).
+# - mode=create — рабочее репо под задачу (нужны name и alias). Если задан
+#   input `issue` (queue-issue в `issue_repo`, по умолчанию harness-core),
+#   скрипт fail-closed проверяет её лейблы ДО создания: `harness:give-up`
+#   (terminal) — репозиторий не создаётся. mode=test/delete гард не применяют.
 on:
   workflow_dispatch:
     inputs:
@@ -41,6 +44,16 @@ on:
         description: "Приватный репозиторий (mode=create)"
         type: boolean
         default: true
+      issue:
+        description: "Номер queue-issue задачи (mode=create): проверяется отсутствие harness:give-up; 0/пусто — не проверять"
+        type: string
+        required: false
+        default: "0"
+      issue_repo:
+        description: "owner/repo queue-issue (mode=create; пусто = harness-core организации)"
+        type: string
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -96,6 +109,8 @@ jobs:
           BOOTSTRAP_TEMPLATE: ${{ inputs.template }}
           BOOTSTRAP_DESCRIPTION: ${{ inputs.description }}
           BOOTSTRAP_PRIVATE: ${{ inputs.private }}
+          BOOTSTRAP_ISSUE: ${{ inputs.issue }}
+          BOOTSTRAP_ISSUE_REPO: ${{ inputs.issue_repo }}
         run: |
           python3 scripts/repo_bootstrap.py \
             --org "$BOOTSTRAP_ORG" \
@@ -106,7 +121,9 @@ jobs:
             --alias "$BOOTSTRAP_ALIAS" \
             --template "$BOOTSTRAP_TEMPLATE" \
             --description "$BOOTSTRAP_DESCRIPTION" \
-            --private "$BOOTSTRAP_PRIVATE"
+            --private "$BOOTSTRAP_PRIVATE" \
+            --issue "${BOOTSTRAP_ISSUE:-0}" \
+            --issue-repo "$BOOTSTRAP_ISSUE_REPO"
 
       - name: Upload bootstrap result
         if: ${{ always() }}

@@ -220,6 +220,10 @@ class FakeGH:
         self.create_errors: dict[str, Exception] = {}
         self.existing: dict[str, dict] = {}
         self.branches: dict[str, list] = {}
+        # Двойка issue для give-up гарда (mode=create, --issue).
+        self.issue_labels: list[str] = []
+        self.issue_error: Exception | None = None
+        self.issue_payload: dict | None = None
 
     def create_repo(
         self, name, *, description="", private=False, org="", auto_init=False,
@@ -246,6 +250,17 @@ class FakeGH:
 
     def get(self, path):
         self.calls.append(("get", path))
+        issue_match = re.match(r"^/repos/([^/]+/[^/]+)/issues/(\d+)$", path)
+        if issue_match:
+            if self.issue_error is not None:
+                raise self.issue_error
+            if self.issue_payload is not None:
+                return dict(self.issue_payload)
+            return {
+                "number": int(issue_match.group(2)),
+                "state": "open",
+                "labels": [{"name": name} for name in self.issue_labels],
+            }
         match = re.match(r"^/repos/([^/]+/[^/]+)/branches", path)
         if match:
             return list(self.branches.get(match.group(1), []))
@@ -1287,6 +1302,83 @@ class MainTest(unittest.TestCase):
         self.assertEqual(written["state"]["created"], True)
 
 
+class GiveUpGuardTest(unittest.TestCase):
+    """Terminal `harness:give-up` в mode=create: fail-closed, без создания."""
+
+    def setUp(self) -> None:
+        self.gh = FakeGH()
+        self.rn = fake_repo_new()
+
+    def _create(self, *extra: str) -> dict:
+        return run_mode(
+            "create", self.gh, self.rn,
+            "--name", "app-vite", "--alias", "vite-app", *extra,
+        )
+
+    def _created_repos(self) -> list:
+        return [c for c in self.gh.calls if c[0] == "create_repo"]
+
+    def test_give_up_issue_blocks_creation(self) -> None:
+        self.gh.issue_labels = ["harness:task", "harness:give-up"]
+        with self.assertRaises(rb.BootstrapError) as ctx:
+            self._create("--issue", "12")
+        self.assertIn("harness:give-up", str(ctx.exception))
+        self.assertIn("acme/harness-core#12", str(ctx.exception))
+        self.assertEqual(self._created_repos(), [])
+        self.assertEqual([c for c in self.gh.calls if c[0] == "issue"], [])
+
+    def test_clean_issue_allows_creation_and_records_check(self) -> None:
+        self.gh.issue_labels = ["harness:task", "harness:active"]
+        result = self._create("--issue", "12")
+        self.assertEqual(result["repo_status"], "created")
+        self.assertEqual(result["give_up_checked_issue"], "acme/harness-core#12")
+        self.assertNotEqual(self._created_repos(), [])
+
+    def test_explicit_issue_repo_used(self) -> None:
+        self.gh.issue_labels = ["harness:give-up"]
+        with self.assertRaises(rb.BootstrapError):
+            self._create("--issue", "5", "--issue-repo", "acme/queue")
+        gets = [c[1] for c in self.gh.calls if c[0] == "get"]
+        self.assertIn("/repos/acme/queue/issues/5", gets)
+
+    def test_issue_read_error_fails_closed(self) -> None:
+        self.gh.issue_error = FakeRepoError("boom", status=500)
+        with self.assertRaises(rb.BootstrapError) as ctx:
+            self._create("--issue", "12")
+        self.assertIn("fail-closed", str(ctx.exception))
+        self.assertEqual(self._created_repos(), [])
+
+    def test_issue_payload_without_labels_fails_closed(self) -> None:
+        self.gh.issue_payload = {"number": 12, "state": "open"}
+        with self.assertRaises(rb.BootstrapError):
+            self._create("--issue", "12")
+        self.assertEqual(self._created_repos(), [])
+
+    def test_no_issue_keeps_old_behavior(self) -> None:
+        result = self._create()
+        self.assertEqual(result["repo_status"], "created")
+        self.assertNotIn("give_up_checked_issue", result)
+
+    def test_issue_repo_without_issue_rejected(self) -> None:
+        with self.assertRaises(rb.BootstrapError):
+            self._create("--issue-repo", "acme/queue")
+        self.assertEqual(self._created_repos(), [])
+
+    def test_negative_issue_rejected(self) -> None:
+        with self.assertRaises(rb.BootstrapError):
+            self._create("--issue", "-1")
+        self.assertEqual(self._created_repos(), [])
+
+    def test_parse_args_defaults(self) -> None:
+        args = rb.parse_args(["--mode", "create"])
+        self.assertEqual(args.issue, 0)
+        self.assertEqual(args.issue_repo, "")
+
+    def test_check_helper_without_issue_is_noop(self) -> None:
+        self.assertEqual(rb.check_issue_not_given_up(self.gh, "acme/harness-core", 0), [])
+        self.assertEqual(self.gh.calls, [])
+
+
 @unittest.skipUnless(WORKFLOW.is_file(), "нет .github/workflows/repo-new.yml")
 class WorkflowYamlTest(unittest.TestCase):
     """Workflow repo-new.yml: структура — чтобы опечатка ловилась тестом."""
@@ -1365,6 +1457,21 @@ class WorkflowYamlTest(unittest.TestCase):
         run = runs[0]
         self.assertEqual(run["env"]["BOOTSTRAP_TEMPLATE"], "${{ inputs.template }}")
         self.assertIn('--template "$BOOTSTRAP_TEMPLATE"', run["run"])
+
+    def test_run_step_passes_issue_from_env(self) -> None:
+        inputs = self.dispatch["inputs"]
+        self.assertEqual(inputs["issue"]["type"], "string")
+        self.assertEqual(inputs["issue_repo"]["type"], "string")
+        runs = [s for s in self.job["steps"]
+                if "run" in s and "repo_bootstrap.py" in s["run"]]
+        self.assertEqual(len(runs), 1)
+        run = runs[0]
+        self.assertEqual(run["env"]["BOOTSTRAP_ISSUE"], "${{ inputs.issue }}")
+        self.assertEqual(
+            run["env"]["BOOTSTRAP_ISSUE_REPO"], "${{ inputs.issue_repo }}"
+        )
+        self.assertIn('--issue "${BOOTSTRAP_ISSUE:-0}"', run["run"])
+        self.assertIn('--issue-repo "$BOOTSTRAP_ISSUE_REPO"', run["run"])
 
     def test_result_uploaded_always(self) -> None:
         uploads = [s for s in self.job["steps"]
