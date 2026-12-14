@@ -407,7 +407,9 @@ class ManifestTest(unittest.TestCase):
                 "fah-manage-settings-7",
                 "fah-manage-settings-8",
                 "fah-manage-settings-9",
+                "fah-manage-settings-10",
                 "fah-shell-memory-part1",
+                "fah-verify-budget",
             },
         )
         self.assertTrue(POLICIES["fah-shell-1"].enabled)
@@ -633,7 +635,7 @@ class ManifestTest(unittest.TestCase):
         docs_heads = {
             1: "split2/c1-guides-a",
             2: "split2/c2-on-main",
-            3: "split2/c3-capabilities-a",
+            3: "split2/c3-final",
             4: "split2/c4-capabilities-b",
             5: "split2/c5-runbook-a",
             6: "split2/c6-runbook-b",
@@ -644,8 +646,10 @@ class ManifestTest(unittest.TestCase):
             self.assertTrue(chunk.enabled)
             self.assertEqual(chunk.repository, "free-autonomy-harness/fah-docs")
             self.assertEqual(chunk.base_ref, "main")
-            # C2 was rebased onto main and recreated as PR #9 (old stacked #3 closed).
-            self.assertEqual(chunk.pr, 9 if index == 2 else index + 1)
+            # C2 was rebased onto main and recreated as PR #9 (old stacked #3
+            # closed); C3 was likewise rebased onto main as PR #11 (old #10
+            # closed).
+            self.assertEqual(chunk.pr, {2: 9, 3: 11}.get(index, index + 1))
             self.assertEqual(chunk.head_ref, head_ref)
             self.assertEqual(
                 chunk.native_checks, ("docs",) if index == 7 else ("test",)
@@ -698,6 +702,26 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual(truncation.pr, 8)
         self.assertEqual(len(truncation.allowed_paths or ()), 8)
         self.assertIn("scripts/meta_review.py", truncation.allowed_paths or ())
+        verify_budget = POLICIES["fah-verify-budget"]
+        self.assertTrue(verify_budget.enabled)
+        self.assertEqual(
+            verify_budget.repository, "free-autonomy-harness/fah-verify"
+        )
+        self.assertEqual(verify_budget.base_ref, "main")
+        self.assertEqual(verify_budget.head_ref, "fix/verify-budget-final")
+        self.assertEqual(verify_budget.pr, 9)
+        self.assertEqual(verify_budget.native_checks, ("test",))
+        self.assertIsNone(verify_budget.issue)
+        self.assertIsNone(verify_budget.issue_repo)
+        self.assertEqual(
+            verify_budget.allowed_paths,
+            (
+                "README.md",
+                "docs/agent-guide.md",
+                "scripts/meta_review.py",
+                "tests/test_meta_review.py",
+            ),
+        )
         policy_self = POLICIES["fah-manage-settings-7"]
         self.assertTrue(policy_self.enabled)
         self.assertEqual(policy_self.pr, 7)
@@ -726,6 +750,22 @@ class ManifestTest(unittest.TestCase):
         self.assertIsNone(policy_self9.issue_repo)
         self.assertEqual(
             policy_self9.allowed_paths,
+            ("manual-dev-channels.yml", "tests/test_manual_dev_merge.py"),
+        )
+        policy_self10 = POLICIES["fah-manage-settings-10"]
+        self.assertTrue(policy_self10.enabled)
+        self.assertEqual(
+            policy_self10.repository,
+            "free-autonomy-harness/fah-manage-settings",
+        )
+        self.assertEqual(policy_self10.base_ref, "main")
+        self.assertEqual(policy_self10.head_ref, "chore/policy-c3-budget-final")
+        self.assertEqual(policy_self10.pr, 11)
+        self.assertEqual(policy_self10.native_checks, ("test",))
+        self.assertIsNone(policy_self10.issue)
+        self.assertIsNone(policy_self10.issue_repo)
+        self.assertEqual(
+            policy_self10.allowed_paths,
             ("manual-dev-channels.yml", "tests/test_manual_dev_merge.py"),
         )
         self.assertFalse(POLICIES["fah-verify-1"].enabled)
