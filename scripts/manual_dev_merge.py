@@ -22,13 +22,10 @@
    manage-repo и в target-repo; отсутствие/ошибка/мусор = fail-closed;
 4. каждый native check канала завершён успешно на exact SHA и создан App,
    отличным от reviewer и merger;
-5. merger сам отправляет ``meta-review`` в fah-verify с mode=manual-channel,
-   channel_id и issue-контекстом: обычные каналы — repository_dispatch, frozen
-   bootstrap-канал ``fah-verify-1`` — workflow_dispatch ``meta-review.yml`` на
-   ``policy.head_ref`` (legacy bridge ложно трактует repository_dispatch).
-   Вердиком считается только НОВЫЙ check run reviewer App на exact SHA,
-   success, с details_url, указывающим на workflow run в fah-verify; старый
-   success не переносится;
+5. merger сам отправляет repository_dispatch ``meta-review`` в fah-verify с
+   mode=manual-channel, channel_id и issue-контекстом.  Вердиком считается
+   только НОВЫЙ check run reviewer App на exact SHA, success, с details_url,
+   указывающим на workflow run в fah-verify; старый success не переносится;
 6. для канала без issue PR title и body обязаны быть non-empty, иначе
    reviewer не получает self-contained контекст и merge запрещён;
 7. непосредственно перед merge PR, paths, pause, native checks и новый
@@ -62,11 +59,6 @@ from gh import GitHub, GitHubError  # noqa: E402
 OWNER = "free-autonomy-harness"
 VERIFY_REPO = "free-autonomy-harness/fah-verify"
 REVIEW_CHECK_NAME = "meta-review"
-# Bootstrap-канал: reviewer workflow в fah-verify ещё не знает
-# repository_dispatch manual-channel (legacy kernel-оценка bridge), поэтому
-# первый прогон запускается напрямую через workflow_dispatch meta-review.yml.
-BOOTSTRAP_CHANNEL_ID = "fah-verify-1"
-BOOTSTRAP_WORKFLOW = "meta-review.yml"
 PAUSE_VARIABLE = "HARNESS_PAUSED"
 DEFAULT_MANIFEST = ROOT / "manual-dev-channels.yml"
 DEFAULT_REVIEW_WAIT_SECONDS = 1500.0
@@ -770,58 +762,12 @@ def review_verdict(
     ), latest
 
 
-def _dispatch_bootstrap_workflow(
-    gh: Any,
-    policy: ChannelPolicy,
-    head_sha: str,
-) -> None:
-    """Bootstrap fah-verify-1: workflow_dispatch meta-review.yml напрямую.
-
-    Legacy ``repository_dispatch`` в этом канале ложным образом оценивается
-    старым kernel-bridge, поэтому frozen bootstrap-канал запускает reviewer
-    workflow явно, с ref=policy.head_ref и теми же manual-channel inputs.
-    GitHub workflow inputs — строки; API отвергает нестроковые значения.
-    """
-    inputs: dict[str, str] = {
-        "repo": policy.repository,
-        "pr": str(policy.pr),
-        "head_sha": head_sha,
-        "mode": "manual-channel",
-        "channel_id": policy.channel_id,
-    }
-    if policy.issue is not None and policy.issue_repo is not None:
-        inputs["issue_repo"] = policy.issue_repo
-        inputs["issue_number"] = str(policy.issue)
-    payload = {"ref": policy.head_ref, "inputs": inputs}
-    path = (
-        f"/repos/{VERIFY_REPO}/actions/workflows/"
-        f"{BOOTSTRAP_WORKFLOW}/dispatches"
-    )
-    try:
-        gh.post(path, payload)
-    except GitHubError as exc:
-        raise ManualDevMergeError(
-            f"workflow dispatch manual-channel meta-review в {VERIFY_REPO} "
-            f"({BOOTSTRAP_WORKFLOW}@{policy.head_ref}) не удался "
-            f"(GitHub {exc.status}) — merge запрещён"
-        ) from exc
-    except Exception as exc:  # noqa: BLE001 — transport error also fail-closed
-        raise ManualDevMergeError(
-            f"workflow dispatch manual-channel meta-review в {VERIFY_REPO} "
-            f"({BOOTSTRAP_WORKFLOW}@{policy.head_ref}) не удался "
-            f"({type(exc).__name__}: {str(exc)[:200]}) — merge запрещён"
-        ) from exc
-
-
 def dispatch_meta_review(
     gh: Any,
     policy: ChannelPolicy,
     head_sha: str,
 ) -> None:
     """Отправить manual-channel payload в fah-verify с issue-контекстом."""
-    if policy.channel_id == BOOTSTRAP_CHANNEL_ID:
-        _dispatch_bootstrap_workflow(gh, policy, head_sha)
-        return
     client_payload: dict[str, Any] = {
         "repo": policy.repository,
         "pr": policy.pr,
