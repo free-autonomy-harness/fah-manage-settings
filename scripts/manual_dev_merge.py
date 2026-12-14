@@ -791,8 +791,12 @@ def check_file_entries(
                     )
                 _fetch_text_blob_at_head_sha(gh, policy, head_sha, name)
             else:
+                # Маркеры живут только в заголовках диффа (начало строки).
+                # Подстрока внутри content-строк (+/−/пробел) — данные файла
+                # (например, тесты на сами маркеры), а не binary/mode-сигнал.
+                patch_lines = patch.splitlines()
                 for marker in BAD_PATCH_MARKERS:
-                    if marker in patch:
+                    if any(line.startswith(marker) for line in patch_lines):
                         raise ManualDevMergeError(
                             f"file {name!r}: patch содержит запрещённый marker {marker!r}"
                         )

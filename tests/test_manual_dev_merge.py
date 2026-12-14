@@ -1079,6 +1079,18 @@ class MissingPatchBlobTest(unittest.TestCase):
         self.assertEqual(gh.contents_requests, [])
         self.assertEqual(gh.merge_calls, [])
 
+    def test_marker_text_inside_content_line_is_data_not_a_binary_patch(self) -> None:
+        gh = self._gh(
+            file_entries=[
+                {
+                    "filename": self.PATH,
+                    "status": "modified",
+                    "patch": '@@ -1 +1 @@\n+    "GIT binary patch"\n',
+                }
+            ],
+        )
+        self.assertTrue(merge(gh)["merged"])
+
 
 class PauseTest(unittest.TestCase):
     def test_true_pause_blocks(self) -> None:
