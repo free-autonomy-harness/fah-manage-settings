@@ -18,8 +18,16 @@
 # review+merge.
 #
 # Merged/superseded channels stay below as disabled (enabled: false)
-# audit records; they are not deleted. Active PR7-wave channels are
-# listed below.
+# audit records; they are not deleted.
+#
+# Policy wave (PRs #7-#9) — channels enabled by this wave:
+# fah-shell-labcheck-4, harness-work-10, fah-verify-8 (PR #7),
+# oauth-worker-tool-2 (PR #8), fah-shell-memory-part1 (added by this
+# PR #9, together with its fah-manage-settings-9 self channel) and
+# the wave's other self channels fah-manage-settings-7 and
+# fah-manage-settings-8. Apart from fah-shell-memory-part1, added by
+# this PR, the remaining PR7-wave channels stay enabled: true until
+# their own policy-disablement PRs turn them off.
 version: 1
 owner: free-autonomy-harness
 channels:
