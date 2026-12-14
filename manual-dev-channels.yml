@@ -1,0 +1,506 @@
+# Frozen channel policy для `manage / manual-dev-merge`.
+#
+# Это доверенный периметр: workflow принимает только channel_id и exact
+# expected_head_sha. Repository, base/head ref, PR, native checks, issue context
+# и path policy берутся только из этого файла; неизвестное поле/канал и любой
+# drift PR отклоняются fail-closed.
+#
+# allowed_paths:
+#   null  — отдельного path allow-list у канала нет (весь PR; независимый
+#           reviewer всё равно проверяет scope по issue/PR). Для core-каналов
+#           ниже разрешён ровно перечисленный набор файлов.
+#   list  — PR обязан изменить РОВНО этот набор literal paths.
+#
+# issue/issue_repo — контекст, который trusted merger передаёт reviewer'у в
+# repository_dispatch manual-channel. Если issue отсутствует, PR title/body
+# обязаны быть non-empty: reviewer получает self-contained контекст из PR.
+# Ни issue не закрывается, ни labels не меняются: этот процесс только
+# review+merge.
+#
+# Merged/superseded channels stay below as disabled (enabled: false)
+# audit records; they are not deleted. Active PR7-wave channels are
+# listed below.
+version: 1
+owner: free-autonomy-harness
+channels:
+  fah-shell-1:
+    enabled: true
+    repository: free-autonomy-harness/fah-shell
+    base_ref: main
+    head_ref: manual/harness2-extraction-231
+    pr: 1
+    native_checks: [unit]
+    issue: null
+    issue_repo: null
+    allowed_paths: null
+
+  fah-shell-2:
+    enabled: true
+    # PR #2. base_ref=main: пока PR stacked на PR #1, merger отказывает.
+    repository: free-autonomy-harness/fah-shell
+    base_ref: main
+    head_ref: manual/ab-analysis-extraction-231
+    pr: 2
+    native_checks: [unit]
+    issue: null
+    issue_repo: null
+    allowed_paths: null
+
+  fah-docs-1:
+    # Disabled: PR #1 closed, superseded by fah-docs-split2-c1..c7; kept for audit.
+    enabled: false
+    repository: free-autonomy-harness/fah-docs
+    base_ref: main
+    head_ref: manual/docs-migration-230
+    pr: 1
+    native_checks: [docs]
+    issue: null
+    issue_repo: null
+    allowed_paths: null
+
+  harness-work-8:
+    enabled: true
+    repository: free-autonomy-harness/harness-work
+    base_ref: main
+    head_ref: feat/provider-smoke
+    pr: 8
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths: null
+
+  harness-work-9:
+    enabled: true
+    repository: free-autonomy-harness/harness-work
+    base_ref: main
+    head_ref: fix/test-user-request-ledger
+    pr: 9
+    native_checks: [test]
+    # PR body intentionally carries the complete task context. Do not attach
+    # blocked issue #236: it is a duplicate quarantine marker, not an owner.
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - scripts/test_user.py
+      - scripts/test_user_requests.py
+      - tests/test_test_user.py
+      - tests/test_test_user_requests.py
+      - .github/workflows/test-user.yml
+      - docs/agent-guide.md
+
+  core-233:
+    enabled: true
+    repository: free-autonomy-harness/harness-core
+    base_ref: main
+    head_ref: manual/leaf-verify-manifests-230-231
+    pr: 233
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    # Ровно leaf-target manifests + их тест.
+    allowed_paths:
+      - targets/fah-docs.yml
+      - targets/fah-shell.yml
+      - tests/test_targets.py
+
+  core-238:
+    enabled: true
+    repository: free-autonomy-harness/harness-core
+    base_ref: main
+    head_ref: harness/issue-223
+    pr: 238
+    native_checks: [test]
+    issue: 223
+    issue_repo: free-autonomy-harness/harness-core
+    # Ровно active-queue stale repair (#223), ничего сверх.
+    allowed_paths:
+      - scripts/common.py
+      - scripts/dispatch.py
+      - scripts/health.py
+      - tests/test_active_issue_progress.py
+      - tests/test_dispatch_subissues.py
+      - tests/test_health_closed_queue.py
+
+  core-240:
+    enabled: true
+    repository: free-autonomy-harness/harness-core
+    base_ref: main
+    head_ref: fix/repo-template-fail-closed
+    pr: 240
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - scripts/dispatch.py
+      - scripts/repo_new.py
+      - tests/test_dispatch_triage.py
+      - tests/test_repo_new.py
+      - tests/test_target_register.py
+
+  core-239:
+    enabled: true
+    repository: free-autonomy-harness/harness-core
+    base_ref: main
+    head_ref: harness/issue-194
+    pr: 239
+    native_checks: [test]
+    issue: 194
+    issue_repo: free-autonomy-harness/harness-core
+    allowed_paths:
+      - .github/workflows/chronicle.yml
+      - .github/workflows/publish.yml
+      - .github/workflows/scaffold.yml
+      - deploy/scaffold.py
+      - publish/pr.py
+      - publish/revert.py
+      - publish/run.py
+      - scripts/chronicle.py
+      - scripts/common.py
+      - scripts/premerge_gate.py
+      - targets/core.yml
+      - tests/test_chronicle.py
+      - tests/test_flow.py
+      - tests/test_premerge_direct_review.py
+      - tests/test_premerge_gate.py
+      - tests/test_premerge_gate_integration.py
+      - tests/test_premerge_hardening_integration.py
+      - tests/test_publish.py
+      - tests/test_scaffold.py
+      - tests/test_update_branch.py
+
+  fah-verify-native-4:
+    enabled: false
+    repository: free-autonomy-harness/fah-verify
+    base_ref: main
+    head_ref: harness/issue-2-native
+    pr: 4
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - .github/workflows/meta-review.yml
+      - .github/workflows/verify.yml
+      - scripts/meta_review.py
+      - tests/test_immunity.py
+      - tests/test_meta_review.py
+      - tests/test_verify_workflow.py
+
+  fah-verify-legacy-6:
+    enabled: true
+    repository: free-autonomy-harness/fah-verify
+    base_ref: main
+    head_ref: harness/issue-2-legacy
+    pr: 6
+    native_checks: [test]
+    issue: 2
+    issue_repo: free-autonomy-harness/fah-verify
+    allowed_paths:
+      - scripts/meta_review.py
+      - tests/test_meta_review.py
+
+  fah-verify-1:
+    # Disabled: PR #7 merged; kept for audit.
+    enabled: false
+    repository: free-autonomy-harness/fah-verify
+    base_ref: main
+    # Default-branch reviewer recognises harness/issue-* as kernel mode;
+    # candidate code never dispatches or certifies its own review.
+    head_ref: harness/issue-2-manual-rebased
+    pr: 7
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - .github/workflows/meta-review.yml
+      - review/manual_channel_review_prompt.md
+      - scripts/meta_review.py
+      - tests/test_immunity.py
+      - tests/test_meta_review.py
+      - tests/test_meta_review_workflow.py
+
+  oauth-worker-tool-1:
+    enabled: true
+    repository: free-autonomy-harness/oauth-worker-tool
+    base_ref: main
+    head_ref: feat/server-oauth-worker
+    pr: 1
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - .github/workflows/ci.yml
+      - .gitignore
+      - README.md
+      - package.json
+      - test/worker.test.js
+      - worker.js
+      - wrangler.toml
+
+  oauth-worker-tool-2:
+    enabled: true
+    repository: free-autonomy-harness/oauth-worker-tool
+    base_ref: main
+    head_ref: feat/deploy-hardening-rebased
+    pr: 3
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - .github/workflows/ci.yml
+      - README.md
+      - test/config.test.js
+      - wrangler.toml
+
+  fah-manage-settings-2:
+    enabled: true
+    repository: free-autonomy-harness/fah-manage-settings
+    base_ref: main
+    head_ref: fix/repo-template-fail-closed
+    pr: 2
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - .github/workflows/repo-new.yml
+      - README.md
+      - scripts/repo_bootstrap.py
+      - tests/test_repo_bootstrap.py
+
+  fah-manage-settings-operational-5:
+    # Disabled: PR #5 merged; kept for audit.
+    enabled: false
+    repository: free-autonomy-harness/fah-manage-settings
+    base_ref: main
+    head_ref: manual/bootstrap-verify-reviewer
+    pr: 5
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - .github/workflows/manual-dev-merge.yml
+      - manual-dev-channels.yml
+      - scripts/manual_dev_merge.py
+      - tests/test_manual_dev_merge.py
+
+  core-241:
+    enabled: true
+    repository: free-autonomy-harness/harness-core
+    base_ref: main
+    head_ref: feat/verify-pr-producer
+    pr: 241
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - .github/workflows/verify-pr.yml
+      - scripts/verify_pr.py
+      - targets/core.yml
+      - tests/test_verify_pr.py
+
+  fah-manage-settings-6:
+    # Merged PR #6; channel disabled.
+    enabled: false
+    repository: free-autonomy-harness/fah-manage-settings
+    base_ref: main
+    head_ref: fix/merger-unavailable-distinction
+    pr: 6
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - manual-dev-channels.yml
+      - scripts/manual_dev_merge.py
+      - tests/test_manual_dev_merge.py
+
+  fah-shell-memory-3:
+    enabled: true
+    repository: free-autonomy-harness/fah-shell
+    base_ref: main
+    head_ref: manual/memory-rebased-real
+    pr: 3
+    native_checks: [unit]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - .github/workflows/memory-facts.yml
+      - README.md
+      - scripts/extract_lesson.py
+      - scripts/publish_lessons.py
+      - scripts/shell_support.py
+      - scripts/structured_memory.py
+      - tests/test_extract_lesson.py
+      - tests/test_memory_workflow.py
+      - tests/test_publish_lessons.py
+      - tests/test_shell_support.py
+      - tests/test_structured_memory.py
+
+  fah-docs-split2-c1:
+    enabled: true
+    repository: free-autonomy-harness/fah-docs
+    base_ref: main
+    head_ref: split2/c1-guides-a
+    pr: 2
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - .github/workflows/ci.yml
+      - guides/agent-guide-core.md
+      - guides/agent-guide-manage-settings.md
+      - guides/agent-guide-verify.md
+      - guides/agent-guide-work.md
+      - guides/security.md
+      - guides/spec-flow.md
+
+  fah-docs-split2-c2:
+    enabled: true
+    repository: free-autonomy-harness/fah-docs
+    base_ref: main
+    head_ref: split2/c2-on-main
+    pr: 9
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - architecture/architecture.md
+      - guides/bootstrap.md
+      - operations/operations.md
+
+  fah-docs-split2-c3:
+    enabled: true
+    repository: free-autonomy-harness/fah-docs
+    base_ref: main
+    head_ref: split2/c3-capabilities-a
+    pr: 4
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - guides/CAPABILITIES.md
+
+  fah-docs-split2-c4:
+    enabled: true
+    repository: free-autonomy-harness/fah-docs
+    base_ref: main
+    head_ref: split2/c4-capabilities-b
+    pr: 5
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - guides/CAPABILITIES.md
+
+  fah-docs-split2-c5:
+    enabled: true
+    repository: free-autonomy-harness/fah-docs
+    base_ref: main
+    head_ref: split2/c5-runbook-a
+    pr: 6
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - runbooks/operator-runbook.md
+
+  fah-docs-split2-c6:
+    enabled: true
+    repository: free-autonomy-harness/fah-docs
+    base_ref: main
+    head_ref: split2/c6-runbook-b
+    pr: 7
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - runbooks/operator-runbook.md
+
+  fah-docs-split2-c7:
+    enabled: true
+    repository: free-autonomy-harness/fah-docs
+    base_ref: main
+    head_ref: split2/c7-tooling
+    pr: 8
+    native_checks: [docs]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - .github/workflows/ci.yml
+      - .github/workflows/test.yml
+      - .gitignore
+      - README.md
+      - scripts/check_docs.py
+      - tests/test_check_docs.py
+
+  fah-shell-labcheck-4:
+    enabled: true
+    repository: free-autonomy-harness/fah-shell
+    base_ref: main
+    head_ref: fix/lab-check-judge-env
+    pr: 4
+    native_checks: [unit]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - README.md
+      - scripts/harness2_install_check.py
+      - scripts/harness2_lab.sh
+      - tests/test_harness2_lab_workflow.py
+
+  harness-work-10:
+    enabled: true
+    repository: free-autonomy-harness/harness-work
+    base_ref: main
+    head_ref: fix/agent-gitleaks-diff-only
+    pr: 10
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - .github/workflows/agent.yml
+      - scripts/gitleaks_scan.py
+      - tests/test_gitleaks_gate.py
+
+  fah-verify-8:
+    enabled: true
+    repository: free-autonomy-harness/fah-verify
+    base_ref: main
+    head_ref: fix/verify-truncation
+    pr: 8
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - README.md
+      - docs/agent-guide.md
+      - review/kernel_review_prompt.md
+      - review/manual_channel_review_prompt.md
+      - review/meta_review_prompt.md
+      - review/target_register_review_prompt.md
+      - scripts/meta_review.py
+      - tests/test_meta_review.py
+
+  fah-manage-settings-7:
+    enabled: true
+    repository: free-autonomy-harness/fah-manage-settings
+    base_ref: main
+    head_ref: chore/policy-memory-docs
+    pr: 7
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - manual-dev-channels.yml
+      - tests/test_manual_dev_merge.py
+
+  fah-manage-settings-8:
+    enabled: true
+    repository: free-autonomy-harness/fah-manage-settings
+    base_ref: main
+    head_ref: chore/policy-oauth-verify-budget
+    pr: 8
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - manual-dev-channels.yml
+      - tests/test_manual_dev_merge.py

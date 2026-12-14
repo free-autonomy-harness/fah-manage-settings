@@ -44,11 +44,13 @@ class FakeRepoNew(types.SimpleNamespace):
 
     @staticmethod
     def _reconcile_first_issue(gh, issue):
-        """Зеркало контракта core (идемпотентно одна bootstrap-task)."""
+        """Контракт core: первая bootstrap-task создаётся идемпотентно."""
         if not issue:
             return "skipped", {}
         payload = gh.create_issue(
-            issue["repo"], issue["title"], issue["body"],
+            str(issue.get("repo") or ""),
+            str(issue.get("title") or ""),
+            str(issue.get("body") or ""),
             labels=issue.get("labels") or [],
         )
         return "created", {"number": int(payload.get("number") or 0)}
@@ -836,7 +838,7 @@ class RealCoreInitialCommitTest(unittest.TestCase):
     def setUp(self) -> None:
         self.rn = rb.load_repo_module(CORE_SCRIPTS)
         self.plan = self.rn.plan_repo_bootstrap(
-            "app-vite", org="acme", alias="vite-app"
+            "app-vite", org="acme", alias="vite-app", template="vite"
         )
 
     def test_real_plan_contains_initial_commit_with_exact_data(self) -> None:
@@ -945,6 +947,7 @@ class RealCoreRepoExistsTest(unittest.TestCase):
         args = rb.parse_args([
             "--mode", "create", "--org", "acme",
             "--name", "app-vite", "--alias", "vite-app",
+            "--template", "vite",
         ])
         state: dict = {}
         result = rb.run_create(args, gh, self.rn, state)
