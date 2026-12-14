@@ -1337,6 +1337,7 @@ class ManifestTest(unittest.TestCase):
                 "scripts/state.py",
                 "targets/console.yml",
                 "targets/core.yml",
+                "targets/work.yml",
                 "tests/test_ab_batch.py",
                 "tests/test_ab_batch_token.py",
                 "tests/test_audit_autonomy.py",
@@ -1353,9 +1354,10 @@ class ManifestTest(unittest.TestCase):
                 "tests/test_profiles.py",
                 "tests/test_publish.py",
                 "tests/test_repo_new.py",
+                "tests/test_targets.py",
             ),
         )
-        self.assertEqual(len(core258.allowed_paths or ()), 43)
+        self.assertEqual(len(core258.allowed_paths or ()), 45)
 
         fahdocs14 = POLICIES["fah-docs-14"]
         self.assertTrue(fahdocs14.enabled)

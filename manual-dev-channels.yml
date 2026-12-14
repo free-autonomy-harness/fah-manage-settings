@@ -938,6 +938,7 @@ channels:
       - scripts/state.py
       - targets/console.yml
       - targets/core.yml
+      - targets/work.yml
       - tests/test_ab_batch.py
       - tests/test_ab_batch_token.py
       - tests/test_audit_autonomy.py
@@ -954,6 +955,7 @@ channels:
       - tests/test_profiles.py
       - tests/test_publish.py
       - tests/test_repo_new.py
+      - tests/test_targets.py
 
   fah-docs-14:
     enabled: true
