@@ -226,6 +226,12 @@ def assert_not_given_up(
             f"terminal give-up: GitHub вернул неожиданный payload PR "
             f"{repo}#{pr_number} — merge запрещён (fail-closed)"
         )
+    if not isinstance(pr.get("labels"), list):
+        raise KernelMergeError(
+            f"terminal give-up: GitHub вернул неожиданный payload PR "
+            f"{repo}#{pr_number} (нет списка labels) — "
+            "merge запрещён (fail-closed)"
+        )
     if _has_give_up_label(pr.get("labels")):
         raise KernelMergeError(
             f"PR {repo}#{pr_number} помечен {GIVE_UP_LABEL!r} "

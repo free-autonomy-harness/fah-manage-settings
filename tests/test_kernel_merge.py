@@ -94,6 +94,10 @@ GOOD_STATUSES = [
 ]
 
 
+_PR_LABELS_DEFAULT = object()  # FakeGH строит labels из pr_labels сам
+_PR_LABELS_MISSING = object()  # в payload PR ключа labels нет вообще
+
+
 class FakeGH:
     """Подмена GitHub-клиента: PR, файлы, статусы, check runs, merge."""
 
@@ -132,6 +136,8 @@ class FakeGH:
         issue_error: bool = False,
         issue_labels_flip_on_status: list[str] | None = None,
         issue_labels_flip_on_update_branch: list[str] | None = None,
+        issue_labels_flip_on_status_after_rebase: list[str] | None = None,
+        pr_labels_raw: object = _PR_LABELS_DEFAULT,
     ) -> None:
         self.state = state
         self.merged = merged
@@ -181,6 +187,10 @@ class FakeGH:
         self.issue_error = issue_error
         self.issue_labels_flip_on_status = issue_labels_flip_on_status
         self.issue_labels_flip_on_update_branch = issue_labels_flip_on_update_branch
+        self.issue_labels_flip_on_status_after_rebase = (
+            issue_labels_flip_on_status_after_rebase
+        )
+        self.pr_labels_raw = pr_labels_raw
         self.merge_calls: list[tuple[str, dict]] = []
         self.update_branch_calls: list[dict] = []
         self.comments: list[str] = []
@@ -241,6 +251,16 @@ class FakeGH:
                 # TOCTOU-двойка: лейбл issue появляется, пока идут гейты.
                 self.issue_labels = list(self.issue_labels_flip_on_status)
                 self.issue_labels_flip_on_status = None
+            if (
+                self.issue_labels_flip_on_status_after_rebase is not None
+                and self._rebased()
+            ):
+                # TOCTOU-двойка: лейбл появляется во время post-rebase
+                # wait_for_gates — после проверки перед dispatch.
+                self.issue_labels = list(
+                    self.issue_labels_flip_on_status_after_rebase
+                )
+                self.issue_labels_flip_on_status_after_rebase = None
             return {"state": "success", "statuses": self._current_statuses()}
         if "check-runs" in path:
             query = parse_qs(urlparse(path).query)
@@ -261,7 +281,7 @@ class FakeGH:
                 "labels": [{"name": name} for name in self.issue_labels],
             }
         if "/pulls/" in path:
-            return {
+            pr_payload: dict = {
                 "number": 7,
                 "state": self.state,
                 "merged": self.merged,
@@ -273,7 +293,6 @@ class FakeGH:
                     if self.pr_changed_files is not None
                     else len(self._current_files())
                 ),
-                "labels": [{"name": name} for name in self.pr_labels],
                 "head": {
                     "sha": self.head_sha,
                     "ref": self.head_ref,
@@ -285,6 +304,15 @@ class FakeGH:
                     "repo": {"full_name": self.base_repo},
                 },
             }
+            if self.pr_labels_raw is _PR_LABELS_MISSING:
+                pass  # ключа labels нет — fail-closed ветка кода
+            elif self.pr_labels_raw is _PR_LABELS_DEFAULT:
+                pr_payload["labels"] = [
+                    {"name": name} for name in self.pr_labels
+                ]
+            else:
+                pr_payload["labels"] = self.pr_labels_raw
+            return pr_payload
         raise AssertionError(f"unexpected GET {path}")
 
     # PUT -----------------------------------------------------------------
@@ -986,6 +1014,19 @@ class GiveUpGuardTest(unittest.TestCase):
         self.assertTrue(result["merged"])
         self.assertIn("acme/queue#51", result["give_up_refs"])
 
+    def test_pr_labels_not_list_fails_closed(self) -> None:
+        # PR-ветка assert_not_given_up: labels не список (None / строка /
+        # ключа нет) — молча проходить нельзя, как и для issue (fail-closed).
+        for raw in (None, "harness:give-up", _PR_LABELS_MISSING):
+            with self.subTest(pr_labels_raw=raw):
+                gh = FakeGH(pr_labels_raw=raw)
+                with self.assertRaises(km.KernelMergeError) as ctx:
+                    merge(gh)
+                self.assertIn("fail-closed", str(ctx.exception))
+                self.assertIn("нет списка labels", str(ctx.exception))
+                self.assertEqual(gh.merge_calls, [])
+                self.assertEqual(gh.dispatches, [])
+
     def test_issue_read_error_fails_closed(self) -> None:
         gh = FakeGH(issue_error=True)
         with self.assertRaises(km.KernelMergeError) as ctx:
@@ -1021,6 +1062,29 @@ class GiveUpGuardTest(unittest.TestCase):
         self.assertIn("harness:give-up", str(ctx.exception))
         self.assertEqual(gh.dispatches, [])  # meta-review НЕ диспатчился
         self.assertEqual(len(gh.merge_calls), 1)  # только первая (конфликтная) попытка
+
+    def test_give_up_during_post_rebase_gates_blocks_before_repeated_merge(
+        self,
+    ) -> None:
+        # 4-я точка проверки: give-up поставили во время post-rebase
+        # wait_for_gates (после проверки перед dispatch, fingerprint
+        # неизменён) — повторный merge после rebase выполняться не должен.
+        gh = FakeGH(
+            merge_responses=[
+                {"merged": False, "message": "Merge conflict"},
+                {"merged": True, "sha": "deadbeef"},
+            ],
+            # files_after_rebase=None → fingerprint неизменён, dispatch нет
+            meta_runs_after_rebase=[check_run(id=2, head_sha=NEW_HEAD_SHA)],
+            issue_labels_flip_on_status_after_rebase=["harness:give-up"],
+        )
+        with self.assertRaises(km.KernelMergeError) as ctx:
+            merge(gh)
+        self.assertIn("harness:give-up", str(ctx.exception))
+        self.assertEqual(len(gh.update_branch_calls), 1)  # rebase был
+        self.assertIn(NEW_HEAD_SHA, gh.status_queries)  # post-rebase гейты шли
+        self.assertEqual(gh.dispatches, [])
+        self.assertEqual(len(gh.merge_calls), 1)  # только конфликтная попытка
 
     def test_target_register_give_up_blocks_merge(self) -> None:
         gh = FakeGH(
