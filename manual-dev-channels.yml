@@ -263,3 +263,17 @@ channels:
       - manual-dev-channels.yml
       - scripts/manual_dev_merge.py
       - tests/test_manual_dev_merge.py
+
+  core-241:
+    enabled: true
+    repository: free-autonomy-harness/harness-core
+    base_ref: main
+    head_ref: feat/verify-pr-producer
+    pr: 241
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - .github/workflows/verify-pr.yml
+      - publish/verify_pr.py
+      - tests/test_verify_pr.py

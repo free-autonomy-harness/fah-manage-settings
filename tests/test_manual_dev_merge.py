@@ -335,6 +335,7 @@ class ManifestTest(unittest.TestCase):
                 "oauth-worker-tool-1",
                 "fah-manage-settings-2",
                 "fah-manage-settings-operational-5",
+                "core-241",
             },
         )
         self.assertTrue(POLICIES["fah-shell-1"].enabled)
@@ -474,6 +475,18 @@ class ManifestTest(unittest.TestCase):
                 "manual-dev-channels.yml",
                 "scripts/manual_dev_merge.py",
                 "tests/test_manual_dev_merge.py",
+            ),
+        )
+        producer = POLICIES["core-241"]
+        self.assertTrue(producer.enabled)
+        self.assertEqual(producer.pr, 241)
+        self.assertEqual(producer.head_ref, "feat/verify-pr-producer")
+        self.assertEqual(
+            producer.allowed_paths,
+            (
+                ".github/workflows/verify-pr.yml",
+                "publish/verify_pr.py",
+                "tests/test_verify_pr.py",
             ),
         )
 
