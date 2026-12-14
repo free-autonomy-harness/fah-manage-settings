@@ -639,3 +639,31 @@ channels:
     allowed_paths:
       - manual-dev-channels.yml
       - tests/test_manual_dev_merge.py
+
+  fah-shell-memory-b:
+    enabled: true
+    repository: free-autonomy-harness/fah-shell
+    base_ref: main
+    head_ref: manual/memory-b-rebased2
+    pr: 10
+    native_checks: [unit]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - scripts/extract_lesson.py
+      - scripts/publish_lessons.py
+      - tests/test_extract_lesson.py
+      - tests/test_publish_lessons.py
+
+  fah-shell-memory-c:
+    enabled: true
+    repository: free-autonomy-harness/fah-shell
+    base_ref: main
+    head_ref: manual/memory-c-rebased2
+    pr: 11
+    native_checks: [unit]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - .github/workflows/memory-facts.yml
+      - tests/test_memory_workflow.py
