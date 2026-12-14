@@ -485,7 +485,8 @@ class ManifestTest(unittest.TestCase):
             producer.allowed_paths,
             (
                 ".github/workflows/verify-pr.yml",
-                "publish/verify_pr.py",
+                "scripts/verify_pr.py",
+                "targets/core.yml",
                 "tests/test_verify_pr.py",
             ),
         )
