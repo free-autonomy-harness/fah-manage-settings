@@ -469,7 +469,6 @@ channels:
     issue: null
     issue_repo: null
     allowed_paths:
-      - .github/workflows/meta-review.yml
       - README.md
       - docs/agent-guide.md
       - review/kernel_review_prompt.md
@@ -477,9 +476,7 @@ channels:
       - review/meta_review_prompt.md
       - review/target_register_review_prompt.md
       - scripts/meta_review.py
-      - tests/test_immunity.py
       - tests/test_meta_review.py
-      - tests/test_meta_review_workflow.py
 
   fah-manage-settings-7:
     enabled: true

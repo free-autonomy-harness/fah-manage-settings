@@ -671,7 +671,7 @@ class ManifestTest(unittest.TestCase):
         truncation = POLICIES["fah-verify-8"]
         self.assertTrue(truncation.enabled)
         self.assertEqual(truncation.pr, 8)
-        self.assertEqual(len(truncation.allowed_paths or ()), 11)
+        self.assertEqual(len(truncation.allowed_paths or ()), 8)
         self.assertIn("scripts/meta_review.py", truncation.allowed_paths or ())
         policy_self = POLICIES["fah-manage-settings-7"]
         self.assertTrue(policy_self.enabled)
