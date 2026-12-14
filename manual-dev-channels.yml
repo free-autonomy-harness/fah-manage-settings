@@ -278,3 +278,16 @@ channels:
       - scripts/verify_pr.py
       - targets/core.yml
       - tests/test_verify_pr.py
+
+  fah-manage-settings-6:
+    enabled: true
+    repository: free-autonomy-harness/fah-manage-settings
+    base_ref: main
+    head_ref: fix/merger-unavailable-distinction
+    pr: 6
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - scripts/manual_dev_merge.py
+      - tests/test_manual_dev_merge.py

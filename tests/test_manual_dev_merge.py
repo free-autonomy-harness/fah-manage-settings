@@ -336,6 +336,7 @@ class ManifestTest(unittest.TestCase):
                 "fah-manage-settings-2",
                 "fah-manage-settings-operational-5",
                 "core-241",
+                "fah-manage-settings-6",
             },
         )
         self.assertTrue(POLICIES["fah-shell-1"].enabled)
@@ -473,6 +474,16 @@ class ManifestTest(unittest.TestCase):
             (
                 ".github/workflows/manual-dev-merge.yml",
                 "manual-dev-channels.yml",
+                "scripts/manual_dev_merge.py",
+                "tests/test_manual_dev_merge.py",
+            ),
+        )
+        merger_fix = POLICIES["fah-manage-settings-6"]
+        self.assertTrue(merger_fix.enabled)
+        self.assertEqual(merger_fix.pr, 6)
+        self.assertEqual(
+            merger_fix.allowed_paths,
+            (
                 "scripts/manual_dev_merge.py",
                 "tests/test_manual_dev_merge.py",
             ),
