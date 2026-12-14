@@ -390,8 +390,8 @@ channels:
     enabled: true
     repository: free-autonomy-harness/fah-docs
     base_ref: main
-    head_ref: split2/c4-capabilities-b
-    pr: 5
+    head_ref: split2/c4-final
+    pr: 12
     native_checks: [test]
     issue: null
     issue_repo: null
