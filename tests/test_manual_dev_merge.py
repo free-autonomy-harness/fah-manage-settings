@@ -412,6 +412,7 @@ class ManifestTest(unittest.TestCase):
                 "fah-verify-budget",
                 "fah-shell-memory-a",
                 "harness-work-11",
+                "fah-manage-settings-12",
             },
         )
         self.assertTrue(POLICIES["fah-shell-1"].enabled)
@@ -811,6 +812,24 @@ class ManifestTest(unittest.TestCase):
         self.assertIsNone(policy_self10.issue_repo)
         self.assertEqual(
             policy_self10.allowed_paths,
+            ("manual-dev-channels.yml", "tests/test_manual_dev_merge.py"),
+        )
+        policy_self12 = POLICIES["fah-manage-settings-12"]
+        self.assertTrue(policy_self12.enabled)
+        self.assertEqual(
+            policy_self12.repository,
+            "free-autonomy-harness/fah-manage-settings",
+        )
+        self.assertEqual(policy_self12.base_ref, "main")
+        self.assertEqual(
+            policy_self12.head_ref, "chore/policy-memory-testuser-final"
+        )
+        self.assertEqual(policy_self12.pr, 12)
+        self.assertEqual(policy_self12.native_checks, ("test",))
+        self.assertIsNone(policy_self12.issue)
+        self.assertIsNone(policy_self12.issue_repo)
+        self.assertEqual(
+            policy_self12.allowed_paths,
             ("manual-dev-channels.yml", "tests/test_manual_dev_merge.py"),
         )
         self.assertFalse(POLICIES["fah-verify-1"].enabled)
