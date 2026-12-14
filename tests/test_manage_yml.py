@@ -76,6 +76,22 @@ class ManageYmlVerifyCheckoutTest(unittest.TestCase):
             "tests/test_immunity.py ищет ROOT/verify и снова уйдёт в skip",
         )
 
+    def test_all_checkouts_do_not_persist_credentials(self) -> None:
+        checkouts = [
+            step
+            for _job, step in _steps()
+            if str(step.get("uses") or "").startswith("actions/checkout@")
+        ]
+        self.assertTrue(checkouts)
+        for step in checkouts:
+            with_ = step.get("with") or {}
+            self.assertIs(
+                with_.get("persist-credentials"),
+                False,
+                f"manage.yml: checkout {with_.get('repository') or 'self'} "
+                "должен быть с persist-credentials: false",
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

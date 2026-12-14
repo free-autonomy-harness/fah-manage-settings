@@ -218,14 +218,18 @@ class FakeGH:
         # Идемпотентный exists-режим: имя → ошибка create_repo, payload
         # существующего репо и его ветки.
         self.create_errors: dict[str, Exception] = {}
+        # Ошибка create_repo для любого имени (смоук: имя со stamp неизвестно).
+        self.create_error: Exception | None = None
         self.existing: dict[str, dict] = {}
         self.branches: dict[str, list] = {}
+        # Идемпотентный exists-режим: переменные репо для маркера «наш».
+        self.repo_variables: dict[str, dict] = {}
 
     def create_repo(
         self, name, *, description="", private=False, org="", auto_init=False,
         homepage="",
     ):
-        error = self.create_errors.get(name)
+        error = self.create_errors.get(name) or self.create_error
         if error is not None:
             self.calls.append(("create_repo", name, description, private, org))
             raise error
@@ -249,6 +253,14 @@ class FakeGH:
         match = re.match(r"^/repos/([^/]+/[^/]+)/branches", path)
         if match:
             return list(self.branches.get(match.group(1), []))
+        match = re.match(
+            r"^/repos/([^/]+/[^/]+)/actions/variables/([^/?]+)$", path
+        )
+        if match:
+            key = f"{match.group(1)}:{match.group(2)}"
+            if key in self.repo_variables:
+                return {"name": match.group(2), "value": self.repo_variables[key]}
+            return {}
         return {}
 
     def ensure_label(self, full_name, name, color, description=""):
@@ -409,6 +421,46 @@ class RunTestModeTest(unittest.TestCase):
         issue = next(c for c in self.gh.calls if c[0] == "issue")
         self.assertEqual(issue[1], self.result["repo"])
         self.assertNotEqual(issue[1], "acme/harness-core")
+
+
+class RunTestModeCleanupTest(unittest.TestCase):
+    """Смоук удаляет только репо, созданный этим прогоном."""
+
+    def setUp(self) -> None:
+        self.gh = FakeGH()
+        self.rn = fake_repo_new()
+        self.args = rb.parse_args(["--mode", "test", "--org", "acme"])
+
+    def test_failed_create_does_not_delete_repo(self) -> None:
+        # create_repo упал (имя занято/нет права): DELETE снёс бы чужой или
+        # существовавший репозиторий, поэтому cleanup запрещён.
+        self.gh.create_error = FakeRepoError(
+            "GitHub API 422: name already exists", status=422, body="exists"
+        )
+        state: dict = {}
+        with self.assertRaises(FakeRepoError):
+            rb.run_test(self.args, self.gh, self.rn, state)
+        self.assertFalse([c for c in self.gh.calls if c[0] == "delete"])
+        self.assertNotIn("created", state)
+        self.assertEqual(state["cleanup_skipped"], "repo not created by this run")
+        self.assertIs(state["deleted_on_error"], False)
+
+    def test_failure_after_create_still_deletes_repo(self) -> None:
+        class FailingIssueGH(FakeGH):
+            def create_issue(self, *args, **kwargs):
+                self.calls.append(("issue",))
+                raise FakeRepoError("boom", status=500)
+
+        gh = FailingIssueGH()
+        state: dict = {}
+        with self.assertRaises(FakeRepoError):
+            rb.run_test(self.args, gh, self.rn, state)
+        self.assertIs(state["created"], True)
+        self.assertIs(state["deleted_on_error"], True)
+        deletes = [c for c in gh.calls if c[0] == "delete"]
+        self.assertEqual(
+            deletes, [("delete", "DELETE", f"/repos/{state['repo']}")]
+        )
 
 
 class RunCreateModeTest(unittest.TestCase):
@@ -942,6 +994,7 @@ class RealCoreRepoExistsTest(unittest.TestCase):
             "owner": {"login": "acme"},
             "homepage": "https://acme.github.io/app-vite/",
             "default_branch": "main",
+            "topics": ["harness"],
         }
         gh.branches["acme/app-vite"] = [{"name": "main"}]
         args = rb.parse_args([
@@ -1028,6 +1081,8 @@ class RepoExistsIdempotencyTest(unittest.TestCase):
             "owner": {"login": "acme"},
             "homepage": f"https://acme.github.io/fah-integrations/",
             "default_branch": "main",
+            # Маркер «наш»: topic harness у target-репо подтверждает владельца.
+            "topics": ["harness", "vite"],
         }
         self.gh.branches[self.full_name] = [{"name": "main"}]
 
@@ -1127,6 +1182,43 @@ class RepoExistsIdempotencyTest(unittest.TestCase):
             [c for c in self.gh.calls if c[0] in ("label", "variable", "issue")]
         )
 
+    def test_description_marker_confirms_our_repo(self) -> None:
+        # Маркер «наш»: description, который ставит harness при создании.
+        self.gh.existing[self.full_name]["topics"] = []
+        self.gh.existing[self.full_name]["description"] = "desc integrations vite"
+        result = self.create()
+        self.assertEqual(result["repo_status"], "exists")
+
+    def test_harness_target_variable_marker_confirms_our_repo(self) -> None:
+        self.gh.existing[self.full_name]["topics"] = []
+        self.gh.repo_variables[
+            f"{self.full_name}:HARNESS_TARGET"
+        ] = self.full_name
+        result = self.create()
+        self.assertEqual(result["repo_status"], "exists")
+
+    def test_existing_repo_without_marker_is_fail_closed(self) -> None:
+        # Ни topic, ни HARNESS_TARGET, ни description — нельзя понять, наш ли
+        # это репо: settings не применяем (fail-closed).
+        self.gh.existing[self.full_name]["topics"] = []
+        with self.assertRaisesRegex(rb.BootstrapError, "маркер"):
+            self.create()
+        self.assertFalse(
+            [
+                c
+                for c in self.gh.calls
+                if c[0] in ("settings", "label", "variable", "issue", "put")
+            ]
+        )
+
+    def test_foreign_harness_target_variable_is_not_a_marker(self) -> None:
+        self.gh.existing[self.full_name]["topics"] = []
+        self.gh.repo_variables[
+            f"{self.full_name}:HARNESS_TARGET"
+        ] = "acme/some-other-repo"
+        with self.assertRaisesRegex(rb.BootstrapError, "маркер"):
+            self.create()
+
     def test_other_repo_name_is_fail_closed(self) -> None:
         self.gh.existing[self.full_name]["name"] = "other-repo"
         with self.assertRaisesRegex(rb.BootstrapError, "fail-closed"):
@@ -1205,13 +1297,36 @@ class RunDeleteModeTest(unittest.TestCase):
         self.assertEqual(deletes, [("delete", "DELETE", "/repos/acme/harness-test-old")])
         self.assertEqual(result, {"repo": "acme/harness-test-old", "deleted": True})
 
-    def test_name_with_org_prefix_is_normalized(self) -> None:
-        result = run_mode("delete", self.gh, self.rn, "--name", "other-org/repo-x")
-        self.assertEqual(result["repo"], "acme/repo-x")
+    def test_name_with_same_org_prefix_is_normalized(self) -> None:
+        result = run_mode("delete", self.gh, self.rn, "--name", "acme/harness-test-old")
+        self.assertEqual(result["repo"], "acme/harness-test-old")
         self.assertIn(
-            ("delete", "DELETE", "/repos/acme/repo-x"),
+            ("delete", "DELETE", "/repos/acme/harness-test-old"),
             [c for c in self.gh.calls if c[0] == "delete"],
         )
+
+    def test_foreign_org_prefix_is_rejected_not_silently_dropped(self) -> None:
+        # Раньше org/ молча отбрасывался: `other-org/repo-x` удалял acme/repo-x.
+        with self.assertRaisesRegex(rb.BootstrapError, "не совпадает"):
+            run_mode("delete", self.gh, self.rn, "--name", "other-org/repo-x")
+        self.assertFalse([c for c in self.gh.calls if c[0] == "delete"])
+
+    def test_non_smoke_repo_requires_force(self) -> None:
+        # Защита от удаления живого репо: по умолчанию только harness-test-*.
+        with self.assertRaisesRegex(rb.BootstrapError, "--force"):
+            run_mode("delete", self.gh, self.rn, "--name", "fah-chronicle")
+        self.assertFalse([c for c in self.gh.calls if c[0] == "delete"])
+
+    def test_force_allows_non_smoke_repo(self) -> None:
+        result = run_mode(
+            "delete", self.gh, self.rn, "--name", "fah-chronicle", "--force"
+        )
+        self.assertEqual(result, {"repo": "acme/fah-chronicle", "deleted": True})
+
+    def test_invalid_name_is_rejected_by_library(self) -> None:
+        with self.assertRaises(ValueError):
+            run_mode("delete", self.gh, self.rn, "--name", "Bad Name")
+        self.assertFalse([c for c in self.gh.calls if c[0] == "delete"])
 
     def test_missing_name_rejected(self) -> None:
         with self.assertRaises(rb.BootstrapError):
@@ -1329,6 +1444,40 @@ class WorkflowYamlTest(unittest.TestCase):
         self.assertEqual(self.doc["concurrency"]["group"], "manage-repo-new")
         self.assertIs(self.doc["concurrency"]["cancel-in-progress"], False)
         self.assertEqual(self.job["timeout-minutes"], 15)
+
+    def test_all_checkouts_without_persisted_credentials(self) -> None:
+        checkouts = [s for s in self.job["steps"]
+                     if str(s.get("uses", "")).startswith("actions/checkout@")]
+        self.assertTrue(checkouts)
+        for step in checkouts:
+            self.assertIs(
+                (step.get("with") or {}).get("persist-credentials"),
+                False,
+                f"{step.get('name') or step.get('uses')}: checkout должен быть "
+                "с persist-credentials: false",
+            )
+
+    def test_operator_gate_present(self) -> None:
+        # Manual workflow создания/удаления репо запускает только оператор,
+        # как в manual-dev-merge: var HARNESS_OPERATOR, fail-closed.
+        gates = [s for s in self.job["steps"]
+                 if s.get("name") == "Operator gate"]
+        self.assertEqual(len(gates), 1)
+        gate = gates[0]
+        self.assertEqual(gate["env"]["ACTOR"], "${{ github.actor }}")
+        self.assertEqual(gate["env"]["OPERATOR"], "${{ vars.HARNESS_OPERATOR }}")
+        self.assertIn("exit 1", gate["run"])
+        self.assertIn("HARNESS_OPERATOR", gate["run"])
+
+    def test_force_input_passed_via_env(self) -> None:
+        inputs = self.dispatch["inputs"]
+        self.assertEqual(inputs["force"]["type"], "boolean")
+        self.assertIs(inputs["force"]["default"], False)
+        runs = [s for s in self.job["steps"]
+                if "run" in s and "repo_bootstrap.py" in s["run"]]
+        self.assertEqual(len(runs), 1)
+        self.assertEqual(runs[0]["env"]["BOOTSTRAP_FORCE"], "${{ inputs.force }}")
+        self.assertIn("$FORCE_FLAG", runs[0]["run"])
 
     def test_core_checkout_without_persisted_credentials(self) -> None:
         core = [s for s in self.job["steps"]

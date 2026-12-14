@@ -11,7 +11,9 @@
 
 JWT-источник и пробы независимы: если подписать JWT или прочитать список
 установок не удалось, отчёт всё равно строится по пробам, а неизвестный уровень
-прав не принимается за отсутствие права.
+прав не принимается за отсутствие права. Но и за «ok» он не принимается:
+granted_source=unavailable → ok=False (unknown) и exit 1 без `--report`
+(fail-closed, пока права не подтверждены).
 
 Отчёт: JSON (--out) + markdown в stdout (--quiet отключает). Exit code 1,
 если не хватает обязательных прав (fail-closed), 0 — если всё на месте.
@@ -29,6 +31,7 @@ import base64
 import hashlib
 import json
 import os
+import re
 import sys
 import time
 from pathlib import Path
@@ -40,6 +43,11 @@ from gh import GitHub  # noqa: E402  (после sys.path — чтобы раб�
 
 DEFAULT_MANIFEST = "bootstrap/app-manifest.yml"
 DEFAULT_REPO = "free-autonomy-harness/fain"
+
+# owner/org и repo из GitHub: буквы/цифры/._- без пробелов и без пустых
+# сегментов; такой же permissive-формат проверяет CLI до любых API-запросов.
+OWNER_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?$")
+REPO_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 
 # Уровни доступа: read < write < admin.
 LEVELS = {"none": 0, "read": 1, "write": 2, "admin": 3}
@@ -199,18 +207,28 @@ def app_installations(
     private_key_pem: str,
     api: Any = None,
 ) -> list[dict]:
-    """Список установок App через ``GET /app/installations?per_page=100``.
+    """Все установки App: ``GET /app/installations`` постранично (per_page=100).
 
-    ``api`` — необязательная фабрика GitHub-совместимого клиента для тестов;
-    она получает JWT как ``token``. По умолчанию используется :class:`GitHub`,
-    который ставит ``Authorization: Bearer <JWT>`` и нужный ``Accept``.
+    Одна страница молча теряла бы установку нужной организации, если бы у
+    App было больше 100 установок, поэтому идём по всем страницам до
+    короткой. ``api`` — необязательная фабрика GitHub-совместимого клиента
+    для тестов; она получает JWT как ``token``. По умолчанию используется
+    :class:`GitHub`, который ставит ``Authorization: Bearer <JWT>`` и нужный
+    ``Accept``.
     """
     token = _app_jwt(app_id, private_key_pem)
     client_factory = GitHub if api is None else api
-    data = client_factory(token=token).get("/app/installations?per_page=100") or []
-    if not isinstance(data, list):
-        raise PermissionsError("GET /app/installations вернул не список")
-    return data
+    client = client_factory(token=token)
+    installations: list[dict] = []
+    page = 1
+    while True:
+        data = client.get(f"/app/installations?per_page=100&page={page}") or []
+        if not isinstance(data, list):
+            raise PermissionsError("GET /app/installations вернул не список")
+        installations.extend(data)
+        if len(data) < 100:
+            return installations
+        page += 1
 
 
 def installation_from_app(installations: list[dict], org: str) -> dict | None:
@@ -336,10 +354,13 @@ def build_report(
     except Exception as exc:  # noqa: BLE001 — JWT не должен отменять пробы
         installation = _unavailable_installation(f"ошибка JWT-источника: {exc}")
     granted = installation.get("permissions")
-    if granted is None:
-        # None ≠ пустая карта: неизвестное право нельзя объявлять отсутствующим.
+    granted_unknown = granted is None
+    if granted_unknown:
+        # None ≠ пустая карта: неизвестное право нельзя объявлять отсутствующим,
+        # но и «ok» объявлять нельзя: неизвестность = fail-closed (exit 1 без
+        # --report), пока JWT-источник не подтвердит права.
         comparison = {
-            "ok": True,
+            "ok": False,
             "missing": {},
             "insufficient": {},
             "granted": {},
@@ -363,8 +384,12 @@ def build_report(
         comparison["insufficient"].pop("variables", None)
         comparison["missing"]["variables"] = "write"
 
+    # Неизвестная карта прав (unavailable) не становится ok даже при зелёных
+    # пробах: пробы проверяют три ресурса на одном репо, а не всю карту прав.
     comparison["ok"] = (
-        not comparison["missing"] and not comparison["insufficient"]
+        not granted_unknown
+        and not comparison["missing"]
+        and not comparison["insufficient"]
     )
     return {
         "app": manifest.get("name", "unknown"),
@@ -453,6 +478,33 @@ def format_report(report: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def list_issue_comments(gh: Any, repo: str, number: int) -> list[dict]:
+    """Все комментарии issue постранично (per_page=100).
+
+    Дневник растёт: один комментарий на каждое изменение отчёта. Без
+    пагинации последний маркер мог оказаться на второй странице, и дедуп
+    публиковал бы дубликат того же отчёта.
+    """
+    comments: list[dict] = []
+    page = 1
+    while True:
+        chunk = (
+            gh.get(
+                f"/repos/{repo}/issues/{number}/comments"
+                f"?per_page=100&page={page}"
+            )
+            or []
+        )
+        if not isinstance(chunk, list):
+            raise PermissionsError(
+                f"GET comments {repo}#{number} вернул не список"
+            )
+        comments.extend(item for item in chunk if isinstance(item, dict))
+        if len(chunk) < 100:
+            return comments
+        page += 1
+
+
 def post_report_to_issue(
     gh: Any,
     repo: str,
@@ -468,7 +520,7 @@ def post_report_to_issue(
     digest = report_hash(report)
     body = f"<!-- {marker}:sha={digest} -->\n{format_report(report)}"
     try:
-        comments = gh.get(f"/repos/{repo}/issues/{number}/comments?per_page=30") or []
+        comments = list_issue_comments(gh, repo, number)
     except Exception:  # noqa: BLE001 — без истории просто пишем
         comments = []
     latest: str | None = None
@@ -483,6 +535,42 @@ def post_report_to_issue(
         {"body": body},
     )
     return "posted"
+
+
+def validate_owner(value: str, flag: str) -> str:
+    """Проверить org/owner: непустой GitHub-login без пробелов и слэшей."""
+    text = str(value or "").strip()
+    if not OWNER_RE.fullmatch(text):
+        raise PermissionsError(
+            f"{flag} {value!r}: ожидается имя организации/владельца GitHub"
+        )
+    return text
+
+
+def validate_repo(value: str, flag: str = "--repo") -> str:
+    """Проверить owner/repo: ровно два непустых сегмента GitHub-формата."""
+    text = str(value or "").strip()
+    owner, sep, name = text.partition("/")
+    if (
+        not sep
+        or "/" in name
+        or not OWNER_RE.fullmatch(owner)
+        or not REPO_NAME_RE.fullmatch(name)
+        or name in (".", "..")
+    ):
+        raise PermissionsError(f"{flag} {value!r}: ожидается owner/repo")
+    return text
+
+
+def parse_post_to(value: str) -> tuple[str, int]:
+    """Разобрать --post-to owner/repo#number и провалидировать обе части."""
+    text = str(value or "").strip()
+    target, sep, number = text.partition("#")
+    if not sep or not number.isdigit() or int(number) <= 0:
+        raise PermissionsError(
+            f"--post-to {value!r}: ожидается owner/repo#number (number > 0)"
+        )
+    return validate_repo(target, "--post-to"), int(number)
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -520,6 +608,15 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
+    # Валидация координат до любых API-запросов: кривой --repo/--org/--post-to
+    # иначе ушёл бы в GitHub как битый URL или молча не туда.
+    try:
+        validate_repo(args.repo)
+        validate_owner(args.org, "--org")
+        post_to = parse_post_to(args.post_to) if args.post_to else None
+    except PermissionsError as exc:
+        print(f"app_permissions: ошибка: {exc}", file=sys.stderr)
+        return 1
     token = os.environ.get("GH_TOKEN", "").strip()
     if not token:
         print(
@@ -555,13 +652,10 @@ def main(argv: list[str] | None = None) -> int:
         )
     if not args.quiet:
         print(format_report(report))
-    if args.post_to:
-        target, _, number = args.post_to.partition("#")
-        if not number.isdigit():
-            print(f"app_permissions: неверный --post-to {args.post_to!r}", file=sys.stderr)
-            return 1
+    if post_to:
+        target, number = post_to
         try:
-            action = post_report_to_issue(gh, target, int(number), report)
+            action = post_report_to_issue(gh, target, number, report)
         except Exception as exc:  # noqa: BLE001
             print(f"app_permissions: не удалось опубликовать отчёт: {exc}", file=sys.stderr)
             return 1

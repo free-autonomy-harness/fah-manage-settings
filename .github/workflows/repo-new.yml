@@ -41,6 +41,10 @@ on:
         description: "Приватный репозиторий (mode=create)"
         type: boolean
         default: true
+      force:
+        description: "mode=delete: разрешить удаление НЕ harness-test-* репо (опасно)"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -65,6 +69,23 @@ jobs:
           repository: free-autonomy-harness/harness-core
           path: core-checkout
           persist-credentials: false
+
+      # Manual workflow (создание/удаление репо) запускает только оператор.
+      # Пустая/неизвестная var — fail-closed, а не тихий skip (как в
+      # manual-dev-merge).
+      - name: Operator gate
+        env:
+          ACTOR: ${{ github.actor }}
+          OPERATOR: ${{ vars.HARNESS_OPERATOR }}
+        run: |
+          if [ -z "$OPERATOR" ]; then
+            echo "::error::var HARNESS_OPERATOR не задана — actor gate fail-closed"
+            exit 1
+          fi
+          if [ "$ACTOR" != "$OPERATOR" ]; then
+            echo "::error::actor '$ACTOR' не является HARNESS_OPERATOR ('$OPERATOR')"
+            exit 1
+          fi
 
       # Токен Admin App: owner без repositories = на все репо установки,
       # поэтому действует и на только что созданный репозиторий.
@@ -96,7 +117,14 @@ jobs:
           BOOTSTRAP_TEMPLATE: ${{ inputs.template }}
           BOOTSTRAP_DESCRIPTION: ${{ inputs.description }}
           BOOTSTRAP_PRIVATE: ${{ inputs.private }}
+          BOOTSTRAP_FORCE: ${{ inputs.force }}
         run: |
+          # --force принимается только как явный флаг: условная подстановка
+          # в массив аргументов, а не интерполяция input в строку команды.
+          FORCE_FLAG=""
+          if [ "$BOOTSTRAP_FORCE" = "true" ]; then
+            FORCE_FLAG="--force"
+          fi
           python3 scripts/repo_bootstrap.py \
             --org "$BOOTSTRAP_ORG" \
             --core-scripts core-checkout/scripts \
@@ -106,7 +134,8 @@ jobs:
             --alias "$BOOTSTRAP_ALIAS" \
             --template "$BOOTSTRAP_TEMPLATE" \
             --description "$BOOTSTRAP_DESCRIPTION" \
-            --private "$BOOTSTRAP_PRIVATE"
+            --private "$BOOTSTRAP_PRIVATE" \
+            $FORCE_FLAG
 
       - name: Upload bootstrap result
         if: ${{ always() }}

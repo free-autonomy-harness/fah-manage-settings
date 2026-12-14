@@ -16,8 +16,9 @@
   пустого репо; без неё protection/Pages дают 404 «Branch not found»),
   labels/variables и первое issue. Репо не удаляется.
   Повторный запуск идемпотентен: 422 «name already exists» не ошибка —
-  проверяем, что существующий репо наш (владелец/имя совпадают, иначе
-  fail-closed), пишем `repo already exists, continuing with idempotent
+  проверяем, что существующий репо наш (владелец/имя совпадают и есть
+  маркер «наш»: topic harness, переменная HARNESS_TARGET или description;
+  иначе fail-closed), пишем `repo already exists, continuing with idempotent
   settings` и догоняем настройки (settings/homepage/Pages/labels/
   variables) без перезаписи чужого кода: initial_commit не трогаем, если
   в репо уже есть ветки. В результате `repo_status` различает
@@ -31,7 +32,10 @@
   манифеста target'а; alias необязателен, `--private` игнорируется (лист
   публичный).
 - `--mode delete` — удаление репо по имени (чистка сирот, например
-  `harness-test-*`, оставшихся после упавшего смоука). Требует
+  `harness-test-*`, оставшихся после упавшего смоука). По умолчанию
+  разрешены только `harness-test-*`; удаление любого другого репо требует
+  явного `--force`. Имя валидируется, а `org/`-префикс принимается только
+  если совпадает с `--org` (молча отбрасывать чужой org нельзя). Требует
   Administration: write.
 
 Токен — env `GH_TOKEN` (App-токен из шага «Admin App token» workflow
@@ -71,6 +75,11 @@ TEST_DESCRIPTION = (
 
 _TRUTHY = {"1", "true", "yes", "on", "y"}
 _FALSY = {"0", "false", "no", "off", "n", ""}
+
+# Маркеры «репо создан harness'ом», по которым идемпотентный create
+# подтверждает, что 422-exists относится к нашему target'у, а не к чужому
+# репо с тем же именем. Достаточно любого одного.
+HARNESS_MARKER_TOPICS = ("harness", "harness-target", "fah-target")
 
 
 class BootstrapError(RuntimeError):
@@ -124,6 +133,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--private",
         default="false",
         help="true/false (mode=create; в workflow приходит строкой)",
+    )
+    parser.add_argument(
+        "--force",
+        action="store_true",
+        help=(
+            "mode=delete: разрешить удаление не harness-test-* репозитория "
+            "(по умолчанию такие имена запрещены)"
+        ),
     )
     return parser.parse_args(argv)
 
@@ -257,15 +274,58 @@ def repo_exists_error(exc: Exception) -> bool:
     return "already exist" in body
 
 
+def existing_repo_markers(
+    gh: Any, repo: dict[str, Any], full_name: str, expected_description: str = ""
+) -> list[str]:
+    """Какие маркеры «это наш репо» подтверждены у существующего репозитория.
+
+    422 «name already exists» сам по себе не говорит, что имя занято нашим
+    же target'ом: чужой репо мог быть создан с тем же owner/name (или имя
+    занято в аккаунте пользователя при неверном org). Поэтому перед
+    применением settings подтверждаем хотя бы один маркер, который ставит
+    harness при bootstrap:
+
+    - topic из :data:`HARNESS_MARKER_TOPICS`;
+    - переменная репо ``HARNESS_TARGET`` = ``full_name`` (может быть
+      недоступна без права Variables — тогда маркер просто не засчитан);
+    - description, совпадающий с ожидаемым описанием плана.
+
+    Возвращает список подтверждённых маркеров (пусто = не наш).
+    """
+    markers: list[str] = []
+    topics = repo.get("topics") or []
+    if isinstance(topics, list):
+        normalized = {str(topic).strip().lower() for topic in topics}
+        if normalized & set(HARNESS_MARKER_TOPICS):
+            markers.append("topic")
+    description = str(repo.get("description") or "").strip()
+    if expected_description and description == expected_description.strip():
+        markers.append("description")
+    try:
+        variable = gh.get(f"/repos/{full_name}/actions/variables/HARNESS_TARGET")
+    except Exception:  # noqa: BLE001 — нет права/переменной: маркер не подтверждён
+        variable = None
+    if isinstance(variable, dict) and (
+        str(variable.get("value") or "").strip() == full_name
+    ):
+        markers.append("HARNESS_TARGET variable")
+    return markers
+
+
 def verify_existing_repo(
-    gh: Any, org: str, name: str, full_name: str
+    gh: Any,
+    org: str,
+    name: str,
+    full_name: str,
+    expected_description: str = "",
 ) -> dict[str, Any]:
     """Убедиться, что репо из 422-exists — ожидаемый target, а не чужой.
 
     422 «name already exists» приходит и когда имя занято репозиторием
     другого владельца (в аккаунте пользователя) — тогда продолжать
     настройки нельзя: можно перезаписать чужой репо. Fail-closed:
-    сверяем owner.login и name с ожидаемыми, иначе BootstrapError.
+    сверяем owner.login и name с ожидаемыми и требуем маркер «наш»
+    (:func:`existing_repo_markers`), иначе BootstrapError.
     Возвращает payload репозитория (для homepage/веток).
     """
     try:
@@ -291,6 +351,13 @@ def verify_existing_repo(
             f"{full_name}: 422 «name already exists», но существующий "
             f"репозиторий — {owner}/{actual_name or '?'}, ожидался "
             f"{full_name}; fail-closed, чужой репозиторий не перезаписываем"
+        )
+    markers = existing_repo_markers(gh, repo, full_name, expected_description)
+    if not markers:
+        raise BootstrapError(
+            f"{full_name}: репозиторий существует, но не подтверждён маркер "
+            "«наш» (topic harness, переменная HARNESS_TARGET или description) "
+            "— fail-closed: settings не применяем к возможно чужому репо"
         )
     return repo
 
@@ -362,6 +429,8 @@ def run_test(
 
     Упали в середине (нет права, API 403) — всё равно удаляем репо тем же
     Administration-токеном: в org не должно оставаться сирот harness-test-*.
+    Но только если репо создан ЭТИМ прогоном (state["created"]): упавший
+    create_repo не даёт права удалять чужой/существовавший репозиторий.
     """
     org = resolve_org(args)
     name = rn.validate_repo_name(f"harness-test-{utc_stamp()}")
@@ -391,14 +460,19 @@ def run_test(
         number = int(issue.get("number") or 0)
         state["issue"] = number
     except Exception:
-        # Чистим обязательно: исключение пробрасывается дальше (exit 1),
-        # но сироты в org остаться не должны.
-        try:
-            delete_repo(gh, full_name)
-            state["deleted_on_error"] = True
-        except Exception as cleanup_error:  # noqa: BLE001
+        # Чистим только репо, созданный ЭТИМ прогоном: если create_repo упал
+        # (имя занято, нет права), DELETE мог бы снести чужой/существовавший
+        # репозиторий. Исключение пробрасывается дальше (exit 1).
+        if state.get("created"):
+            try:
+                delete_repo(gh, full_name)
+                state["deleted_on_error"] = True
+            except Exception as cleanup_error:  # noqa: BLE001
+                state["deleted_on_error"] = False
+                state["cleanup_error"] = str(cleanup_error)[:300]
+        else:
             state["deleted_on_error"] = False
-            state["cleanup_error"] = str(cleanup_error)[:300]
+            state["cleanup_skipped"] = "repo not created by this run"
         raise
 
     delete_repo(gh, full_name)
@@ -544,7 +618,9 @@ def run_create(
     except Exception as exc:  # noqa: BLE001 — различаем только 422 exists
         if not repo_exists_error(exc):
             raise
-        repo = verify_existing_repo(gh, org, name, full_name)
+        repo = verify_existing_repo(
+            gh, org, name, full_name, expected_description=description
+        )
         created = False
         print(
             "repo_bootstrap: repo already exists, continuing with idempotent "
@@ -619,15 +695,36 @@ def run_delete(
 ) -> dict[str, Any]:
     """Удалить репо по имени (чистка сирот: смоук-тесты, эксперименты).
 
-    Нужно право administration: write (тот же Admin App). Имя можно дать
-    с префиксом org/ — префикс отбрасывается, org берётся из --org.
+    Нужно право administration: write (тот же Admin App). Защита от
+    случайного удаления живого репо: по умолчанию разрешены только
+    `harness-test-*` (сироты смоука), остальные имена требуют `--force`.
+    Имя валидируется библиотекой core. Префикс `org/` принимается, только
+    если совпадает с `--org`; чужой org молча не отбрасывается.
     """
     org = resolve_org(args)
-    name = str(args.name or "").strip()
-    if not name:
+    raw = str(args.name or "").strip()
+    if not raw:
         raise BootstrapError("--name обязателен в --mode delete")
-    if "/" in name:
-        name = name.split("/", 1)[1]
+    if "/" in raw:
+        prefix, raw = raw.split("/", 1)
+        if prefix.lower() != org.lower():
+            raise BootstrapError(
+                f"--name {args.name!r}: org {prefix!r} не совпадает с --org "
+                f"{org!r} — молча отбрасывать org/ нельзя; передайте точное "
+                "имя репо или правильный --org"
+            )
+    name = rn.validate_repo_name(raw)
+    if not name.startswith("harness-test-") and not args.force:
+        raise BootstrapError(
+            f"--mode delete разрешает только harness-test-* (получено "
+            f"{name!r}): это защита от удаления живого репо; передайте "
+            "--force, если удаление действительно нужно"
+        )
+    if not name.startswith("harness-test-"):
+        print(
+            f"repo_bootstrap: --force: удаляется не смоук-репо {org}/{name}",
+            file=sys.stderr,
+        )
     full_name = f"{org}/{name}"
     state["repo"] = full_name
     delete_repo(gh, full_name)

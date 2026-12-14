@@ -96,27 +96,30 @@ Workflow `.github/workflows/app-permissions.yml` запускается ежед
 `17 5 * * *` и вручную. Он вызывает `scripts/app_permissions.py`, который:
 
 - получает карту прав установки через JWT App: `GET
-  /app/installations?per_page=100`, находит установку организации и читает её
-  `permissions`; покрытие репозиториев проверяется через
-  `GET /installation/repositories?per_page=1`;
+  /app/installations` постранично (`per_page=100` до короткой страницы),
+  находит установку организации и читает её `permissions`; покрытие
+  репозиториев проверяется через `GET /installation/repositories?per_page=1`;
 - независимо делает практические пробы на `free-autonomy-harness/fain`:
   `GET /repos/{repo}`, `GET /repos/{repo}/issues?per_page=1` и
   `GET /repos/{repo}/actions/variables`;
 - если JWT-источник недоступен (например, не заданы `MANAGE_APP_ID` или
-  `MANAGE_APP_PRIVATE_KEY`), строит вывод по пробам; неизвестный уровень права
-  не принимается за его отсутствие. Успешная проба `variables` (200) снимает
-  missing, а 401/403 на ней — прямой сигнал, что репозиторное право Variables
-  не выдано;
+  `MANAGE_APP_PRIVATE_KEY`), строит вывод по пробам, но неизвестный уровень
+  права не принимается ни за его отсутствие, ни за `ok`: отчёт получает
+  `granted_source: unavailable` и `ok: false` (unknown), exit code 1 без
+  `--report`. Успешная проба `variables` (200) снимает missing, а 401/403 на
+  ней — прямой сигнал, что репозиторное право Variables не выдано;
 - сравнивает уровни `none < read < write < admin` с `required_permissions`;
 - пишет JSON в `app-permissions.json` (артефакт `app-permissions`) и добавляет
   его в step summary; markdown печатает в stdout и публикует в issue-дневник
   `free-autonomy-harness/harness-core#15`;
 - дедуплицирует комментарии дневника маркером
-  `<!-- app-permissions:sha=<хэш> -->`: новый комментарий появляется только при
-  изменении отчёта;
-- возвращает 1 при нехватке обязательных прав (fail-closed). В workflow передан
-  `--report`, чтобы опубликовать разрыв и не ронять job; шаг также помечен
-  `continue-on-error`.
+  `<!-- app-permissions:sha=<хэш> -->`: история читается постранично, и новый
+  комментарий появляется только при изменении отчёта;
+- валидирует `--repo` (`owner/repo`), `--org` и `--post-to`
+  (`owner/repo#number`) до любых API-запросов;
+- возвращает 1 при нехватке обязательных прав и при неизвестной карте прав
+  (fail-closed). В workflow передан `--report`, чтобы опубликовать разрыв и не
+  ронять job; шаг также помечен `continue-on-error`.
 
 Локальный запуск (нужен installation-токен в `GH_TOKEN`; для JWT-источника —
 переменные App):
@@ -130,8 +133,8 @@ python3 scripts/app_permissions.py \
   --out app-permissions.json
 ```
 
-Без `--report` нехватка прав даст exit 1; `--post-to owner/repo#number`
-публикует отчёт в issue.
+Без `--report` нехватка прав или неизвестная карта прав (JWT-источник
+недоступен) даст exit 1; `--post-to owner/repo#number` публикует отчёт в issue.
 
 ## Токен App без `permission-*`
 
@@ -171,7 +174,9 @@ python3 scripts/app_permissions.py \
 пути (см. `tests/test_immunity.py`).
 
 Workflow `.github/workflows/harness-edit-merge.yml` запускается только вручную.
-Инпуты: `repo` (по умолчанию `free-autonomy-harness/harness-work`), `pr`.
+Единственный инпут — `pr`; target repo захардкожен
+(`free-autonomy-harness/harness-work`), запускать может только оператор
+(actor-гейт по `HARNESS_OPERATOR`).
 Токен — Admin App (без `permission-*`, как в `spec-merge`): нужен
 `Administration: write`, чтобы обойти branch protection (`enforce_admins=false`
 в целевых репо).
@@ -292,34 +297,11 @@ issue close/delete или label mutation.
 
 ### Frozen channels
 
-| Channel | Repository | PR | Base / head | Native | Issue | Paths |
-|---|---|---:|---|---|---:|---|
-| `fah-shell-1` | `fah-shell` | 1 | `main` / `manual/harness2-extraction-231` | `unit` | 231 | весь PR |
-| `fah-shell-2` | `fah-shell` | 2 | `main` / `manual/ab-analysis-extraction-231` | `unit` | 231 | весь PR |
-| `fah-docs-1` | `fah-docs` | 1 | `main` / `manual/docs-migration-230` | `docs` | 230 | весь PR |
-| `harness-work-8` | `harness-work` | 8 | `main` / `feat/provider-smoke` | `test` | 232 | весь PR |
-| `harness-work-9` | `harness-work` | 9 | `main` / `fix/test-user-request-ledger` | `test` | — (PR body) | ровно 6 файлов test-user dedup ledger |
-| `core-233` | `harness-core` | 233 | `main` / `manual/leaf-verify-manifests-230-231` | `test` | — | ровно `targets/fah-docs.yml`, `targets/fah-shell.yml`, `tests/test_targets.py` |
-| `core-238` | `harness-core` | 238 | `main` / `harness/issue-223` | `test` | 223 | ровно шесть файлов active-queue repair |
-| `fah-verify-1` | `fah-verify` | 1 | `main` / `manual/leaf-modes-230-231` | `test` | — | **disabled** до merge bridge |
-
-`fah-shell-2` намеренно требует `base_ref=main`: stacked PR на ветку PR #1
-должен быть сначала перестроен на `main`; после retarget нужен новый exact SHA
-и новый review.
-
-`harness-work-9` (test-user request ledger) не имеет owning issue: полный
-контекст задачи находится в PR body, поэтому title и body обязаны быть
-non-empty. Issue `#236` намеренно не используется — это blocked
-duplicate-quarantine marker, а не владелец задачи. Exact path-set проверен по
-фактическому diff `origin/main...085eb3149a8096d360844741b829acd9ab664f7b` и
-состоит ровно из:
-
-- `scripts/test_user.py`;
-- `scripts/test_user_requests.py`;
-- `tests/test_test_user.py`;
-- `tests/test_test_user_requests.py`;
-- `.github/workflows/test-user.yml`;
-- `docs/agent-guide.md`.
+Единственный источник истины по каналам — `manual-dev-channels.yml`:
+repository, base/head ref, PR, native checks, issue-контекст, allowed_paths и
+флаг `enabled`. README эту таблицу не дублирует: копия неизбежно расходится с
+frozen policy, а policy-PR по контракту правит только сам policy-файл и его
+тесты. Disabled/merged каналы остаются в policy как audit-записи и не удаляются.
 
 ### Операторские prerequisites / bootstrap limitations
 
@@ -347,27 +329,34 @@ Live bootstrap и live merge не выполняются этой реализа
 
 ## Создание репо под задачу: `manage / repo-new`
 
-Workflow `.github/workflows/repo-new.yml` запускается только вручную. Инпуты:
+Workflow `.github/workflows/repo-new.yml` запускается только вручную и только
+оператором: actor-гейт по переменной `HARNESS_OPERATOR` (как в
+`manual-dev-merge`, пустая/чужая variable = fail-closed). Инпуты:
 `mode` (`test`, `create`, `delete`), `name`, `alias`, `template`
 (`vite` или `leaf`, без default: обязателен для `mode=create` — пустой/неизвестный
 шаблон отклоняется до любых изменений; для `mode=test` и `mode=delete` не нужен),
-`description`, `private` (по умолчанию `true`). Он чекаутит `harness-core` в `core-checkout` и вызывает
+`description`, `private` (по умолчанию `true`), `force` (по умолчанию `false`;
+`mode=delete` разрешает удаление не `harness-test-*` репо). Он чекаутит
+`harness-core` в `core-checkout` и вызывает
 `scripts/repo_bootstrap.py`; библиотека создания репо находится в core
 (`core-checkout/scripts/repo_new.py`) и подключается через `--core-scripts`.
 
 | Режим | Что делает |
 |---|---|
-| `test` | Смоук: создаёт приватный `harness-test-<UTC-timestamp>`, ставит лейблы `harness:task`, `harness:backlog`, `harness:active`, переменную `HARNESS_TARGET` и issue «Harness: тест создания репо», затем удаляет репозиторий тем же токеном. При ошибке в середине репозиторий всё равно удаляется: сироты `harness-test-*` в org не остаются. Ошибка — exit 1 |
+| `test` | Смоук: создаёт приватный `harness-test-<UTC-timestamp>`, ставит лейблы `harness:task`, `harness:backlog`, `harness:active`, переменную `HARNESS_TARGET` и issue «Harness: тест создания репо», затем удаляет репозиторий тем же токеном. При ошибке в середине созданный этим прогоном репозиторий всё равно удаляется (сироты `harness-test-*` в org не остаются), но упавший `create_repo` cleanup не запускает: чужой/существовавший репо не удаляется. Ошибка — exit 1 |
 | `create` | Рабочее репо под задачу. Обязательны `name` и `alias`; имя валидируется библиотекой core. План `plan_repo_bootstrap` печатается в лог, затем создаётся репозиторий и применяются шаги плана: settings (`PATCH /repos/{full}`) → labels → variables → первое issue. **Первое issue создаётся в `harness-core`** с `harness:task` и `target:<alias>`, а не в новом target-репо: dispatcher читает очередь только в core. Репозиторий не удаляется |
 | `create` + `template=leaf` | Служебный лист (хроника, интеграции): репозиторий **public** с `auto_init` (default-ветка с README) + Pages «Deploy from a branch» (ветка `main`, путь `/`). Без первого issue, без target-лейблов/variables и без манифеста `core/targets/<alias>.yml`: у листа нет очереди задач, контент публикуется только доверенными PR из core. `alias` необязателен, `private` игнорируется (лист публичный) |
-| `delete` | Удаляет репозиторий по `name` (`DELETE /repos/{org}/{name}`); префикс `org/` в имени отбрасывается. Используется для чистки сирот |
+| `delete` | Удаляет репозиторий по `name` (`DELETE /repos/{org}/{name}`). По умолчанию разрешены только `harness-test-*` (чистка сирот смоука); другое имя требует `--force`/`force=true`. Имя валидируется библиотекой core, а префикс `org/` принимается только при совпадении с `--org` — чужой org не отбрасывается молча |
 
 `create` идемпотентен: повторный запуск для уже существующего репо не падает.
 GitHub отвечает 422 «name already exists» — bootstrap пишет `repo already
-exists, continuing with idempotent settings`, проверяет, что owner/name
-совпадают с ожидаемым target'ом (иначе **fail-closed**: чужой репозиторий не
-трогаем), и применяет только идемпотентные шаги (settings, homepage, Pages,
-labels, variables). `initial_commit` в существующем репо с ветками
+exists, continuing with idempotent settings` и до применения settings
+подтверждает маркер «это наш репо»: topic `harness`/`harness-target`/
+`fah-target`, переменная `HARNESS_TARGET` = `owner/repo` или description,
+совпадающий с ожидаемым. Owner/name тоже сверяются; нет маркера или не
+совпало что-то ещё — **fail-closed**, чужой репозиторий не трогаем. Дальше
+применяются только идемпотентные шаги (settings, homepage, Pages, labels,
+variables). `initial_commit` в существующем репо с ветками
 пропускается (`skipped: repo already exists`) — чужой README не
 перезаписывается; пустой репо без веток README всё ещё получает. В
 результате `repo_status` различает `created` и `exists`, а `homepage` —

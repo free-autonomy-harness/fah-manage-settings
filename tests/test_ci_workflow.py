@@ -124,6 +124,23 @@ class ManageSettingsCiWorkflowTest(unittest.TestCase):
             "tests/test_immunity.py ищет ROOT/verify и снова уйдёт в skip",
         )
 
+    def test_all_checkouts_do_not_persist_credentials(self) -> None:
+        doc = yaml.safe_load(CI_YML.read_text(encoding="utf-8")) or {}
+        checkouts = [
+            step
+            for step in _steps(doc)
+            if str(step.get("uses") or "").startswith("actions/checkout@")
+        ]
+        self.assertTrue(checkouts)
+        for step in checkouts:
+            with_ = step.get("with") or {}
+            self.assertIs(
+                with_.get("persist-credentials"),
+                False,
+                f"ci.yml: checkout {with_.get('repository') or 'self'} "
+                "должен быть с persist-credentials: false",
+            )
+
     def test_all_workflows_parse_without_duplicate_keys(self) -> None:
         problems: list[str] = []
         for wf in sorted(WF_DIR.glob("*.yml")):

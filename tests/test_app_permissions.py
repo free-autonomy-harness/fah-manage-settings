@@ -118,6 +118,59 @@ class ManifestTest(unittest.TestCase):
                 ap.load_manifest(missing)
 
 
+class ValidateCoordinatesTest(unittest.TestCase):
+    """--repo/--org/--post-to валидируются до любых API-запросов."""
+
+    def test_valid_repo_accepted(self) -> None:
+        self.assertEqual(
+            ap.validate_repo("free-autonomy-harness/fain"),
+            "free-autonomy-harness/fain",
+        )
+
+    def test_invalid_repo_rejected(self) -> None:
+        for value in (
+            "",
+            "no-slash",
+            "a/b/c",
+            "/repo",
+            "owner/",
+            "own er/repo",
+            "owner/re po",
+            "owner/.",
+            "owner/..",
+        ):
+            with self.subTest(value=value):
+                with self.assertRaises(ap.PermissionsError):
+                    ap.validate_repo(value)
+
+    def test_org_validation(self) -> None:
+        self.assertEqual(
+            ap.validate_owner("free-autonomy-harness", "--org"),
+            "free-autonomy-harness",
+        )
+        for value in ("", "a/b", "a b", "-org", "org-", "org.name"):
+            with self.subTest(value=value):
+                with self.assertRaises(ap.PermissionsError):
+                    ap.validate_owner(value, "--org")
+
+    def test_post_to_validation(self) -> None:
+        self.assertEqual(
+            ap.parse_post_to("acme/diary#15"), ("acme/diary", 15)
+        )
+        for value in (
+            "",
+            "acme/diary",
+            "acme/diary#",
+            "acme/diary#x",
+            "acme/diary#0",
+            "acme#1",
+            "a/b/c#1",
+        ):
+            with self.subTest(value=value):
+                with self.assertRaises(ap.PermissionsError):
+                    ap.parse_post_to(value)
+
+
 class ProbeRepoTest(unittest.TestCase):
     def test_all_successful_probes_have_no_denied(self) -> None:
         result = ap.probe_repo(FakeGH(default={}), "acme/repo")
@@ -176,7 +229,9 @@ class AppJWTTest(unittest.TestCase):
                 "123", encoded_pem, api=FakeAppGH
             )
         self.assertEqual(result, [{"id": 7}])
-        self.assertEqual(captured["path"], "/app/installations?per_page=100")
+        self.assertEqual(
+            captured["path"], "/app/installations?per_page=100&page=1"
+        )
         header = jwt.get_unverified_header(captured["token"])
         self.assertEqual(header["alg"], "RS256")
         self.assertEqual(header["typ"], "JWT")
@@ -204,6 +259,28 @@ class AppJWTTest(unittest.TestCase):
         )
         self.assertEqual(payload["iss"], "123")
         self.assertEqual(jwt.get_unverified_header(token)["alg"], "RS256")
+
+    def test_app_installations_follows_all_pages(self) -> None:
+        pages = {
+            "/app/installations?per_page=100&page=1": [
+                {"id": i} for i in range(100)
+            ],
+            "/app/installations?per_page=100&page=2": [{"id": 100}],
+        }
+
+        class PagedGH:
+            def __init__(self, token) -> None:
+                self.token = token
+
+            def get(self, path):
+                return pages[path]
+
+        with mock.patch.object(
+            ap, "_app_jwt", return_value="jwt"
+        ):
+            result = ap.app_installations("123", "unused", api=PagedGH)
+        self.assertEqual(len(result), 101)
+        self.assertEqual(result[-1], {"id": 100})
 
     def test_jwt_source_returns_permissions_for_selected_org(self) -> None:
         installations = [
@@ -321,7 +398,9 @@ class BuildReportTest(unittest.TestCase):
         self.assertEqual(report["missing"], {})
         self.assertEqual(report["insufficient"], {})
 
-    def test_unknown_granted_relies_on_probes_without_missing(self) -> None:
+    def test_unknown_granted_is_not_ok_even_with_successful_probes(self) -> None:
+        # Неизвестная карта прав = unknown, а не ok: пробы подтверждают лишь
+        # три ресурса на одном репо, не всю карту. Exit 1 без --report.
         installation = {
             "permissions": None,
             "source": "unavailable",
@@ -340,7 +419,7 @@ class BuildReportTest(unittest.TestCase):
         )
         self.assertEqual(report["missing"], {})
         self.assertIs(report["probes_ok"], True)
-        self.assertIs(report["ok"], True)
+        self.assertIs(report["ok"], False)
 
     def test_unknown_granted_and_denied_variables_is_not_ok(self) -> None:
         variables_path = "/repos/acme/repo/actions/variables"
@@ -421,7 +500,7 @@ class ReportHashTest(unittest.TestCase):
 
 
 class PostReportToIssueTest(unittest.TestCase):
-    comments_path = "/repos/acme/diary/issues/15/comments?per_page=30"
+    comments_path = "/repos/acme/diary/issues/15/comments?per_page=100&page=1"
     post_path = "/repos/acme/diary/issues/15/comments"
 
     def test_no_previous_comments_posts_report(self) -> None:
@@ -455,6 +534,34 @@ class PostReportToIssueTest(unittest.TestCase):
                 {"body": "<!-- app-permissions:sha=000000000000 -->\nстарый отчёт"}
             ]
         })
+        result = ap.post_report_to_issue(gh, "acme/diary", 15, make_report())
+        self.assertEqual(result, "posted")
+        self.assertEqual(len(gh.posts), 1)
+
+    def test_dedup_scans_all_comment_pages(self) -> None:
+        # Дневник длиннее одной страницы: маркер последнего отчёта на второй
+        # странице всё равно должен найтись, иначе публикуется дубликат.
+        report = make_report()
+        digest = ap.report_hash(report)
+        gh = FakeGH(responses={
+            self.comments_path: [
+                {"body": f"комментарий {i}"} for i in range(100)
+            ],
+            "/repos/acme/diary/issues/15/comments?per_page=100&page=2": [
+                {"body": f"<!-- app-permissions:sha={digest} -->\nпоследний"}
+            ],
+        })
+        result = ap.post_report_to_issue(gh, "acme/diary", 15, report)
+        self.assertEqual(result, "unchanged")
+        self.assertEqual(gh.posts, [])
+
+    def test_comment_read_error_still_posts(self) -> None:
+        gh = FakeGH(
+            responses={
+                self.comments_path: GitHubError(500, "boom", self.comments_path)
+            },
+            default={},
+        )
         result = ap.post_report_to_issue(gh, "acme/diary", 15, make_report())
         self.assertEqual(result, "posted")
         self.assertEqual(len(gh.posts), 1)
@@ -502,6 +609,30 @@ class MainTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("GH_TOKEN", stderr.getvalue())
 
+    def test_invalid_coordinates_exit_one_before_api(self) -> None:
+        cases = (
+            ("--repo", "not-a-repo"),
+            ("--repo", "a/b/c"),
+            ("--org", "bad org"),
+            ("--post-to", "acme/diary#x"),
+            ("--post-to", "acme#1"),
+        )
+        for flag, value in cases:
+            with self.subTest(flag=flag, value=value):
+                env = {"GH_TOKEN": "test-token"}
+                argv = ["--manifest", "unused.yml", "--quiet"]
+                if flag != "--org":
+                    argv += ["--org", "acme"]
+                argv += [flag, value]
+                stderr = io.StringIO()
+                with mock.patch.dict(os.environ, env), mock.patch.object(
+                    ap, "GitHub"
+                ) as github_cls, redirect_stderr(stderr):
+                    code = ap.main(argv)
+                self.assertEqual(code, 1)
+                self.assertIn("ошибка", stderr.getvalue())
+                github_cls.assert_not_called()
+
     def test_ok_report_exits_zero(self) -> None:
         code = self.run_main(
             {"contents": "write"},
@@ -523,13 +654,16 @@ class MainTest(unittest.TestCase):
         )
         self.assertEqual(code, 0)
 
-    def test_jwt_exception_uses_probe_exit_code(self) -> None:
+    def test_jwt_exception_is_fail_closed_exit_code(self) -> None:
+        # JWT-источник недоступен → granted unknown → ok=False → exit 1 без
+        # --report, даже если пробы зелёные (unknown ≠ ok).
         variables_path = "/repos/acme/repo/actions/variables"
         denied = GitHubError(403, "Forbidden", variables_path)
         cases = (
-            ("successful probes", {}, [], 0),
+            ("successful probes", {}, [], 1),
             ("denied probe", {variables_path: denied}, [], 1),
             ("denied probe with --report", {variables_path: denied}, ["--report"], 0),
+            ("successful probes with --report", {}, ["--report"], 0),
         )
         for name, responses, extra_argv, expected in cases:
             with self.subTest(name=name):

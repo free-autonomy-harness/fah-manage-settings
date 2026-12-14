@@ -31,5 +31,6 @@ jobs:
         with:
           repository: free-autonomy-harness/fah-verify
           path: verify
+          persist-credentials: false
       - name: Unit tests
         run: python -m unittest discover -s tests -v
