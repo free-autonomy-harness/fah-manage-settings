@@ -1096,7 +1096,7 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(
             token["with"]["repositories"],
             "harness-core,harness-work,fah-shell,fah-docs,fah-verify,"
-            "oauth-worker-tool",
+            "oauth-worker-tool,fah-manage-settings",
         )
         self.assertFalse(
             [
