@@ -332,6 +332,7 @@ class ManifestTest(unittest.TestCase):
                 "fah-verify-native-4",
                 "fah-verify-1",
                 "oauth-worker-tool-1",
+                "fah-manage-settings-2",
             },
         )
         self.assertTrue(POLICIES["fah-shell-1"].enabled)
@@ -428,6 +429,29 @@ class ManifestTest(unittest.TestCase):
                 "test/worker.test.js",
                 "worker.js",
                 "wrangler.toml",
+            ),
+        )
+        manage_settings = POLICIES["fah-manage-settings-2"]
+        self.assertTrue(manage_settings.enabled)
+        self.assertEqual(
+            manage_settings.repository,
+            "free-autonomy-harness/fah-manage-settings",
+        )
+        self.assertEqual(manage_settings.base_ref, "main")
+        self.assertEqual(
+            manage_settings.head_ref, "fix/repo-template-fail-closed"
+        )
+        self.assertEqual(manage_settings.pr, 2)
+        self.assertEqual(manage_settings.native_checks, ("test",))
+        self.assertIsNone(manage_settings.issue)
+        self.assertIsNone(manage_settings.issue_repo)
+        self.assertEqual(
+            manage_settings.allowed_paths,
+            (
+                ".github/workflows/repo-new.yml",
+                "README.md",
+                "scripts/repo_bootstrap.py",
+                "tests/test_repo_bootstrap.py",
             ),
         )
 

@@ -222,3 +222,18 @@ channels:
       - test/worker.test.js
       - worker.js
       - wrangler.toml
+
+  fah-manage-settings-2:
+    enabled: true
+    repository: free-autonomy-harness/fah-manage-settings
+    base_ref: main
+    head_ref: fix/repo-template-fail-closed
+    pr: 2
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - .github/workflows/repo-new.yml
+      - README.md
+      - scripts/repo_bootstrap.py
+      - tests/test_repo_bootstrap.py
