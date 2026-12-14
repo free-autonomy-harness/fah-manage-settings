@@ -18,7 +18,8 @@
 # review+merge.
 #
 # Merged/superseded channels stay below as disabled (enabled: false)
-# audit records; they are not deleted.
+# audit records; they are not deleted. Active PR7-wave channels are
+# listed below.
 version: 1
 owner: free-autonomy-harness
 channels:
