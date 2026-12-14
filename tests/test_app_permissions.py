@@ -117,6 +117,21 @@ class ManifestTest(unittest.TestCase):
             with self.assertRaises(ap.PermissionsError):
                 ap.load_manifest(missing)
 
+    def test_repo_manifest_declares_permissions_read_by_trusted_mergers(self) -> None:
+        """kernel_merge/harness_edit_merge читают check runs, commit statuses, variables.
+
+        Если право выпадет из required_permissions, app-permissions перестанет
+        сигналить о его отсутствии, а merger будет молча получать 403.
+        """
+        manifest = ap.load_manifest(ROOT / "bootstrap" / "app-manifest.yml")
+        required = ap.required_permissions(manifest)
+        for name in ("checks", "statuses", "variables", "pull_requests"):
+            with self.subTest(permission=name):
+                self.assertIn(name, required)
+        self.assertGreaterEqual(ap.level(required["checks"]), ap.level("read"))
+        self.assertGreaterEqual(ap.level(required["statuses"]), ap.level("read"))
+        self.assertGreaterEqual(ap.level(required["pull_requests"]), ap.level("write"))
+
 
 class ProbeRepoTest(unittest.TestCase):
     def test_all_successful_probes_have_no_denied(self) -> None:
