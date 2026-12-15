@@ -1830,3 +1830,83 @@ channels:
     allowed_paths:
       - manual-dev-channels.yml
       - tests/test_manual_dev_merge.py
+
+  # Policy batch 8: stacked on batch 7 (PR #30). Every entry below was
+  # checked against the live pulls API at policy time: repository+PR and
+  # repository+head_ref are unique against all channels above, expected
+  # head SHAs match (fah-console#22
+  # 91310ab0ca46aef8bfc5719d4753a48c9b7a58eb, fah-shell#18
+  # bdbeafe613f0dc8da57c6d70a695b33e53712087, fah-work#25
+  # 334eb30998122c5d29a0802c098d57d1d2749cc1, fah-work#26
+  # db8d8bf2c48fdf6292eb647ff212c5da3c784304), and allowed_paths is the
+  # exact pulls/N/files set vs the PR's current stacked base branch
+  # (fah-console#22 vs fix/auth-scopes-and-flow, fah-shell#18 vs
+  # feat/memory-publish-main, fah-work#25/#26 vs
+  # chore/rename-fah-refs; alphabetical). base_ref stays main per
+  # channel convention: the merger rejects a mismatch fail-closed, so
+  # these stacked PRs cannot dispatch until their parents (#21/#15/#23)
+  # merge, GitHub retargets them to main, and heads/paths are
+  # re-verified after any rebase onto main.
+  fah-console-22:
+    enabled: true
+    repository: free-autonomy-harness/fah-console
+    base_ref: main
+    head_ref: feat/console-ux-p65
+    pr: 22
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - README.md
+      - app.browser.e2e.ts
+      - src/components/ConsolePage.tsx
+      - src/components/StartNavigation.tsx
+      - src/components/TestUserResults.tsx
+      - src/config.ts
+      - src/consoleNav.ts
+      - src/consoleUx.test.tsx
+      - src/styles.css
+      - src/testUser.test.ts
+      - src/testUser.ts
+
+  fah-shell-18:
+    enabled: true
+    repository: free-autonomy-harness/fah-shell
+    base_ref: main
+    head_ref: feat/memory-draft-migrate
+    pr: 18
+    native_checks: [unit]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - README.md
+      - memory/draft.json
+      - tests/test_memory_publish_workflow.py
+
+  fah-work-25-w1:
+    enabled: true
+    repository: free-autonomy-harness/fah-work
+    base_ref: main
+    head_ref: fix/lessons-extract-no-publish
+    pr: 25
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - .github/workflows/lessons-extract.yml
+      - scripts/extract_lesson.py
+      - tests/test_lessons_extract_workflow.py
+
+  fah-work-26-testuser:
+    enabled: true
+    repository: free-autonomy-harness/fah-work
+    base_ref: main
+    head_ref: test/testuser-ledger-regression
+    pr: 26
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - tests/test_extract_lesson.py
+      - tests/test_notify_integrations.py
+      - tests/test_test_user_requests.py
