@@ -16,10 +16,19 @@ PR2: plan / apply / verify + drift report for the variables layer
   присутствие в реальном состоянии = NOISE;
 - apply разрешён только на default branch по dispatch/schedule, иначе
   validate-only;
-- repo -> repo переход без индекса managed-переменных неотличим от
-  unmanaged-копии (§11 вопрос 2), поэтому копии в других репо
-  классифицируются UNMANAGED и не удаляются; переходы org <-> repo
-  выполняются create/update-then-delete с read-back и CAS.
+- repo -> repo переход (§7.6) без индекса managed-переменных неотличим от
+  unmanaged-копии (§11 вопрос 2): это известное ограничение, копии в других
+  репо классифицируются UNMANAGED (reason содержит «§11 Q2») и не
+  удаляются; переходы org <-> repo выполняются create/update-then-delete с
+  read-back и CAS;
+- R20 трактуется строго для repo-scope записей одной entry: если хотя бы
+  один целевой репо недоступен, не пишется ни одна копия (all-or-nothing),
+  иначе остаётся частичное состояние. Shadow-копии org-значения удаляются
+  по каждому репо отдельно после CAS, недоступный потребитель просто
+  сохраняет свою копию;
+- selected ids нельзя подтвердить (403/404/5xx на
+  `/variables/{name}/repositories`) -> BLOCKED, а не пустой набор: пустой
+  набор означал бы ложное «ничего не выбрано».
 
 CLI: python3 scripts/reconcile.py --config harness.yml [--owner O]
      [--plan|--apply|--verify] [--report-to owner/repo#N]
@@ -152,8 +161,20 @@ class ReconcileResult:
         return 1 if self.blocking else 0
 
 
-class ReconcileLimitError(RuntimeError):
+class ReconcileError(RuntimeError):
+    """Ошибка reconcile, которую отчёт показывает как BLOCKED (без traceback)."""
+
+    def __init__(self, message: str, *, status: int | None = None) -> None:
+        super().__init__(message)
+        self.status = status
+
+
+class ReconcileLimitError(ReconcileError):
     """Пагинация превысила разумный cap объектов."""
+
+
+class SelectedIdsUnavailable(ReconcileError):
+    """Набор selected ids нельзя подтвердить (403/404/5xx)."""
 
 
 # ---------------------------------------------------------------------------
@@ -327,30 +348,33 @@ class Reconciler:
                 "repositories",
             )
         except GitHubError as exc:
-            if exc.status == 404:
-                return frozenset()
-            raise
+            # 404/403/5xx: подтвердить набор нельзя. Пустой набор был бы
+            # ложным «ничего не выбрано» (404 для не-selected мы не читаем).
+            raise SelectedIdsUnavailable(
+                f"selected repositories unavailable ({exc.status})",
+                status=exc.status,
+            ) from exc
         return frozenset(int(repo["id"]) for repo in repositories)
 
     def _snapshot_org(
-        self, name: str, var: dict[str, Any] | None, *, need_selected: bool = False
+        self, name: str, var: dict[str, Any] | None
     ) -> dict[str, Any] | None:
         if var is None:
             return None
-        if (
-            need_selected or var.get("visibility") == "selected"
-        ) and "selected_ids" not in var:
+        # selected ids читаются только для реально selected переменной:
+        # для all/private набора нет, и 404 от /repositories там не ошибка.
+        if var.get("visibility") == "selected" and "selected_ids" not in var:
             var["selected_ids"] = self._get_org_selected_ids(name)
         return var
 
     def _get_single(
-        self, target: TargetState, name: str, *, need_selected: bool = False
+        self, target: TargetState, name: str
     ) -> dict[str, Any] | None:
         if target.scope == "repo":
             assert target.repo is not None
             return self._get_repo_var(target.repo, name)
         var = self._get_org_var(name)
-        if var is not None and (need_selected or var.get("visibility") == "selected"):
+        if var is not None and var.get("visibility") == "selected":
             var["selected_ids"] = self._get_org_selected_ids(name)
         return var
 
@@ -413,59 +437,43 @@ class Reconciler:
                 value_hash=value_hash,
             )
         else:
-            current = self._snapshot_org(
-                name,
-                target.variables.get(name),
-                need_selected=entry.visibility == "selected",
+            observed = target.variables.get(name)
+            observed_hash = (
+                hash_value(observed.get("value")) if observed is not None else None
             )
+            current: dict[str, Any] | None = None
+            snapshot_error = ""
+            try:
+                current = self._snapshot_org(name, observed)
+            except ReconcileError as exc:
+                snapshot_error = str(exc)
+                self._add(
+                    name,
+                    "org",
+                    "BLOCKED",
+                    "blocked",
+                    reason=f"cannot confirm selected repositories: {exc}",
+                    value_hash=observed_hash,
+                )
             desired_ids: frozenset[int] | None = None
             blocked_reason = ""
-            if entry.visibility == "selected":
-                desired_ids, missing = self._resolve_selected_ids(entry)
-                if missing:
-                    blocked_reason = (
-                        "selected repository not visible: " + ", ".join(missing)
-                    )
-            if blocked_reason:
-                self._add(
-                    name, "org", "BLOCKED", "blocked",
-                    reason=blocked_reason, value_hash=value_hash,
-                )
-            elif current is None:
-                item = self._add(
-                    name, "org", "DRIFT", "create",
-                    reason="missing", value_hash=value_hash,
-                )
-                org_op = Op(
-                    "upsert",
-                    target,
-                    name,
-                    item,
-                    desired_value=entry.resolved_value,
-                    desired_visibility=entry.visibility,
-                    desired_selected_ids=desired_ids,
-                )
-                self.upserts.append(org_op)
-            else:
-                matches = current.get("value") == entry.resolved_value and (
-                    current.get("visibility") == entry.visibility
-                )
-                if matches and desired_ids is not None:
-                    matches = (
-                        frozenset(current.get("selected_ids") or ())
-                        == desired_ids
-                    )
-                if matches:
+            if not snapshot_error:
+                if entry.visibility == "selected":
+                    desired_ids, missing = self._resolve_selected_ids(entry)
+                    if missing:
+                        blocked_reason = (
+                            "selected repository not visible: "
+                            + ", ".join(missing)
+                        )
+                if blocked_reason:
                     self._add(
-                        name, "org", "SKIP", "noop",
-                        reason="already desired", value_hash=value_hash,
+                        name, "org", "BLOCKED", "blocked",
+                        reason=blocked_reason, value_hash=value_hash,
                     )
-                    org_ok = True
-                else:
+                elif current is None:
                     item = self._add(
-                        name, "org", "DRIFT", "update",
-                        reason="value/visibility/selected differ",
-                        value_hash=value_hash,
+                        name, "org", "DRIFT", "create",
+                        reason="missing", value_hash=value_hash,
                     )
                     org_op = Op(
                         "upsert",
@@ -475,9 +483,40 @@ class Reconciler:
                         desired_value=entry.resolved_value,
                         desired_visibility=entry.visibility,
                         desired_selected_ids=desired_ids,
-                        compare_selected=entry.visibility == "selected",
                     )
                     self.upserts.append(org_op)
+                else:
+                    matches = current.get("value") == entry.resolved_value and (
+                        current.get("visibility") == entry.visibility
+                    )
+                    if matches and desired_ids is not None:
+                        matches = (
+                            frozenset(current.get("selected_ids") or ())
+                            == desired_ids
+                        )
+                    if matches:
+                        self._add(
+                            name, "org", "SKIP", "noop",
+                            reason="already desired", value_hash=value_hash,
+                        )
+                        org_ok = True
+                    else:
+                        item = self._add(
+                            name, "org", "DRIFT", "update",
+                            reason="value/visibility/selected differ",
+                            value_hash=observed_hash,
+                        )
+                        org_op = Op(
+                            "upsert",
+                            target,
+                            name,
+                            item,
+                            desired_value=entry.resolved_value,
+                            desired_visibility=entry.visibility,
+                            desired_selected_ids=desired_ids,
+                            compare_selected=entry.visibility == "selected",
+                        )
+                        self.upserts.append(org_op)
 
         # Репо-потребители: repo-копия того же имени shadow'ит org-значение.
         for alias in entry.repos:
@@ -539,38 +578,48 @@ class Reconciler:
                 )
 
     def _plan_repo_present(self, name: str, entry: hc.VariableEntry) -> None:
-        value_hash = hash_value(entry.resolved_value)
-        targets_ok = True
+        desired_hash = hash_value(entry.resolved_value)
+        targets = [(alias, self.repo_targets[alias]) for alias in entry.repos]
+        blocked_targets = [
+            target for _alias, target in targets if target.status != "ok"
+        ]
+        # R20 строго: при недоступном целевом репо не пишем ни одной копии
+        # (all-or-nothing), иначе остаётся частичное состояние.
+        partial_refused = bool(blocked_targets)
+        blocked_names = ", ".join(t.repo or "?" for t in blocked_targets)
+        targets_ok = not partial_refused
         upsert_ops: list[Op] = []
-        for alias in entry.repos:
-            target = self.repo_targets[alias]
+        for _alias, target in targets:
             self._claim("repo", target.repo, name)
             if target.status != "ok":
                 self._add(
                     name, "repo", "BLOCKED", "blocked", repo=target.repo,
-                    reason=target.reason, value_hash=value_hash,
+                    reason=target.reason, value_hash=desired_hash,
                 )
-                targets_ok = False
                 continue
             current = target.variables.get(name)
-            if current is None:
+            if current is not None and current.get("value") == entry.resolved_value:
+                self._add(
+                    name, "repo", "SKIP", "noop", repo=target.repo,
+                    reason="already desired", value_hash=desired_hash,
+                )
+            elif partial_refused:
+                self._add(
+                    name, "repo", "BLOCKED", "blocked", repo=target.repo,
+                    reason=(
+                        "write refused: target set incomplete "
+                        f"({blocked_names})"
+                    ),
+                    value_hash=(
+                        hash_value(current.get("value"))
+                        if current is not None
+                        else desired_hash
+                    ),
+                )
+            elif current is None:
                 item = self._add(
                     name, "repo", "DRIFT", "create", repo=target.repo,
-                    reason="missing", value_hash=value_hash,
-                )
-                op = Op(
-                    "upsert",
-                    target,
-                    name,
-                    item,
-                    desired_value=entry.resolved_value,
-                )
-                self.upserts.append(op)
-                upsert_ops.append(op)
-            elif current.get("value") != entry.resolved_value:
-                item = self._add(
-                    name, "repo", "DRIFT", "update", repo=target.repo,
-                    reason="value differs", value_hash=value_hash,
+                    reason="missing", value_hash=desired_hash,
                 )
                 op = Op(
                     "upsert",
@@ -582,18 +631,42 @@ class Reconciler:
                 self.upserts.append(op)
                 upsert_ops.append(op)
             else:
-                self._add(
-                    name, "repo", "SKIP", "noop", repo=target.repo,
-                    reason="already desired", value_hash=value_hash,
+                item = self._add(
+                    name, "repo", "DRIFT", "update", repo=target.repo,
+                    reason="value differs",
+                    value_hash=hash_value(current.get("value")),
                 )
+                op = Op(
+                    "upsert",
+                    target,
+                    name,
+                    item,
+                    desired_value=entry.resolved_value,
+                )
+                self.upserts.append(op)
+                upsert_ops.append(op)
 
         # org -> repo: org-копия удаляется только после read-back всех
         # потребителей repo.
         org_target = self.org_target
         if org_target is not None and org_target.status == "ok":
-            current_org = self._snapshot_org(
-                name, org_target.variables.get(name)
-            )
+            observed_org = org_target.variables.get(name)
+            try:
+                current_org = self._snapshot_org(name, observed_org)
+            except ReconcileError as exc:
+                current_org = None
+                self._add(
+                    name,
+                    "org",
+                    "BLOCKED",
+                    "blocked",
+                    reason=f"source copy unreadable: {exc}",
+                    value_hash=(
+                        hash_value(observed_org.get("value"))
+                        if observed_org is not None
+                        else None
+                    ),
+                )
             if current_org is not None:
                 self._claim("org", None, name)
                 if targets_ok:
@@ -703,7 +776,10 @@ class Reconciler:
                         "UNMANAGED",
                         "noop",
                         repo=target.repo,
-                        reason="case variant or copy outside declared scope",
+                        reason=(
+                            "case variant or copy outside declared scope; "
+                            "repo->repo transition deferred (§11 Q2)"
+                        ),
                         value_hash=hash_value(var.get("value")),
                     )
                 else:
@@ -784,13 +860,10 @@ class Reconciler:
             return False
         target = op.target
         snapshot = target.variables.get(op.name)
-        need_selected = op.desired_selected_ids is not None
         try:
-            current = self._get_single(
-                target, op.name, need_selected=need_selected
-            )
-        except GitHubError as exc:
-            self._block(op.item, f"read failed ({exc.status})")
+            current = self._get_single(target, op.name)
+        except (GitHubError, ReconcileError) as exc:
+            self._block(op.item, f"read failed ({_error_text(exc)})")
             return False
 
         if snapshot is not None and current is not None:
@@ -854,23 +927,21 @@ class Reconciler:
         return self._read_back(op)
 
     def _read_back(self, op: Op) -> bool:
-        need_selected = op.desired_selected_ids is not None
-        last: GitHubError | None = None
+        last: BaseException | None = None
         current: dict[str, Any] | None = None
         for attempt in (1, 2):
             try:
-                current = self._get_single(
-                    op.target, op.name, need_selected=need_selected
-                )
+                current = self._get_single(op.target, op.name)
                 last = None
                 break
-            except GitHubError as exc:
+            except (GitHubError, ReconcileError) as exc:
                 last = exc
-                if attempt == 1 and exc.status >= 500:
+                status = getattr(exc, "status", None) or 0
+                if attempt == 1 and status >= 500:
                     continue
                 break
         if last is not None:
-            self._block(op.item, f"read-back failed ({last.status})")
+            self._block(op.item, f"read-back failed ({_error_text(last)})")
             return False
         if current is None:
             self._block(op.item, "read-back: variable missing")
@@ -890,11 +961,9 @@ class Reconciler:
         target = op.target
         snapshot = target.variables.get(op.name)
         try:
-            current = self._get_single(
-                target, op.name, need_selected=op.compare_selected
-            )
-        except GitHubError as exc:
-            self._block(op.item, f"read failed ({exc.status})")
+            current = self._get_single(target, op.name)
+        except (GitHubError, ReconcileError) as exc:
+            self._block(op.item, f"read failed ({_error_text(exc)})")
             return False
         if current is None:
             op.item.klass = "SKIP"
@@ -926,7 +995,16 @@ class Reconciler:
 def _status_text(exc: BaseException) -> str:
     if isinstance(exc, GitHubError):
         return str(exc.status)
+    if isinstance(exc, ReconcileError) and exc.status is not None:
+        return str(exc.status)
     return type(exc).__name__
+
+
+def _error_text(exc: BaseException) -> str:
+    """Короткая причина для BLOCKED: status для GitHub, сообщение для своих."""
+    if isinstance(exc, GitHubError):
+        return str(exc.status)
+    return str(exc) or type(exc).__name__
 
 
 # ---------------------------------------------------------------------------

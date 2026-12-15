@@ -62,6 +62,7 @@ class FakeGitHub:
         self.before_get: dict[str, object] = {}
         self.variable_limit = 1000
         self.patch_noop = False
+        self.selected_repositories_error: int | None = None
 
     # -- настройка -------------------------------------------------------
 
@@ -238,6 +239,12 @@ class FakeGitHub:
         if len(parts) == 6 and parts[5] == "repositories":
             if method != "GET":
                 raise GitHubError(405, "method not allowed", "/".join(parts))
+            if self.selected_repositories_error is not None:
+                raise GitHubError(
+                    self.selected_repositories_error,
+                    "selected repositories unavailable",
+                    "/".join(parts),
+                )
             selected = [{"id": repo_id} for repo_id in sorted(var["selected_ids"])]
             return self._page(selected, query, "repositories", 30)
         raise GitHubError(404, "not found", "/".join(parts))
@@ -356,6 +363,15 @@ ORG_SH:
   scope: org
   repos: [core]
   visibility: all
+"""
+
+SELECTED_VAR = """
+VIS:
+  value: x
+  scope: org
+  repos: [core]
+  visibility: selected
+  selected_repos: [core, work]
 """
 
 
@@ -636,6 +652,57 @@ class PaginationTest(unittest.TestCase):
             [c for c in fake.write_calls() if c[0] in ("PATCH", "DELETE")], []
         )
 
+    def _selected_fake(self, error: int | None) -> FakeGitHub:
+        fake = FakeGitHub()
+        fake.add_repo("fah-core", repo_id=101)
+        fake.add_repo("fah-work", repo_id=102)
+        fake.set_org_variable("VIS", "x", visibility="selected", selected_ids={101})
+        fake.selected_repositories_error = error
+        return fake
+
+    def test_selected_repositories_403_blocks_and_report_builds(self) -> None:
+        fake = self._selected_fake(403)
+        _rec, result = run_reconcile(config_text(SELECTED_VAR), fake, "apply")
+        self.assertEqual(_klass(result, "VIS"), ["BLOCKED"])
+        # Отчёт строится, а не падает с traceback.
+        payload = reconcile.report_payload(result)
+        self.assertTrue(payload["blocking"])
+        self.assertEqual(fake.write_calls(), [])
+
+    def test_selected_repositories_404_blocks_not_empty_set(self) -> None:
+        fake = self._selected_fake(404)
+        _rec, result = run_reconcile(config_text(SELECTED_VAR), fake, "apply")
+        self.assertEqual(_klass(result, "VIS"), ["BLOCKED"])
+        self.assertEqual(fake.write_calls(), [])
+
+    def test_repositories_404_for_non_selected_is_not_read(self) -> None:
+        fake = FakeGitHub()
+        fake.add_repo("fah-core", repo_id=101)
+        fake.set_org_variable("ORG_X", "org-value", visibility="all")
+        fake.selected_repositories_error = 404
+        _rec, result = run_reconcile(config_text(ORG_VAR), fake, "verify")
+        self.assertEqual(
+            [c for c in fake.calls if "/variables/ORG_X/repositories" in c[1]], []
+        )
+        self.assertEqual(_klass(result, "ORG_X"), ["SKIP"])
+
+    def test_selected_repositories_paginate_over_30(self) -> None:
+        fake = FakeGitHub()
+        fake.add_repo("fah-core", repo_id=101)
+        fake.add_repo("fah-work", repo_id=102)
+        fake.set_org_variable(
+            "VIS", "x", visibility="selected", selected_ids=set(range(200, 245))
+        )
+        _rec, result = run_reconcile(config_text(SELECTED_VAR), fake, "verify")
+        paths = [
+            call[1]
+            for call in fake.calls
+            if "/variables/VIS/repositories?" in call[1]
+        ]
+        self.assertTrue(any("per_page=30&page=1" in path for path in paths), paths)
+        self.assertTrue(any("per_page=30&page=2" in path for path in paths), paths)
+        self.assertEqual(_klass(result, "VIS"), ["DRIFT"])
+
 
 # ---------------------------------------------------------------------------
 # absent / CAS / runtime / shadow / visibility / порядок
@@ -896,6 +963,92 @@ class LifecycleTest(unittest.TestCase):
                 for c in fake.write_calls()
             )
         )
+        unmanaged = [
+            item
+            for item in result.items
+            if item.klass == "UNMANAGED" and item.name == "FOO"
+        ]
+        self.assertTrue(unmanaged)
+        # repo -> repo переход §7.6 не выполняется без индекса (§11 Q2):
+        # ограничение явно видно в отчёте.
+        self.assertTrue(any("§11 Q2" in item.reason for item in unmanaged))
+
+    def test_absent_runtime_name_is_refused(self) -> None:
+        fake = FakeGitHub()
+        fake.add_repo("fah-core")
+        fake.set_repo_variable("fah-core", "HARNESS_PAUSED", "false")
+        config = make_config(config_text(FOO_VAR))
+        config.variables["HARNESS_PAUSED"] = hc.VariableEntry(
+            name="HARNESS_PAUSED",
+            scope="repo",
+            repos=("core",),
+            state="absent",
+        )
+        result = reconcile.Reconciler(config, fake, owner=OWNER).run("apply")
+        self.assertIn("BLOCKED", _klass(result, "HARNESS_PAUSED"))
+        self.assertIn("HARNESS_PAUSED", fake.repos["fah-core"]["variables"])
+        self.assertEqual([c for c in fake.write_calls() if c[0] == "DELETE"], [])
+
+    def test_secrets_endpoint_never_called(self) -> None:
+        fake = FakeGitHub()
+        fake.add_repo("fah-core")
+        fake.set_org_variable("ORG_X", "org-value", visibility="all")
+        run_reconcile(config_text(ORG_VAR + FOO_VAR), fake, "apply")
+        self.assertTrue(fake.calls)
+        self.assertEqual(
+            [call for call in fake.calls if "/secrets" in call[1]], []
+        )
+
+    def test_unreadable_target_blocks_all_repo_writes(self) -> None:
+        # R20 строго: набор целевых репо не подтверждён -> ни одной записи.
+        fake = FakeGitHub()
+        fake.add_repo("fah-core")
+        fake.add_repo("fah-work", vars_forbidden=True)
+        text = config_text(
+            """
+            FOO:
+              value: bar
+              scope: repo
+              repos: [core, work]
+            """
+        )
+        _rec, result = run_reconcile(text, fake, "apply")
+        self.assertEqual(fake.write_calls(), [])
+        self.assertNotIn("FOO", fake.repos["fah-core"]["variables"])
+        self.assertEqual(_klass(result, "FOO"), ["BLOCKED", "BLOCKED"])
+
+    def test_unreadable_target_keeps_already_desired_copy(self) -> None:
+        fake = FakeGitHub()
+        fake.add_repo("fah-core")
+        fake.add_repo("fah-work", vars_forbidden=True)
+        fake.set_repo_variable("fah-core", "FOO", "bar")
+        text = config_text(
+            """
+            FOO:
+              value: bar
+              scope: repo
+              repos: [core, work]
+            """
+        )
+        _rec, result = run_reconcile(text, fake, "apply")
+        self.assertEqual(fake.write_calls(), [])
+        self.assertEqual(_klass(result, "FOO"), ["SKIP", "BLOCKED"])
+
+    def test_update_value_hash_is_observed_not_desired(self) -> None:
+        fake = FakeGitHub()
+        fake.add_repo("fah-core")
+        fake.set_repo_variable("fah-core", "FOO", "old")
+        _rec, result = run_reconcile(config_text(FOO_VAR), fake, "verify")
+        item = next(i for i in result.items if i.name == "FOO")
+        self.assertEqual((item.klass, item.action), ("DRIFT", "update"))
+        self.assertEqual(item.value_hash, reconcile.hash_value("old"))
+        self.assertNotEqual(item.value_hash, reconcile.hash_value("bar"))
+        first_marker = reconcile.report_marker(reconcile.report_payload(result))
+        # Реальное значение изменилось -> меняется hash и маркер отчёта.
+        fake.touch_repo_variable("fah-core", "FOO", value="older")
+        _rec2, result2 = run_reconcile(config_text(FOO_VAR), fake, "verify")
+        second_marker = reconcile.report_marker(reconcile.report_payload(result2))
+        self.assertNotEqual(first_marker, second_marker)
 
 
 # ---------------------------------------------------------------------------
@@ -978,6 +1131,139 @@ class CliTest(unittest.TestCase):
         self.assertIn("DRIFT", payload["classes"])
         self.assertNotIn("old-secret-ish-value", out.getvalue())
         self.assertNotIn("bar", out.getvalue())
+
+    def test_config_error_exits_1_without_api_calls(self) -> None:
+        fake = FakeGitHub()
+        fake.add_repo("fah-core")
+        text = config_text(
+            """
+            BAD:
+              value: x
+              scope: repo
+              repos: [core]
+              visibility: all
+            """
+        )
+        code = run_cli(text, fake, ["--verify"], env={})
+        self.assertEqual(code, 1)
+        self.assertEqual(fake.calls, [], "CONFIG не делает API-вызовов")
+
+    def test_issue_unavailable_still_exits_blocking(self) -> None:
+        fake = FakeGitHub()
+        fake.add_repo("fah-core")
+        fake.set_repo_variable("fah-core", "FOO", "old")
+        comments = (
+            "/repos/acme/fah-manage-settings/issues/15/comments"
+            "?per_page=100&page=1"
+        )
+        fake.before_get[comments] = lambda api: (_ for _ in ()).throw(
+            GitHubError(403, "forbidden", "comments")
+        )
+        with contextlib.redirect_stderr(io.StringIO()):
+            code = run_cli(
+                config_text(FOO_VAR),
+                fake,
+                ["--verify", "--report-to", "acme/fah-manage-settings#15"],
+                env={},
+            )
+        self.assertEqual(code, 1, "W7: недоступный issue не отменяет blocking")
+
+
+# ---------------------------------------------------------------------------
+# Исполнение: лимиты и ретраи read-back
+# ---------------------------------------------------------------------------
+
+
+class ExecutionSafetyTest(unittest.TestCase):
+    def test_execution_pagination_limit_blocks_without_traceback(self) -> None:
+        fake = FakeGitHub()
+        fake.add_repo("fah-core", repo_id=101)
+        fake.add_repo("fah-work", repo_id=102)
+        fake.set_org_variable(
+            "VIS", "x", visibility="selected", selected_ids=set(range(200, 215))
+        )
+        reconciler = reconcile.Reconciler(
+            make_config(config_text(SELECTED_VAR)), fake, owner=OWNER
+        )
+        reconciler.build()  # план читает 15 ids при cap 10 000
+        with mock.patch.object(reconcile, "MAX_OBJECTS", 5):
+            reconciler.execute()  # CAS-перечитывание упирается в cap
+        items = [item for item in reconciler.items if item.name == "VIS"]
+        self.assertEqual(items[-1].klass, "BLOCKED")
+        self.assertIn("exceeded", items[-1].reason)
+        self.assertEqual(fake.write_calls(), [])
+
+    def test_execution_selected_403_blocks_without_traceback(self) -> None:
+        fake = FakeGitHub()
+        fake.add_repo("fah-core", repo_id=101)
+        fake.add_repo("fah-work", repo_id=102)
+        fake.set_org_variable(
+            "VIS", "x", visibility="selected", selected_ids={999}
+        )
+        reconciler = reconcile.Reconciler(
+            make_config(config_text(SELECTED_VAR)), fake, owner=OWNER
+        )
+        reconciler.build()
+        fake.selected_repositories_error = 403
+        reconciler.execute()
+        items = [item for item in reconciler.items if item.name == "VIS"]
+        self.assertEqual(items[-1].klass, "BLOCKED")
+        self.assertEqual(fake.write_calls(), [])
+
+    def test_execution_limit_after_partial_writes_exits_blocking(self) -> None:
+        fake = FakeGitHub()
+        fake.add_repo("fah-core", repo_id=101)
+        fake.add_repo("fah-work", repo_id=102)
+        fake.set_org_variable("ORG_A", "a-old", visibility="all")
+        fake.set_org_variable(
+            "VIS", "x", visibility="selected", selected_ids=set(range(200, 215))
+        )
+        text = config_text(
+            """
+            ORG_A:
+              value: a-new
+              scope: org
+              repos: [core]
+              visibility: all
+            VIS:
+              value: x
+              scope: org
+              repos: [core]
+              visibility: selected
+              selected_repos: [core, work]
+            """
+        )
+        reconciler = reconcile.Reconciler(make_config(text), fake, owner=OWNER)
+        reconciler.build()
+        with mock.patch.object(reconcile, "MAX_OBJECTS", 5):
+            reconciler.execute()  # ORG_A записан, VIS упирается в cap
+        self.assertEqual(fake.org_variables["ORG_A"]["value"], "a-new")
+        items = {item.name: item for item in reconciler.items}
+        self.assertEqual(items["ORG_A"].klass, "SKIP")
+        self.assertEqual(items["VIS"].klass, "BLOCKED")
+        result = reconcile.ReconcileResult("apply", list(reconciler.items))
+        self.assertTrue(result.blocking)
+        self.assertEqual(result.exit_code(), 1)
+
+    def test_read_back_retries_once_on_5xx(self) -> None:
+        fake = FakeGitHub()
+        fake.add_repo("fah-core")
+        path = f"/repos/{OWNER}/fah-core/actions/variables/FOO"
+
+        def fail_read_back(api: FakeGitHub) -> None:
+            if any(call[0] == "POST" for call in api.calls):
+                raise GitHubError(500, "transient", path)
+            api.before_get[path] = fail_read_back
+
+        fake.before_get[path] = fail_read_back
+        _rec, result = run_reconcile(config_text(FOO_VAR), fake, "apply")
+        self.assertEqual(
+            len([c for c in fake.calls if c[0] == "POST"]), 1, "ровно один POST"
+        )
+        gets = [c for c in fake.calls if c[0] == "GET" and c[1] == path]
+        self.assertEqual(len(gets), 3, "pre-read + 5xx + успешный retry")
+        self.assertFalse(result.blocking)
+        self.assertEqual(_klass(result, "FOO"), ["SKIP"])
 
 
 # ---------------------------------------------------------------------------
