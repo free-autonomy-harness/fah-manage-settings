@@ -534,6 +534,8 @@ class ManifestTest(unittest.TestCase):
                 "core-capabilities-284",
                 "fah-work-30",
                 "fah-manage-settings-39",
+                "fah-docs-16",
+                "fah-docs-18",
             },
         )
         self.assertFalse(POLICIES["fah-shell-1"].enabled)
@@ -2827,6 +2829,36 @@ class ManifestTest(unittest.TestCase):
             policy_self39.allowed_paths,
             ("manual-dev-channels.yml", "tests/test_manual_dev_merge.py"),
         )
+
+        fahdocs16 = POLICIES["fah-docs-16"]
+        self.assertTrue(fahdocs16.enabled)
+        self.assertEqual(fahdocs16.repository, "free-autonomy-harness/fah-docs")
+        self.assertEqual(fahdocs16.base_ref, "main")
+        self.assertEqual(fahdocs16.head_ref, "docs/freellmapi-runbook")
+        self.assertEqual(fahdocs16.pr, 16)
+        self.assertEqual(fahdocs16.native_checks, ("docs",))
+        self.assertIsNone(fahdocs16.issue)
+        self.assertIsNone(fahdocs16.issue_repo)
+        self.assertEqual(
+            fahdocs16.allowed_paths,
+            ("guides/freellmapi-runbook.md",),
+        )
+        self.assertEqual(len(fahdocs16.allowed_paths or ()), 1)
+
+        fahdocs18 = POLICIES["fah-docs-18"]
+        self.assertTrue(fahdocs18.enabled)
+        self.assertEqual(fahdocs18.repository, "free-autonomy-harness/fah-docs")
+        self.assertEqual(fahdocs18.base_ref, "main")
+        self.assertEqual(fahdocs18.head_ref, "docs/module-author-guide")
+        self.assertEqual(fahdocs18.pr, 18)
+        self.assertEqual(fahdocs18.native_checks, ("docs",))
+        self.assertIsNone(fahdocs18.issue)
+        self.assertIsNone(fahdocs18.issue_repo)
+        self.assertEqual(
+            fahdocs18.allowed_paths,
+            ("guides/module-author-guide.md",),
+        )
+        self.assertEqual(len(fahdocs18.allowed_paths or ()), 1)
 
     def test_unknown_channel_is_rejected(self) -> None:
         with self.assertRaises(mdm.ManualDevMergeError):
