@@ -2318,3 +2318,39 @@ channels:
     allowed_paths:
       - manual-dev-channels.yml
       - tests/test_manual_dev_merge.py
+
+  # Policy batch 11: stacked on batch 10 (PR #33 @
+  # a231bcd2e86617eef6bc44db37148310c0bf562b). Entries checked against the
+  # live pulls API at policy time: expected head SHAs match
+  # (fah-shell#19 2680b4a4cb9ba43382767ef05456f968dd025182,
+  # fah-core#283 a61c957a96b9994c7a13057aaaa7e869ff197536), and
+  # allowed_paths is the exact pulls/N/files set (sorted).
+  fah-shell-ab-compare-c6:
+    enabled: true
+    repository: free-autonomy-harness/fah-shell
+    base_ref: main
+    head_ref: feat/ab-compare-c6
+    pr: 19
+    native_checks: [unit]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - README.md
+      - scripts/ab_compare.py
+      - tests/test_ab_compare.py
+
+  core-283:
+    enabled: true
+    repository: free-autonomy-harness/fah-core
+    base_ref: main
+    head_ref: prep/core-lessons-removal-final
+    pr: 283
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - .github/workflows/lessons.yml
+      - memory/draft.json
+      - scripts/harness_edit.py
+      - scripts/publish_lessons.py
+      - tests/test_lessons.py
