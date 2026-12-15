@@ -537,6 +537,7 @@ class ManifestTest(unittest.TestCase):
                 "fah-docs-16",
                 "fah-docs-18",
                 "fah-manage-settings-40",
+                "fah-docs-20",
             },
         )
         self.assertFalse(POLICIES["fah-shell-1"].enabled)
@@ -2879,6 +2880,21 @@ class ManifestTest(unittest.TestCase):
             policy_self40.allowed_paths,
             ("manual-dev-channels.yml", "tests/test_manual_dev_merge.py"),
         )
+
+        fahdocs20 = POLICIES["fah-docs-20"]
+        self.assertTrue(fahdocs20.enabled)
+        self.assertEqual(fahdocs20.repository, "free-autonomy-harness/fah-docs")
+        self.assertEqual(fahdocs20.base_ref, "main")
+        self.assertEqual(fahdocs20.head_ref, "docs/runbook-section8-port")
+        self.assertEqual(fahdocs20.pr, 20)
+        self.assertEqual(fahdocs20.native_checks, ("docs",))
+        self.assertIsNone(fahdocs20.issue)
+        self.assertIsNone(fahdocs20.issue_repo)
+        self.assertEqual(
+            fahdocs20.allowed_paths,
+            ("runbooks/operator-runbook.md",),
+        )
+        self.assertEqual(len(fahdocs20.allowed_paths or ()), 1)
 
     def test_unknown_channel_is_rejected(self) -> None:
         with self.assertRaises(mdm.ManualDevMergeError):

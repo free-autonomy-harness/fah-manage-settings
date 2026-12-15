@@ -2284,3 +2284,21 @@ channels:
     allowed_paths:
       - manual-dev-channels.yml
       - tests/test_manual_dev_merge.py
+
+  # Policy batch 10: stacked on batch 9 (PR #32 @
+  # 7ec2b6930257174331d9d38653e896a91deb9a49). Entry checked against the
+  # live pulls API at policy time: repository+PR and repository+head_ref
+  # are unique against all channels above, expected head SHA matches
+  # (fah-docs#20 c2d95e933baf7b4602c492a8bb717e0d9ea8b5bb), and
+  # allowed_paths is the exact pulls/20/files set.
+  fah-docs-20:
+    enabled: true
+    repository: free-autonomy-harness/fah-docs
+    base_ref: main
+    head_ref: docs/runbook-section8-port
+    pr: 20
+    native_checks: [docs]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - runbooks/operator-runbook.md
