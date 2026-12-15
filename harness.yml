@@ -1,0 +1,58 @@
+# harness.yml v1 — декларативный конфиг переменных инфра-репо харнеса.
+#
+# Спека: HARNESS_YML.md v1.1. Канон живёт в fah-manage-settings (main);
+# изменение файла — только штатным циклом issue -> PR -> trusted merge.
+# Здесь НЕ бывает секретов и их значений (только имена в impure), runtime-
+# переменных (HARNESS_PAUSED/DRY_RUN/FAILURES/SLOT_LEASE/.../HARNESS_TARGET*)
+# и target-репо. Значения инертные: ${{ ... }} выражения запрещены.
+#
+# owner не зашит: в форке {owner} резолвится из runtime owner. Имена инфра-
+# репо при переименовании форка правит реестр repos ниже.
+
+version: "1"
+
+repos:
+  core:       {name: fah-core, kind: harness}
+  work:       {name: fah-work, kind: harness}
+  verify:     {name: fah-verify, kind: harness}
+  manage:     {name: fah-manage-settings, kind: harness}
+  connection: {name: fah-connection, kind: harness}
+  console:    {name: fah-console, kind: console}
+  docs:       {name: fah-docs, kind: docs}
+  shell:      {name: fah-shell, kind: harness}
+  oauth:      {name: oauth-worker-tool, kind: worker}
+  chronicle:  {name: fah-chronicle, kind: docs}
+
+variables:
+  # Указатели на инфра-репо: значения только через {owner}/{repos.alias}.
+  HARNESS_CORE_REPO:
+    value: "{owner}/{repos.core}"
+    scope: repo
+    repos: [work]
+  HARNESS_WORK_REPO:
+    value: "{owner}/{repos.work}"
+    scope: repo
+    repos: [core]
+  HARNESS_VERIFY_REPO:
+    value: "{owner}/{repos.verify}"
+    scope: repo
+    repos: [core, work]
+  HARNESS_MANAGE_REPO:
+    value: "{owner}/{repos.manage}"
+    scope: repo
+    repos: [core]
+  # 1 ключ = 1 слот (HARNESS_KEY_SLOTS + *_API_KEY_1..N); ключи живут
+  # в secrets, это только счётчик.
+  HARNESS_KEY_SLOTS:
+    value: "1"
+    scope: repo
+    repos: [work]
+
+# Вне harness.yml: только имена/описания, никогда значения. Reconcile
+# никогда не читает secrets API.
+impure:
+  secrets:
+    - NVIDIA_API_KEY_1
+  manual_actions:
+    - "owner deploys oauth-worker-tool (wrangler deploy)"
+    - "owner rotates provider keys in GitHub secrets"

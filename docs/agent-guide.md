@@ -10,6 +10,8 @@ GitHub `fah-manage-settings` (декларативная настройка ор
 | Путь | Назначение |
 |---|---|
 | `settings.yml` | источник истины для `manage / settings`: защита веток, discovery, targets, Pages |
+| `harness.yml` | декларативный конфиг Variables инфра-репо (единственный владелец variables-слоя) |
+| `scripts/harness_config.py` | strict loader + валидатор + CLI `harness.yml` (без сети) |
 | `bootstrap/app-manifest.yml` | файл-источник прав Admin App `free-autonomy-harness-settings` |
 | `bootstrap/manifest_url.py` | одноразовая ссылка создания App по манифесту |
 | `scripts/apply.py` | применяет `settings.yml`: защита веток, ветки задач, Pages |
@@ -94,4 +96,5 @@ GitHub `fah-manage-settings` (декларативная настройка ор
 ```bash
 python3 -m py_compile scripts/gh.py scripts/apply.py scripts/app_permissions.py scripts/repo_bootstrap.py scripts/spec_merge.py scripts/harness_edit_merge.py bootstrap/manifest_url.py
 python3 -m unittest discover -s tests
+python3 scripts/harness_config.py harness.yml --owner free-autonomy-harness
 ```

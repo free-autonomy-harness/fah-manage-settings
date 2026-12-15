@@ -18,6 +18,8 @@
 | Путь | Назначение |
 |---|---|
 | `settings.yml` | источник истины для `manage / settings`: защита веток, discovery, targets, Pages |
+| `harness.yml` | декларативный конфиг GitHub Actions Variables инфра-репо (единственный владелец variables-слоя) |
+| `scripts/harness_config.py` | строгий YAML-loader + валидатор + CLI для `harness.yml` (без сети) |
 | `bootstrap/app-manifest.yml` | **единственный файл-источник прав** Admin App `free-autonomy-harness-settings` |
 | `bootstrap/manifest_url.py` | печатает одноразовую ссылку создания App по манифесту |
 | `scripts/apply.py` | применяет `settings.yml`: защита веток, ветки задач, Pages |
@@ -50,6 +52,45 @@
   с `build_type` для GitHub Pages;
 - `targets` — соответствие `target:<alias>` / `[alias]` из issue и реального репозитория;
 - `task_repo` / `task_label` — где искать задачи (`fah-core`, `harness:task`).
+
+## Декларативный `harness.yml`
+
+`harness.yml` в корне — единственный источник истины для GitHub Actions
+Variables инфра-репо харнеса (спека `HARNESS_YML.md` v1.1). Это инертные
+данные: значения не подставляются в workflow как `${{ ... }}`, не логируются
+и никогда не содержат секретов — только имена в `impure`.
+
+Схема v1: `version: "1"`, опциональный `owner` (иначе runtime owner App'а),
+`repos` (alias → bare name + `kind`), `variables` (NAME → `value` XOR
+`state: absent`, `scope: repo|org`, `repos`, для org — `visibility` и
+`selected_repos`) и `impure` (имена секретов/runtime-переменных и ручные
+действия). Placeholders только `{owner}` и `{repos.<alias>}`; owner
+литералом в значении запрещён. Runtime-переменные (`HARNESS_PAUSED`,
+`HARNESS_DRY_RUN`, `HARNESS_TARGET*`, …) и `GITHUB_*` в файл не входят.
+
+`scripts/harness_config.py`:
+
+- strict loader — ровно один YAML-документ, top-level map, все скаляры
+  строками (без YAML 1.1 коэрции `on`/`yes`/`01`/дат), без
+  anchors/aliases/merge/явных тегов/duplicate keys/multiline; лимиты
+  256 KiB, глубина 4, 10 000 узлов, BOM и невалидный UTF-8 отвергаются;
+- валидатор — имена `^[A-Z][A-Z0-9_]*$`, casefold-уникальность,
+  secret-like правила (`HARNESS_KEY_SLOTS` разрешён), runtime denylist,
+  значение ≤ 48 KiB одной printable-строкой, secret-scan;
+- cross-check — `settings.yml` (owner/task_repo/targets/repositories),
+  `bootstrap/app-manifest.yml` (owner) и опционально `targets/*.yml`
+  локального core (`--core-dir`); без core targets — явный `SKIP`.
+
+```bash
+python3 scripts/harness_config.py harness.yml --owner free-autonomy-harness
+python3 scripts/harness_config.py harness.yml --owner acme --json   # форк
+python3 scripts/harness_config.py harness.yml --owner free-autonomy-harness \
+  --settings settings.yml --app-manifest bootstrap/app-manifest.yml \
+  --core-dir ../fah-core
+```
+
+Exit 0 — валидно, 1 — CONFIG. `--strict` делает SKIP cross-check'а ошибкой.
+Ошибки печатают YAML-путь и правило, но никогда значение переменной.
 
 ## Что делает `manage / settings`
 
@@ -491,7 +532,7 @@ workflow; `repositories` задан только там, где scope надо �
 ## Локальная проверка
 
 ```bash
-python3 -m py_compile scripts/gh.py scripts/apply.py scripts/app_permissions.py scripts/repo_bootstrap.py scripts/spec_merge.py scripts/harness_edit_merge.py scripts/manual_dev_merge.py bootstrap/manifest_url.py
+python3 -m py_compile scripts/gh.py scripts/apply.py scripts/app_permissions.py scripts/repo_bootstrap.py scripts/spec_merge.py scripts/harness_edit_merge.py scripts/manual_dev_merge.py scripts/harness_config.py bootstrap/manifest_url.py
 python3 -m unittest discover -s tests
 python3 - <<'PY'
 from pathlib import Path
