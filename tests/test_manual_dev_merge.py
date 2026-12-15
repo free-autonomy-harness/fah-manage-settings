@@ -530,6 +530,9 @@ class ManifestTest(unittest.TestCase):
                 "fah-manage-settings-37",
                 "fah-docs-21",
                 "fah-manage-settings-38",
+                "oauth-worker-tool-6",
+                "core-capabilities-284",
+                "fah-work-30",
             },
         )
         self.assertFalse(POLICIES["fah-shell-1"].enabled)
@@ -2749,6 +2752,61 @@ class ManifestTest(unittest.TestCase):
             policy_self36.allowed_paths,
             ("manual-dev-channels.yml", "tests/test_manual_dev_merge.py"),
         )
+
+        oauth6 = POLICIES["oauth-worker-tool-6"]
+        self.assertTrue(oauth6.enabled)
+        self.assertEqual(oauth6.repository, "free-autonomy-harness/oauth-worker-tool")
+        self.assertEqual(oauth6.base_ref, "main")
+        self.assertEqual(oauth6.head_ref, "fix/exchange-input-hardening")
+        self.assertEqual(oauth6.pr, 6)
+        self.assertEqual(oauth6.native_checks, ("test",))
+        self.assertIsNone(oauth6.issue)
+        self.assertIsNone(oauth6.issue_repo)
+        self.assertEqual(
+            oauth6.allowed_paths,
+            (
+                "README.md",
+                "test/worker.test.js",
+                "worker.js",
+            ),
+        )
+        self.assertEqual(len(oauth6.allowed_paths or ()), 3)
+
+        core284 = POLICIES["core-capabilities-284"]
+        self.assertTrue(core284.enabled)
+        self.assertEqual(core284.repository, "free-autonomy-harness/fah-core")
+        self.assertEqual(core284.base_ref, "main")
+        self.assertEqual(core284.head_ref, "docs/capabilities-audit-2026-12-15")
+        self.assertEqual(core284.pr, 284)
+        self.assertEqual(core284.native_checks, ("test",))
+        self.assertIsNone(core284.issue)
+        self.assertIsNone(core284.issue_repo)
+        self.assertEqual(core284.allowed_paths, ("docs/CAPABILITIES.md",))
+        self.assertEqual(len(core284.allowed_paths or ()), 1)
+
+        work30 = POLICIES["fah-work-30"]
+        self.assertTrue(work30.enabled)
+        self.assertEqual(work30.repository, "free-autonomy-harness/fah-work")
+        self.assertEqual(work30.base_ref, "main")
+        self.assertEqual(work30.head_ref, "fix/subagent-monitor-freellmapi")
+        self.assertEqual(work30.pr, 30)
+        self.assertEqual(work30.native_checks, ("test",))
+        self.assertIsNone(work30.issue)
+        self.assertIsNone(work30.issue_repo)
+        self.assertEqual(
+            work30.allowed_paths,
+            (
+                "README.md",
+                "docs/agent-guide.md",
+                "scripts/run_agent.sh",
+                "scripts/subagent_monitor.py",
+                "scripts/subagent_once.py",
+                "tests/test_coding_subagent.py",
+                "tests/test_freellmapi.py",
+                "tests/test_subagent.py",
+            ),
+        )
+        self.assertEqual(len(work30.allowed_paths or ()), 8)
 
     def test_unknown_channel_is_rejected(self) -> None:
         with self.assertRaises(mdm.ManualDevMergeError):
