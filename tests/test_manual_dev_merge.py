@@ -489,6 +489,12 @@ class ManifestTest(unittest.TestCase):
                 "fah-manage-settings-23",
                 "fah-manage-settings-24",
                 "fah-manage-settings-22",
+                "fah-docs-17",
+                "oauth-worker-tool-4",
+                "fah-shell-17",
+                "fah-connection-6",
+                "fah-work-23",
+                "fah-verify-13",
             },
         )
         self.assertFalse(POLICIES["fah-shell-1"].enabled)
@@ -1874,6 +1880,146 @@ class ManifestTest(unittest.TestCase):
             policy_self22.allowed_paths,
             ("manual-dev-channels.yml", "tests/test_manual_dev_merge.py"),
         )
+
+        fahdocs17 = POLICIES["fah-docs-17"]
+        self.assertTrue(fahdocs17.enabled)
+        self.assertEqual(fahdocs17.repository, "free-autonomy-harness/fah-docs")
+        self.assertEqual(fahdocs17.base_ref, "main")
+        self.assertEqual(fahdocs17.head_ref, "split2/c7-final")
+        self.assertEqual(fahdocs17.pr, 17)
+        self.assertEqual(fahdocs17.native_checks, ("docs",))
+        self.assertIsNone(fahdocs17.issue)
+        self.assertIsNone(fahdocs17.issue_repo)
+        self.assertEqual(
+            fahdocs17.allowed_paths,
+            (
+                ".github/workflows/ci.yml",
+                ".github/workflows/test.yml",
+                ".gitignore",
+                "README.md",
+                "scripts/check_docs.py",
+                "tests/test_check_docs.py",
+            ),
+        )
+        self.assertEqual(len(fahdocs17.allowed_paths or ()), 6)
+
+        oauth4 = POLICIES["oauth-worker-tool-4"]
+        self.assertTrue(oauth4.enabled)
+        self.assertEqual(
+            oauth4.repository, "free-autonomy-harness/oauth-worker-tool"
+        )
+        self.assertEqual(oauth4.base_ref, "main")
+        self.assertEqual(oauth4.head_ref, "chore/rename-fah-refs")
+        self.assertEqual(oauth4.pr, 4)
+        self.assertEqual(oauth4.native_checks, ("test",))
+        self.assertIsNone(oauth4.issue)
+        self.assertIsNone(oauth4.issue_repo)
+        self.assertEqual(
+            oauth4.allowed_paths,
+            (
+                "README.md",
+                "test/worker.test.js",
+            ),
+        )
+        self.assertEqual(len(oauth4.allowed_paths or ()), 2)
+
+        fahshell17 = POLICIES["fah-shell-17"]
+        self.assertTrue(fahshell17.enabled)
+        self.assertEqual(fahshell17.repository, "free-autonomy-harness/fah-shell")
+        self.assertEqual(fahshell17.base_ref, "main")
+        self.assertEqual(fahshell17.head_ref, "chore/rename-fah-refs")
+        self.assertEqual(fahshell17.pr, 17)
+        self.assertEqual(fahshell17.native_checks, ("unit",))
+        self.assertIsNone(fahshell17.issue)
+        self.assertIsNone(fahshell17.issue_repo)
+        self.assertEqual(
+            fahshell17.allowed_paths,
+            (
+                ".github/workflows/memory-facts.yml",
+                "README.md",
+                "scripts/ab_support.py",
+                "scripts/extract_lesson.py",
+                "scripts/probe_budget.py",
+                "scripts/shell_support.py",
+                "tests/test_memory_workflow.py",
+                "tests/test_probe_budget.py",
+                "tests/test_publish_lessons.py",
+            ),
+        )
+        self.assertEqual(len(fahshell17.allowed_paths or ()), 9)
+
+        fahconnection6 = POLICIES["fah-connection-6"]
+        self.assertTrue(fahconnection6.enabled)
+        self.assertEqual(
+            fahconnection6.repository, "free-autonomy-harness/fah-connection"
+        )
+        self.assertEqual(fahconnection6.base_ref, "main")
+        self.assertEqual(fahconnection6.head_ref, "chore/rename-fah-refs")
+        self.assertEqual(fahconnection6.pr, 6)
+        self.assertEqual(fahconnection6.native_checks, ("test",))
+        self.assertIsNone(fahconnection6.issue)
+        self.assertIsNone(fahconnection6.issue_repo)
+        self.assertEqual(
+            fahconnection6.allowed_paths,
+            ("README.md",),
+        )
+        self.assertEqual(len(fahconnection6.allowed_paths or ()), 1)
+
+        fahwork23 = POLICIES["fah-work-23"]
+        self.assertTrue(fahwork23.enabled)
+        self.assertEqual(fahwork23.repository, "free-autonomy-harness/fah-work")
+        self.assertEqual(fahwork23.base_ref, "main")
+        self.assertEqual(fahwork23.head_ref, "chore/rename-fah-refs")
+        self.assertEqual(fahwork23.pr, 23)
+        self.assertEqual(fahwork23.native_checks, ("test",))
+        self.assertIsNone(fahwork23.issue)
+        self.assertIsNone(fahwork23.issue_repo)
+        self.assertEqual(
+            fahwork23.allowed_paths,
+            (
+                ".github/workflows/agent.yml",
+                ".github/workflows/cost-report.yml",
+                ".github/workflows/lessons-extract.yml",
+                ".github/workflows/notify.yml",
+                ".github/workflows/test-user.yml",
+                "README.md",
+                "docs/agent-guide.md",
+                "scripts/attach_cost.py",
+                "scripts/extract_lesson.py",
+                "scripts/fetch_issue.py",
+                "scripts/progress.py",
+                "scripts/test_user.py",
+            ),
+        )
+        self.assertEqual(len(fahwork23.allowed_paths or ()), 12)
+
+        fahverify13 = POLICIES["fah-verify-13"]
+        self.assertTrue(fahverify13.enabled)
+        self.assertEqual(fahverify13.repository, "free-autonomy-harness/fah-verify")
+        self.assertEqual(fahverify13.base_ref, "main")
+        self.assertEqual(fahverify13.head_ref, "chore/rename-fah-refs")
+        self.assertEqual(fahverify13.pr, 13)
+        self.assertEqual(fahverify13.native_checks, ("test", "verify"))
+        self.assertIsNone(fahverify13.issue)
+        self.assertIsNone(fahverify13.issue_repo)
+        self.assertEqual(
+            fahverify13.allowed_paths,
+            (
+                ".github/workflows/meta-review.yml",
+                ".github/workflows/verify.yml",
+                "README.md",
+                "docs/agent-guide.md",
+                "review/kernel_review_prompt.md",
+                "review/meta_review_prompt.md",
+                "review/target_register_review_prompt.md",
+                "tests/test_immunity.py",
+                "tests/test_meta_review.py",
+                "tests/test_meta_review_workflow.py",
+                "tests/test_repository_names.py",
+                "tests/test_verify_workflow.py",
+            ),
+        )
+        self.assertEqual(len(fahverify13.allowed_paths or ()), 12)
 
     def test_unknown_channel_is_rejected(self) -> None:
         with self.assertRaises(mdm.ManualDevMergeError):
