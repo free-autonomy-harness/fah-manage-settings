@@ -2010,3 +2010,36 @@ channels:
     allowed_paths:
       - manual-dev-channels.yml
       - tests/test_manual_dev_merge.py
+
+  # fah-verify#15: meta-review diff limit 120k→200k so the 147324-char
+  # fah-console#21 diff is not truncated; truncation/reject contract kept.
+  fah-verify-15:
+    enabled: true
+    repository: free-autonomy-harness/fah-verify
+    base_ref: main
+    head_ref: fix/meta-review-diff-limit
+    pr: 15
+    native_checks: [test, verify]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - README.md
+      - docs/agent-guide.md
+      - scripts/meta_review.py
+      - tests/test_meta_review.py
+
+  fah-manage-settings-35:
+    # Self channel for this policy PR #35 (same repo, head_ref
+    # chore/policy-verify15-channel, native test, allowed_paths exactly the
+    # two policy files this PR touches).
+    enabled: true
+    repository: free-autonomy-harness/fah-manage-settings
+    base_ref: main
+    head_ref: chore/policy-verify15-channel
+    pr: 35
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - manual-dev-channels.yml
+      - tests/test_manual_dev_merge.py
