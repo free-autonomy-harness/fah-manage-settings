@@ -488,6 +488,7 @@ class ManifestTest(unittest.TestCase):
                 "fah-manage-settings-21",
                 "fah-manage-settings-23",
                 "fah-manage-settings-24",
+                "fah-manage-settings-22",
             },
         )
         self.assertFalse(POLICIES["fah-shell-1"].enabled)
@@ -1310,6 +1311,7 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual(
             core258.allowed_paths,
             (
+                ".github/workflows/ab-batch.yml",
                 ".github/workflows/chronicle.yml",
                 ".github/workflows/daily.yml",
                 ".github/workflows/dispatch.yml",
@@ -1337,8 +1339,10 @@ class ManifestTest(unittest.TestCase):
                 "scripts/state.py",
                 "targets/console.yml",
                 "targets/core.yml",
+                "targets/work.yml",
                 "tests/test_ab_batch.py",
                 "tests/test_ab_batch_token.py",
+                "tests/test_ab_batch_workflow.py",
                 "tests/test_audit_autonomy.py",
                 "tests/test_chronicle.py",
                 "tests/test_chronicle_workflow.py",
@@ -1353,9 +1357,10 @@ class ManifestTest(unittest.TestCase):
                 "tests/test_profiles.py",
                 "tests/test_publish.py",
                 "tests/test_repo_new.py",
+                "tests/test_targets.py",
             ),
         )
-        self.assertEqual(len(core258.allowed_paths or ()), 43)
+        self.assertEqual(len(core258.allowed_paths or ()), 47)
 
         fahdocs14 = POLICIES["fah-docs-14"]
         self.assertTrue(fahdocs14.enabled)
@@ -1850,6 +1855,23 @@ class ManifestTest(unittest.TestCase):
         self.assertIsNone(policy_self24.issue_repo)
         self.assertEqual(
             policy_self24.allowed_paths,
+            ("manual-dev-channels.yml", "tests/test_manual_dev_merge.py"),
+        )
+
+        policy_self22 = POLICIES["fah-manage-settings-22"]
+        self.assertTrue(policy_self22.enabled)
+        self.assertEqual(
+            policy_self22.repository,
+            "free-autonomy-harness/fah-manage-settings",
+        )
+        self.assertEqual(policy_self22.base_ref, "main")
+        self.assertEqual(policy_self22.head_ref, "chore/policy-core258-2paths")
+        self.assertEqual(policy_self22.pr, 22)
+        self.assertEqual(policy_self22.native_checks, ("test",))
+        self.assertIsNone(policy_self22.issue)
+        self.assertIsNone(policy_self22.issue_repo)
+        self.assertEqual(
+            policy_self22.allowed_paths,
             ("manual-dev-channels.yml", "tests/test_manual_dev_merge.py"),
         )
 
