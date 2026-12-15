@@ -527,6 +527,8 @@ class ManifestTest(unittest.TestCase):
                 "fah-console-23",
                 "oauth-worker-tool-5",
                 "fah-manage-settings-36",
+                "fah-manage-settings-37",
+                "fah-docs-21",
             },
         )
         self.assertFalse(POLICIES["fah-shell-1"].enabled)
