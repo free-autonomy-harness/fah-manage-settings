@@ -1648,7 +1648,7 @@ channels:
     base_ref: main
     head_ref: chore/rename-fah-refs
     pr: 19
-    native_checks: [test]
+    native_checks: [docs]
     issue: null
     issue_repo: null
     allowed_paths:

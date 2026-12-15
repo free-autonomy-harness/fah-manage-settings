@@ -2211,7 +2211,7 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual(fahdocs19.base_ref, "main")
         self.assertEqual(fahdocs19.head_ref, "chore/rename-fah-refs")
         self.assertEqual(fahdocs19.pr, 19)
-        self.assertEqual(fahdocs19.native_checks, ("test",))
+        self.assertEqual(fahdocs19.native_checks, ("docs",))
         self.assertIsNone(fahdocs19.issue)
         self.assertIsNone(fahdocs19.issue_repo)
         self.assertEqual(
