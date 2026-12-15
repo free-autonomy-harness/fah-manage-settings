@@ -1749,3 +1749,19 @@ channels:
       - scripts/publish_lessons.py
       - tests/test_memory_publish_workflow.py
       - tests/test_publish_lessons.py
+
+  fah-manage-settings-29:
+    # Self channel for policy batch 6 (PR #29, same repo, head_ref
+    # chore/policy-batch6-channels, native test, allowed_paths exactly the
+    # two policy files this PR touches).
+    enabled: true
+    repository: free-autonomy-harness/fah-manage-settings
+    base_ref: main
+    head_ref: chore/policy-batch6-channels
+    pr: 29
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - manual-dev-channels.yml
+      - tests/test_manual_dev_merge.py
