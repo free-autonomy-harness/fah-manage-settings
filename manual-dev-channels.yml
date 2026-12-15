@@ -911,6 +911,7 @@ channels:
     issue: null
     issue_repo: null
     allowed_paths:
+      - .github/workflows/ab-batch.yml
       - .github/workflows/chronicle.yml
       - .github/workflows/daily.yml
       - .github/workflows/dispatch.yml
@@ -941,6 +942,7 @@ channels:
       - targets/work.yml
       - tests/test_ab_batch.py
       - tests/test_ab_batch_token.py
+      - tests/test_ab_batch_workflow.py
       - tests/test_audit_autonomy.py
       - tests/test_chronicle.py
       - tests/test_chronicle_workflow.py

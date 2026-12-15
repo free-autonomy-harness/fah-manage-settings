@@ -1311,6 +1311,7 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual(
             core258.allowed_paths,
             (
+                ".github/workflows/ab-batch.yml",
                 ".github/workflows/chronicle.yml",
                 ".github/workflows/daily.yml",
                 ".github/workflows/dispatch.yml",
@@ -1341,6 +1342,7 @@ class ManifestTest(unittest.TestCase):
                 "targets/work.yml",
                 "tests/test_ab_batch.py",
                 "tests/test_ab_batch_token.py",
+                "tests/test_ab_batch_workflow.py",
                 "tests/test_audit_autonomy.py",
                 "tests/test_chronicle.py",
                 "tests/test_chronicle_workflow.py",
@@ -1358,7 +1360,7 @@ class ManifestTest(unittest.TestCase):
                 "tests/test_targets.py",
             ),
         )
-        self.assertEqual(len(core258.allowed_paths or ()), 45)
+        self.assertEqual(len(core258.allowed_paths or ()), 47)
 
         fahdocs14 = POLICIES["fah-docs-14"]
         self.assertTrue(fahdocs14.enabled)
