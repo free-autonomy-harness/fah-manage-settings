@@ -1642,6 +1642,9 @@ channels:
       - scripts/egress-allowlist.sh
       - tests/test_freellmapi.py
 
+  # Batch-9 intentional: fah-docs' only job in .github/workflows/test.yml is `docs`,
+  # so `test` is never created and [test] could never pass merger native_check_verdict
+  # ("native check 'test' not found"); ManifestTest assertion updated accordingly.
   fah-docs-19:
     enabled: true
     repository: free-autonomy-harness/fah-docs
