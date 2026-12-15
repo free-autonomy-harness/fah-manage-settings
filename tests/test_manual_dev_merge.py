@@ -3210,8 +3210,8 @@ class WorkflowTest(unittest.TestCase):
         token = self._step(doc, "Admin App token")
         self.assertEqual(
             token["with"]["repositories"],
-            "fah-core,fah-work,fah-console,fah-shell,fah-docs,fah-verify,"
-            "oauth-worker-tool,fah-manage-settings",
+            "fah-core,fah-work,fah-console,fah-connection,fah-shell,fah-docs,"
+            "fah-verify,oauth-worker-tool,fah-manage-settings",
         )
         self.assertFalse(
             [
@@ -3220,6 +3220,31 @@ class WorkflowTest(unittest.TestCase):
                 if str(key).startswith("permission-")
             ],
             "Admin App token не должен добавлять отдельные permission-* scopes",
+        )
+
+    def test_token_scope_covers_enabled_channel_repositories(self) -> None:
+        doc = self._doc()
+        token = self._step(doc, "Admin App token")
+        scopes = {
+            repo.strip()
+            for repo in str(token["with"]["repositories"]).split(",")
+            if repo.strip()
+        }
+        # fah-connection has no enabled channel in this frozen manifest yet,
+        # but its channel (fah-connection#6) must not be dispatched until
+        # the Admin App token is scoped to it.
+        self.assertIn("fah-connection", scopes)
+        enabled_repos = {
+            policy.repository.rsplit("/", 1)[-1]
+            for policy in POLICIES.values()
+            if policy.enabled
+        }
+        uncovered = enabled_repos - scopes
+        self.assertEqual(
+            sorted(uncovered),
+            [],
+            "enabled channel repositories missing from Admin App token scope: "
+            + ", ".join(sorted(uncovered)),
         )
 
     def test_merge_step_uses_env_not_raw_input_interpolation(self) -> None:
