@@ -2065,6 +2065,51 @@ channels:
       - scripts/reconcile_active.py
       - tests/test_reconcile_active.py
 
+  fah-work-29:
+    enabled: true
+    repository: free-autonomy-harness/fah-work
+    base_ref: main
+    head_ref: fix/testuser-request-dedup
+    pr: 29
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - docs/agent-guide.md
+      - scripts/test_user.py
+      - scripts/test_user_requests.py
+      - tests/test_test_user.py
+      - tests/test_test_user_requests.py
+
+  fah-console-23:
+    enabled: true
+    repository: free-autonomy-harness/fah-console
+    base_ref: main
+    head_ref: fix/runbook-secrets-repo
+    pr: 23
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - app.browser.e2e.ts
+      - src/components/RunbookChecklist.tsx
+      - src/runbook.test.ts
+      - src/runbook.ts
+
+  oauth-worker-tool-5:
+    enabled: true
+    repository: free-autonomy-harness/oauth-worker-tool
+    base_ref: main
+    head_ref: fix/allowed-origin-production
+    pr: 5
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - README.md
+      - test/config.test.js
+      - wrangler.toml
+
   fah-manage-settings-36:
     # Self channel for this consolidated policy PR #36 (same repo, head_ref
     # chore/policy-consolidated-channels, native test, allowed_paths exactly
