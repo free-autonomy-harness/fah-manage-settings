@@ -125,12 +125,44 @@ class ManifestTest(unittest.TestCase):
         """
         manifest = ap.load_manifest(ROOT / "bootstrap" / "app-manifest.yml")
         required = ap.required_permissions(manifest)
-        for name in ("checks", "statuses", "variables", "pull_requests"):
+        for name in (
+            "checks",
+            "statuses",
+            "variables",
+            "pull_requests",
+            "workflows",
+        ):
             with self.subTest(permission=name):
                 self.assertIn(name, required)
         self.assertGreaterEqual(ap.level(required["checks"]), ap.level("read"))
         self.assertGreaterEqual(ap.level(required["statuses"]), ap.level("read"))
         self.assertGreaterEqual(ap.level(required["pull_requests"]), ap.level("write"))
+        self.assertGreaterEqual(ap.level(required["workflows"]), ap.level("write"))
+
+    def test_repo_manifest_requires_workflows_write_fail_closed(self) -> None:
+        """workflows: write нужен trusted merge PR с .github/workflows.
+
+        Без права GitHub возвращает 403 на PUT /pulls/{n}/merge, поэтому
+        workflows обязан быть в default_permissions, required_permissions
+        и permission_usage; если владелец не выдал его в UI, проверка
+        показывает workflows в missing (fail-closed), а не проходит молча.
+        """
+        manifest = ap.load_manifest(ROOT / "bootstrap" / "app-manifest.yml")
+        required = ap.required_permissions(manifest)
+        declared = manifest.get("default_permissions") or {}
+        self.assertGreaterEqual(ap.level(declared.get("workflows")), ap.level("write"))
+        self.assertGreaterEqual(ap.level(required.get("workflows")), ap.level("write"))
+
+        usage = manifest.get("permission_usage") or {}
+        self.assertIn("workflows", usage)
+        self.assertIn(".github/workflows", usage["workflows"])
+        self.assertIn("403", usage["workflows"])
+
+        granted = dict(required)
+        granted.pop("workflows", None)
+        result = ap.compare(required, granted)
+        self.assertIs(result["ok"], False)
+        self.assertEqual(result["missing"], {"workflows": "write"})
 
 
 class ProbeRepoTest(unittest.TestCase):
