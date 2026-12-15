@@ -2046,10 +2046,11 @@ channels:
 
   # Consolidated policy: channels for ready product PRs. Every entry below
   # was checked against the live pulls API at policy time: repository+PR and
-  # repository+head_ref are unique against all channels above, the head
-  # matches the final exact SHA (fah-core#285
-  # 81b1e2c7a35f4bc09655ca62e2a649d8c3c882b6), and allowed_paths is the
-  # exact pulls/N/files set (Files API order).
+  # repository+head_ref are unique against all channels above, and
+  # allowed_paths is the exact pulls/N/files set (Files API order). A channel
+  # is bound to PR/head_ref/allowed_paths, not to a fixed head SHA:
+  # expected_head_sha is passed at dispatch and verified there, and
+  # allowed_paths must be re-checked against the actual head before dispatch.
   core-285:
     enabled: true
     repository: free-autonomy-harness/fah-core
