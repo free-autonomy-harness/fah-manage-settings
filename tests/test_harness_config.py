@@ -119,9 +119,9 @@ class StrictLoaderTest(ConfigErrorMixin):
         self.assert_error("owner: &a acme\n", "anchors are forbidden")
 
     def test_L5_alias(self) -> None:
-        # Anchor неизбежно идёт раньше alias и ловится первым; вместе они
-        # запрещены. Отдельно проверяем, что документ не проходит.
-        self.assert_error("owner: &a acme\nother: *a\n", "anchors are forbidden")
+        # Документ без anchor: alias не разрешается, но event-проход обязан
+        # отвергнуть его сам, не полагаясь на ошибку composer'а.
+        self.assert_error("owner: *a\n", "aliases are forbidden")
 
     def test_L6_merge_key(self) -> None:
         self.assert_error(
@@ -471,15 +471,35 @@ class VariablesTest(ConfigErrorMixin):
             "unknown alias",
         )
 
-    def test_org_absent_forbids_visibility(self) -> None:
-        self.assert_error(
-            doc(
-                var_entry(
-                    body="state: absent\nscope: org\nrepos: [core]\nvisibility: all"
+    def test_V17_absent_forbids_visibility(self) -> None:
+        for scope in ("repo", "org"):
+            with self.subTest(scope=scope):
+                self.assert_error(
+                    doc(
+                        var_entry(
+                            body=(
+                                f"state: absent\nscope: {scope}\nrepos: [core]\n"
+                                "visibility: all"
+                            )
+                        )
+                    ),
+                    "forbidden with state: absent",
                 )
-            ),
-            "forbidden with state: absent",
-        )
+
+    def test_V18_absent_forbids_selected_repos(self) -> None:
+        for scope in ("repo", "org"):
+            with self.subTest(scope=scope):
+                self.assert_error(
+                    doc(
+                        var_entry(
+                            body=(
+                                f"state: absent\nscope: {scope}\nrepos: [core]\n"
+                                "selected_repos: [core]"
+                            )
+                        )
+                    ),
+                    "forbidden with state: absent",
+                )
 
     def test_too_many_variables(self) -> None:
         entries = "".join(
@@ -691,6 +711,16 @@ class ImpureAndDenylistTest(ConfigErrorMixin):
             "duplicate name (casefold)",
         )
 
+    def test_I5_github_prefix_in_impure(self) -> None:
+        self.assert_error(
+            doc(DEFAULT_VARIABLES, impure_block("secrets: [GITHUB_FOO]")),
+            "GITHUB_ prefix",
+        )
+        self.assert_error(
+            doc(DEFAULT_VARIABLES, impure_block("runtime_variables: [GITHUB_FOO]")),
+            "GITHUB_ prefix",
+        )
+
     def test_I3_unknown_impure_key(self) -> None:
         self.assert_error(
             doc(DEFAULT_VARIABLES, impure_block("secrets_values: [X]")),
@@ -893,6 +923,32 @@ class CrossCheckTest(ConfigErrorMixin):
             with self.assertRaises(hc.ConfigError) as ctx:
                 hc.load_and_validate(harness, runtime_owner=OWNER, strict=True)
             self.assertIn("strict mode", str(ctx.exception))
+
+    def test_load_and_validate_invalid_settings_yaml(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            harness = root / "harness.yml"
+            harness.write_text(doc(DEFAULT_VARIABLES), encoding="utf-8")
+            settings = root / "settings.yml"
+            settings.write_text("owner: [unclosed\n", encoding="utf-8")
+            with self.assertRaises(hc.ConfigError) as ctx:
+                hc.load_and_validate(
+                    harness, runtime_owner=OWNER, settings_path=settings
+                )
+            self.assertIn("invalid YAML", str(ctx.exception))
+
+    def test_load_and_validate_invalid_app_manifest_yaml(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            harness = root / "harness.yml"
+            harness.write_text(doc(DEFAULT_VARIABLES), encoding="utf-8")
+            manifest = root / "app-manifest.yml"
+            manifest.write_text("installation: {owner: [unclosed\n", encoding="utf-8")
+            with self.assertRaises(hc.ConfigError) as ctx:
+                hc.load_and_validate(
+                    harness, runtime_owner=OWNER, app_manifest_path=manifest
+                )
+            self.assertIn("invalid YAML", str(ctx.exception))
 
 
 # ---------------------------------------------------------------------------
@@ -1154,25 +1210,35 @@ class CliTest(unittest.TestCase):
 
 
 # ---------------------------------------------------------------------------
-# G1: no network
+# G1: no network для всего модуля (setUpModule/tearDownModule)
 # ---------------------------------------------------------------------------
 
 
-class NoNetworkTest(unittest.TestCase):
-    def test_G1_no_socket_calls(self) -> None:
-        def guard(*args: object, **kwargs: object) -> None:
-            raise AssertionError("harness_config attempted a network call")
+_GUARD_PATCHERS: list[object] = []
 
-        with mock.patch.object(socket, "socket", guard), mock.patch.object(
-            socket, "create_connection", guard
-        ), mock.patch.object(socket, "getaddrinfo", guard):
-            config = load(CANONICAL.read_text(encoding="utf-8"))
-            hc.check_settings(
-                config,
-                yaml.safe_load((ROOT / "settings.yml").read_text(encoding="utf-8")),
-            )
-            hc.check_core_targets(config, None, source="no core")
-            hc.load_and_validate(CANONICAL, runtime_owner=OWNER)
+
+def _no_network(*args: object, **kwargs: object) -> None:
+    raise AssertionError("network access is forbidden in harness.yml tests")
+
+
+def setUpModule() -> None:
+    for attribute in ("socket", "create_connection", "getaddrinfo"):
+        patcher = mock.patch.object(socket, attribute, _no_network)
+        patcher.start()
+        _GUARD_PATCHERS.append(patcher)
+
+
+def tearDownModule() -> None:
+    while _GUARD_PATCHERS:
+        _GUARD_PATCHERS.pop().stop()
+
+
+class NoNetworkTest(unittest.TestCase):
+    def test_G1_guard_is_module_wide(self) -> None:
+        with self.assertRaises(AssertionError):
+            socket.socket()
+        with self.assertRaises(AssertionError):
+            socket.getaddrinfo("example.com", 443)
 
 
 if __name__ == "__main__":

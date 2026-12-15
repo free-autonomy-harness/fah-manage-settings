@@ -493,7 +493,7 @@ def _check_impure_name(
         raise ConfigError(
             path, "HARNESS_KEY_SLOTS belongs to variables, not impure"
         )
-    if section == "runtime_variables" and name.startswith("GITHUB_"):
+    if name.startswith("GITHUB_"):
         raise ConfigError(path, "GITHUB_ prefix is reserved by GitHub")
     folded = name.casefold()
     if folded in registry:
@@ -961,6 +961,25 @@ def resolve_core_dir(
 # ---------------------------------------------------------------------------
 
 
+def _load_plain_mapping(source: str | Path, *, what: str) -> dict[str, Any]:
+    """Прочитать settings.yml/app-manifest.yml: YAMLError -> ConfigError."""
+    source_path = Path(source)
+    try:
+        data = yaml.safe_load(source_path.read_text(encoding="utf-8"))
+    except yaml.YAMLError as exc:
+        mark = getattr(exc, "problem_mark", None)
+        problem = getattr(exc, "problem", None) or str(exc).splitlines()[0]
+        raise ConfigError(
+            (),
+            f"invalid YAML: {problem}",
+            mark=mark,
+            filename=str(source_path),
+        ) from None
+    if not isinstance(data, dict):
+        raise ConfigError((), f"{source_path}: {what} must be a mapping")
+    return data
+
+
 def load_and_validate(
     path: Path,
     *,
@@ -980,16 +999,12 @@ def load_and_validate(
     )
     checks: list[Check] = []
     if settings_path is not None:
-        settings = yaml.safe_load(Path(settings_path).read_text(encoding="utf-8"))
-        if not isinstance(settings, dict):
-            raise ConfigError((), f"{settings_path}: settings.yml must be a mapping")
+        settings = _load_plain_mapping(settings_path, what="settings.yml")
         checks.append(check_settings(config, settings))
     else:
         checks.append(Check("SKIP", "settings.yml not provided (--settings)"))
     if app_manifest_path is not None:
-        manifest = yaml.safe_load(Path(app_manifest_path).read_text(encoding="utf-8"))
-        if not isinstance(manifest, dict):
-            raise ConfigError((), f"{app_manifest_path}: app manifest must be a mapping")
+        manifest = _load_plain_mapping(app_manifest_path, what="app manifest")
         checks.append(check_app_manifest(config, manifest))
     else:
         checks.append(Check("SKIP", "app manifest not provided (--app-manifest)"))
