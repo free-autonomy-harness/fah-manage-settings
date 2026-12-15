@@ -522,6 +522,7 @@ class ManifestTest(unittest.TestCase):
                 "fah-manage-settings-32",
                 "fah-verify-15",
                 "fah-manage-settings-35",
+                "core-285",
             },
         )
         self.assertFalse(POLICIES["fah-shell-1"].enabled)
@@ -2645,6 +2646,25 @@ class ManifestTest(unittest.TestCase):
             policy_self35.allowed_paths,
             ("manual-dev-channels.yml", "tests/test_manual_dev_merge.py"),
         )
+
+        core285 = POLICIES["core-285"]
+        self.assertTrue(core285.enabled)
+        self.assertEqual(core285.repository, "free-autonomy-harness/fah-core")
+        self.assertEqual(core285.base_ref, "main")
+        self.assertEqual(core285.head_ref, "fix/stale-active-reconcile")
+        self.assertEqual(core285.pr, 285)
+        self.assertEqual(core285.native_checks, ("test",))
+        self.assertIsNone(core285.issue)
+        self.assertIsNone(core285.issue_repo)
+        self.assertEqual(
+            core285.allowed_paths,
+            (
+                ".github/workflows/health.yml",
+                "scripts/reconcile_active.py",
+                "tests/test_reconcile_active.py",
+            ),
+        )
+        self.assertEqual(len(core285.allowed_paths or ()), 3)
 
     def test_unknown_channel_is_rejected(self) -> None:
         with self.assertRaises(mdm.ManualDevMergeError):
