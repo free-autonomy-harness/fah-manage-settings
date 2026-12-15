@@ -516,6 +516,9 @@ class ManifestTest(unittest.TestCase):
                 "fah-work-25-w1",
                 "fah-work-26-testuser",
                 "fah-manage-settings-31",
+                "core-281",
+                "core-282",
+                "fah-verify-14",
             },
         )
         self.assertFalse(POLICIES["fah-shell-1"].enabled)
@@ -2518,6 +2521,73 @@ class ManifestTest(unittest.TestCase):
             policy_self31.allowed_paths,
             ("manual-dev-channels.yml", "tests/test_manual_dev_merge.py"),
         )
+
+        core281 = POLICIES["core-281"]
+        self.assertTrue(core281.enabled)
+        self.assertEqual(core281.repository, "free-autonomy-harness/fah-core")
+        self.assertEqual(core281.base_ref, "main")
+        self.assertEqual(core281.head_ref, "prep/core-docs-switch-final")
+        self.assertEqual(core281.pr, 281)
+        self.assertEqual(core281.native_checks, ("test",))
+        self.assertIsNone(core281.issue)
+        self.assertIsNone(core281.issue_repo)
+        self.assertEqual(
+            core281.allowed_paths,
+            (
+                ".github/workflows/ci.yml",
+                "README.md",
+                "docs/agent-guide.md",
+                "tests/test_ci_workflow_docs.py",
+            ),
+        )
+        self.assertEqual(len(core281.allowed_paths or ()), 4)
+
+        core282 = POLICIES["core-282"]
+        self.assertTrue(core282.enabled)
+        self.assertEqual(core282.repository, "free-autonomy-harness/fah-core")
+        self.assertEqual(core282.base_ref, "main")
+        self.assertEqual(core282.head_ref, "prep/core-docs-removal-final")
+        self.assertEqual(core282.pr, 282)
+        self.assertEqual(core282.native_checks, ("test",))
+        self.assertIsNone(core282.issue)
+        self.assertIsNone(core282.issue_repo)
+        self.assertEqual(
+            core282.allowed_paths,
+            (
+                ".github/workflows/ci.yml",
+                "README.md",
+                "docs/CAPABILITIES.md",
+                "docs/agent-guide.md",
+                "docs/architecture.md",
+                "docs/bootstrap.md",
+                "docs/operations.md",
+                "docs/operator-runbook.md",
+                "docs/security.md",
+                "docs/spec-flow.md",
+                "scripts/check_docs.py",
+                "tests/test_check_docs.py",
+                "tests/test_ci_workflow_docs.py",
+            ),
+        )
+        self.assertEqual(len(core282.allowed_paths or ()), 13)
+
+        verify14 = POLICIES["fah-verify-14"]
+        self.assertTrue(verify14.enabled)
+        self.assertEqual(verify14.repository, "free-autonomy-harness/fah-verify")
+        self.assertEqual(verify14.base_ref, "main")
+        self.assertEqual(verify14.head_ref, "fix/meta-review-5xx-retry")
+        self.assertEqual(verify14.pr, 14)
+        self.assertEqual(verify14.native_checks, ("test", "verify"))
+        self.assertIsNone(verify14.issue)
+        self.assertIsNone(verify14.issue_repo)
+        self.assertEqual(
+            verify14.allowed_paths,
+            (
+                "scripts/meta_review.py",
+                "tests/test_meta_review.py",
+            ),
+        )
+        self.assertEqual(len(verify14.allowed_paths or ()), 2)
 
     def test_unknown_channel_is_rejected(self) -> None:
         with self.assertRaises(mdm.ManualDevMergeError):
