@@ -41,6 +41,8 @@ redirect_url: https://github.com/free-autonomy-harness/fah-manage-settings
 #   * contents: write     — rebase (update-branch): GitHub требует write
 #                           contents head-репозитория, одного pull_requests
 #                           мало (REST «Update a pull request branch»).
+#   * workflows: write    — merge PR, меняющих .github/workflows; без права
+#                           GitHub возвращает 403 на PUT /pulls/{n}/merge.
 # Права меняются только в UI (Org -> Apps -> free-autonomy-harness-settings ->
 # Repository permissions: Pull requests: read & write, Checks: read).
 # Без нужного права manage / app-permissions fail-closed (missing), а merger
@@ -56,6 +58,7 @@ default_permissions:
   actions: write
   pages: write
   variables: write
+  workflows: write
   metadata: read
 
 # Права, без которых харнес не работает: если проверка их не нашла —
@@ -80,6 +83,10 @@ required_permissions:
   # (GET /commits/{sha}/status) и check runs meta-review. Write не нужен:
   # статусы и check runs создают verify-workflow'ы и App ревьюера.
   statuses: read
+  # workflows: trusted merge PR, меняющих .github/workflows; без права
+  # GitHub возвращает 403 на PUT /pulls/{n}/merge (одного
+  # pull_requests: write для такого merge мало).
+  workflows: write
 
 # Где право нужно — чтобы по 403 сразу понять, чего не хватает.
 permission_usage:
@@ -90,6 +97,7 @@ permission_usage:
   pull_requests: "чтение PR/files и merge PR (PUT /pulls/{n}/merge); выдано и подтверждено живым прогоном (run 47627002710). update-branch дополнительно требует contents: write"
   checks: "merger читает check run `meta-review` на head SHA (P-H2.7c), ревьюер его создаёт (P-H2.7b). Admin App достаточно read; write нужен App ревьюера (живой run 47694129282: с read токен не выдавался). Без права merger не видит вердикт и не сливает PR (fail-closed)"
   statuses: "чтение commit statuses harness/verify + external/verify перед kernel/manual-dev merge (GET /commits/{sha}/status); write не нужен"
+  workflows: "merge PR, меняющих .github/workflows (PUT /pulls/{n}/merge); без права GitHub возвращает 403 на merge PUT"
   actions: "запуск workflow, артефакты, отмена прогонов"
   pages: "build_type=workflow для Pages (P0.2), статус сборки"
   metadata: "метаданные репо (всегда read, без него токен не работает)"
