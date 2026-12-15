@@ -520,6 +520,7 @@ class ManifestTest(unittest.TestCase):
                 "core-282",
                 "fah-verify-14",
                 "fah-manage-settings-32",
+                "fah-verify-15",
             },
         )
         self.assertFalse(POLICIES["fah-shell-1"].enabled)
@@ -2606,6 +2607,26 @@ class ManifestTest(unittest.TestCase):
             policy_self32.allowed_paths,
             ("manual-dev-channels.yml", "tests/test_manual_dev_merge.py"),
         )
+
+        verify15 = POLICIES["fah-verify-15"]
+        self.assertTrue(verify15.enabled)
+        self.assertEqual(verify15.repository, "free-autonomy-harness/fah-verify")
+        self.assertEqual(verify15.base_ref, "main")
+        self.assertEqual(verify15.head_ref, "fix/meta-review-diff-limit")
+        self.assertEqual(verify15.pr, 15)
+        self.assertEqual(verify15.native_checks, ("test", "verify"))
+        self.assertIsNone(verify15.issue)
+        self.assertIsNone(verify15.issue_repo)
+        self.assertEqual(
+            verify15.allowed_paths,
+            (
+                "README.md",
+                "docs/agent-guide.md",
+                "scripts/meta_review.py",
+                "tests/test_meta_review.py",
+            ),
+        )
+        self.assertEqual(len(verify15.allowed_paths or ()), 4)
 
     def test_unknown_channel_is_rejected(self) -> None:
         with self.assertRaises(mdm.ManualDevMergeError):
