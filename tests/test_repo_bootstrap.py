@@ -114,7 +114,7 @@ def fake_repo_new() -> FakeRepoNew:
             }
         description = f"desc {alias} {template}"
         # Как в core: очередь задач — core, target-репо только код/PR/SPEC.
-        issue_repo = issue_repo or f"{org}/harness-core"
+        issue_repo = issue_repo or f"{org}/fah-core"
         holder["issue_repo"] = issue_repo
         first_issue = {
             "repo": issue_repo,
@@ -126,7 +126,7 @@ def fake_repo_new() -> FakeRepoNew:
             "path": "README.md",
             "content": (
                 f"# {name}\n\nTarget-репозиторий harness; задачи и надзор — "
-                f"в `harness-core` (target:{alias}).\n"
+                f"в `fah-core` (target:{alias}).\n"
             ),
             "message": f"bootstrap: initial commit for target {name}",
         }
@@ -408,7 +408,7 @@ class RunTestModeTest(unittest.TestCase):
         # репо (он удаляется тем же запуском), а не в core.
         issue = next(c for c in self.gh.calls if c[0] == "issue")
         self.assertEqual(issue[1], self.result["repo"])
-        self.assertNotEqual(issue[1], "acme/harness-core")
+        self.assertNotEqual(issue[1], "acme/fah-core")
 
 
 class RunCreateModeTest(unittest.TestCase):
@@ -481,14 +481,14 @@ class RunCreateModeTest(unittest.TestCase):
 
     def test_issue_created_in_core_not_in_target_repo(self) -> None:
         # Живой баг A5: задача в target-репо осиротела — dispatch читает только
-        # core. Значит issue должен уйти в <org>/harness-core, а не в app-vite.
+        # core. Значит issue должен уйти в <org>/fah-core, а не в app-vite.
         run_mode("create", self.gh, self.rn,
                  "--name", "app-vite", "--alias", "vite-app",
                  "--template", "vite"
         )
         issues = [c for c in self.gh.calls if c[0] == "issue"]
         self.assertEqual(len(issues), 1)
-        self.assertEqual(issues[0][1], "acme/harness-core")
+        self.assertEqual(issues[0][1], "acme/fah-core")
         self.assertNotEqual(issues[0][1], "acme/app-vite")
         self.assertIn("target:vite-app", issues[0][3])
         self.assertIn("harness:task", issues[0][3])
@@ -607,7 +607,7 @@ class RunCreateModeTest(unittest.TestCase):
                  "--name", "app-vite", "--alias", "vite-app",
                  "--template", "vite"
         )
-        self.assertEqual(self.rn.issue_repo_seen, "acme/harness-core")
+        self.assertEqual(self.rn.issue_repo_seen, "acme/fah-core")
 
     def test_outdated_core_without_issue_repo_is_rejected(self) -> None:
         # Старый checkout core не умеет issue_repo: без проверки он вернул бы
@@ -797,7 +797,7 @@ class InitialCommitApplyTest(unittest.TestCase):
         self.assertEqual(
             base64.b64decode(payload["content"]).decode("utf-8"),
             "# app-vite\n\nTarget-репозиторий harness; задачи и надзор — "
-            "в `harness-core` (target:vite-app).\n",
+            "в `fah-core` (target:vite-app).\n",
         )
 
     def test_initial_commit_applied_before_labels_variables_issue(self) -> None:
@@ -859,7 +859,7 @@ class RealCoreInitialCommitTest(unittest.TestCase):
         self.assertEqual(
             step["content"],
             "# app-vite\n\nTarget-репозиторий harness; задачи и надзор — "
-            "в `harness-core` (target:vite-app).\n",
+            "в `fah-core` (target:vite-app).\n",
         )
         self.assertEqual(
             step["message"], "bootstrap: initial commit for target app-vite"
@@ -1068,7 +1068,7 @@ class RepoExistsIdempotencyTest(unittest.TestCase):
         self.assertIn("variable", kinds)
         self.assertIn("issue", kinds)
         self.assertEqual(result["issue"], 7)
-        self.assertEqual(result["issue_repo"], "acme/harness-core")
+        self.assertEqual(result["issue_repo"], "acme/fah-core")
 
     def test_existing_repo_with_branches_never_rewrites_code(self) -> None:
         # README уже есть: Contents API PUT не делаем вовсе (без sha он
@@ -1170,9 +1170,9 @@ class ApplyPlanTest(unittest.TestCase):
 
     def test_issue_repo_taken_from_step(self) -> None:
         applied = rb.apply_plan(self.gh, self.plan, rn=self.rn)
-        self.assertEqual(applied["issue_repo"], "acme/harness-core")
+        self.assertEqual(applied["issue_repo"], "acme/fah-core")
         issue = next(c for c in self.gh.calls if c[0] == "issue")
-        self.assertEqual(issue[1], "acme/harness-core")
+        self.assertEqual(issue[1], "acme/fah-core")
 
     def test_legacy_plan_without_repo_falls_back_to_target(self) -> None:
         # Старые планы (без `repo` в шаге) не ломаются: issue идёт в target.
@@ -1335,7 +1335,7 @@ class WorkflowYamlTest(unittest.TestCase):
                 if s.get("with", {}).get("path") == "core-checkout"]
         self.assertEqual(len(core), 1)
         with_ = core[0]["with"]
-        self.assertEqual(with_["repository"], "free-autonomy-harness/harness-core")
+        self.assertEqual(with_["repository"], "free-autonomy-harness/fah-core")
         self.assertIs(with_["persist-credentials"], False)
         self.assertEqual(core[0]["uses"], "actions/checkout@v4")
 

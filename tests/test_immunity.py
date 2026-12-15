@@ -108,7 +108,7 @@ class SettingsImmunityTest(unittest.TestCase):
         # стать зелёным просто потому, что task-ветки перестали создаваться.
         self.assertEqual(
             api.created,
-            [("free-autonomy-harness/harness-core", "harness/issue-43", "a" * 40)],
+            [("free-autonomy-harness/fah-core", "harness/issue-43", "a" * 40)],
         )
         self.assertEqual(skipped, 2)
         self.assertNotIn(

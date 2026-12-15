@@ -387,6 +387,24 @@ def merge(
 
 
 class ManifestTest(unittest.TestCase):
+    def test_enabled_channels_use_current_repository_names(self) -> None:
+        stale = ("harness-core", "harness-work", "harness-console")
+        problems: list[str] = []
+        for channel_id, policy in POLICIES.items():
+            if not policy.enabled:
+                continue
+            for field, value in (
+                ("repository", policy.repository),
+                ("issue_repo", policy.issue_repo),
+            ):
+                if value and any(old in value for old in stale):
+                    problems.append(f"{channel_id}.{field}={value}")
+        self.assertEqual(
+            problems,
+            [],
+            "enabled channels must point at renamed repositories: " + "; ".join(problems),
+        )
+
     def test_required_channels_and_frozen_policy_are_exact(self) -> None:
         self.assertEqual(
             set(POLICIES),
@@ -511,6 +529,11 @@ class ManifestTest(unittest.TestCase):
                 "docs/agent-guide.md",
             ),
         )
+        self.assertTrue(POLICIES["core-233"].enabled)
+        self.assertEqual(
+            POLICIES["core-233"].repository,
+            "free-autonomy-harness/fah-core",
+        )
         self.assertEqual(
             POLICIES["core-233"].allowed_paths,
             (
@@ -532,6 +555,10 @@ class ManifestTest(unittest.TestCase):
         )
         self.assertEqual(POLICIES["core-238"].issue, 223)
         self.assertEqual(POLICIES["core-239"].issue, 194)
+        self.assertEqual(
+            POLICIES["core-239"].issue_repo,
+            "free-autonomy-harness/fah-core",
+        )
         self.assertEqual(POLICIES["core-239"].pr, 239)
         self.assertEqual(POLICIES["core-239"].head_ref, "harness/issue-194")
         self.assertEqual(
@@ -1058,7 +1085,7 @@ class ManifestTest(unittest.TestCase):
 
         core248 = POLICIES["core-248"]
         self.assertTrue(core248.enabled)
-        self.assertEqual(core248.repository, "free-autonomy-harness/harness-core")
+        self.assertEqual(core248.repository, "free-autonomy-harness/fah-core")
         self.assertEqual(core248.base_ref, "main")
         self.assertEqual(core248.head_ref, "fix/oauth-target-manifest")
         self.assertEqual(core248.pr, 248)
@@ -1076,7 +1103,7 @@ class ManifestTest(unittest.TestCase):
 
         core249 = POLICIES["core-249"]
         self.assertTrue(core249.enabled)
-        self.assertEqual(core249.repository, "free-autonomy-harness/harness-core")
+        self.assertEqual(core249.repository, "free-autonomy-harness/fah-core")
         self.assertEqual(core249.base_ref, "main")
         self.assertEqual(core249.head_ref, "fix/chronicle-v2-gaps")
         self.assertEqual(core249.pr, 249)
@@ -1096,7 +1123,7 @@ class ManifestTest(unittest.TestCase):
 
         core250 = POLICIES["core-250"]
         self.assertTrue(core250.enabled)
-        self.assertEqual(core250.repository, "free-autonomy-harness/harness-core")
+        self.assertEqual(core250.repository, "free-autonomy-harness/fah-core")
         self.assertEqual(core250.base_ref, "main")
         self.assertEqual(core250.head_ref, "fix/giveup-terminal-guards")
         self.assertEqual(core250.pr, 250)
@@ -1133,7 +1160,7 @@ class ManifestTest(unittest.TestCase):
 
         core251 = POLICIES["core-251"]
         self.assertTrue(core251.enabled)
-        self.assertEqual(core251.repository, "free-autonomy-harness/harness-core")
+        self.assertEqual(core251.repository, "free-autonomy-harness/fah-core")
         self.assertEqual(core251.base_ref, "main")
         self.assertEqual(core251.head_ref, "docs/chronicle-canonical-url")
         self.assertEqual(core251.pr, 251)
@@ -1153,7 +1180,7 @@ class ManifestTest(unittest.TestCase):
 
         core252 = POLICIES["core-252"]
         self.assertTrue(core252.enabled)
-        self.assertEqual(core252.repository, "free-autonomy-harness/harness-core")
+        self.assertEqual(core252.repository, "free-autonomy-harness/fah-core")
         self.assertEqual(core252.base_ref, "main")
         self.assertEqual(core252.head_ref, "fix/chronicle-robustness")
         self.assertEqual(core252.pr, 252)
@@ -1229,7 +1256,7 @@ class ManifestTest(unittest.TestCase):
 
         core256 = POLICIES["core-256"]
         self.assertTrue(core256.enabled)
-        self.assertEqual(core256.repository, "free-autonomy-harness/harness-core")
+        self.assertEqual(core256.repository, "free-autonomy-harness/fah-core")
         self.assertEqual(core256.base_ref, "main")
         self.assertEqual(core256.head_ref, "feat/targets-work-manifest")
         self.assertEqual(core256.pr, 256)
@@ -1247,7 +1274,7 @@ class ManifestTest(unittest.TestCase):
 
         core257 = POLICIES["core-257"]
         self.assertTrue(core257.enabled)
-        self.assertEqual(core257.repository, "free-autonomy-harness/harness-core")
+        self.assertEqual(core257.repository, "free-autonomy-harness/fah-core")
         self.assertEqual(core257.base_ref, "main")
         self.assertEqual(core257.head_ref, "fix/intake-targeted-issues")
         self.assertEqual(core257.pr, 257)
@@ -1273,7 +1300,7 @@ class ManifestTest(unittest.TestCase):
 
         core258 = POLICIES["core-258"]
         self.assertTrue(core258.enabled)
-        self.assertEqual(core258.repository, "free-autonomy-harness/harness-core")
+        self.assertEqual(core258.repository, "free-autonomy-harness/fah-core")
         self.assertEqual(core258.base_ref, "main")
         self.assertEqual(core258.head_ref, "prep/rename-fah-names")
         self.assertEqual(core258.pr, 258)
@@ -1407,7 +1434,7 @@ class ManifestTest(unittest.TestCase):
 
         harnesswork13 = POLICIES["harness-work-13"]
         self.assertTrue(harnesswork13.enabled)
-        self.assertEqual(harnesswork13.repository, "free-autonomy-harness/harness-work")
+        self.assertEqual(harnesswork13.repository, "free-autonomy-harness/fah-work")
         self.assertEqual(harnesswork13.base_ref, "main")
         self.assertEqual(harnesswork13.head_ref, "fix/test-user-ledger-parent-final")
         self.assertEqual(harnesswork13.pr, 13)
@@ -1426,7 +1453,7 @@ class ManifestTest(unittest.TestCase):
 
         harnesswork14 = POLICIES["harness-work-14"]
         self.assertTrue(harnesswork14.enabled)
-        self.assertEqual(harnesswork14.repository, "free-autonomy-harness/harness-work")
+        self.assertEqual(harnesswork14.repository, "free-autonomy-harness/fah-work")
         self.assertEqual(harnesswork14.base_ref, "main")
         self.assertEqual(harnesswork14.head_ref, "fix/role-models-savant-muse")
         self.assertEqual(harnesswork14.pr, 14)
@@ -1446,7 +1473,7 @@ class ManifestTest(unittest.TestCase):
 
         harnesswork15 = POLICIES["harness-work-15"]
         self.assertTrue(harnesswork15.enabled)
-        self.assertEqual(harnesswork15.repository, "free-autonomy-harness/harness-work")
+        self.assertEqual(harnesswork15.repository, "free-autonomy-harness/fah-work")
         self.assertEqual(harnesswork15.base_ref, "main")
         self.assertEqual(harnesswork15.head_ref, "fix/retire-testuser-project-card")
         self.assertEqual(harnesswork15.pr, 15)
@@ -1482,7 +1509,7 @@ class ManifestTest(unittest.TestCase):
 
         core259 = POLICIES["core-259"]
         self.assertTrue(core259.enabled)
-        self.assertEqual(core259.repository, "free-autonomy-harness/harness-core")
+        self.assertEqual(core259.repository, "free-autonomy-harness/fah-core")
         self.assertEqual(core259.base_ref, "main")
         self.assertEqual(core259.head_ref, "prep/core-ab-switch")
         self.assertEqual(core259.pr, 259)
@@ -1500,7 +1527,7 @@ class ManifestTest(unittest.TestCase):
 
         core260 = POLICIES["core-260"]
         self.assertTrue(core260.enabled)
-        self.assertEqual(core260.repository, "free-autonomy-harness/harness-core")
+        self.assertEqual(core260.repository, "free-autonomy-harness/fah-core")
         self.assertEqual(core260.base_ref, "main")
         self.assertEqual(core260.head_ref, "prep/core-docs-switch2")
         self.assertEqual(core260.pr, 260)
@@ -1549,7 +1576,7 @@ class ManifestTest(unittest.TestCase):
 
         core262 = POLICIES["core-262"]
         self.assertTrue(core262.enabled)
-        self.assertEqual(core262.repository, "free-autonomy-harness/harness-core")
+        self.assertEqual(core262.repository, "free-autonomy-harness/fah-core")
         self.assertEqual(core262.base_ref, "main")
         self.assertEqual(core262.head_ref, "feat/target-register-combined")
         self.assertEqual(core262.pr, 262)
@@ -1573,7 +1600,7 @@ class ManifestTest(unittest.TestCase):
 
         core263 = POLICIES["core-263"]
         self.assertTrue(core263.enabled)
-        self.assertEqual(core263.repository, "free-autonomy-harness/harness-core")
+        self.assertEqual(core263.repository, "free-autonomy-harness/fah-core")
         self.assertEqual(core263.base_ref, "main")
         self.assertEqual(core263.head_ref, "feat/project-card")
         self.assertEqual(core263.pr, 263)
@@ -1594,7 +1621,7 @@ class ManifestTest(unittest.TestCase):
 
         harnesswork16 = POLICIES["harness-work-16"]
         self.assertTrue(harnesswork16.enabled)
-        self.assertEqual(harnesswork16.repository, "free-autonomy-harness/harness-work")
+        self.assertEqual(harnesswork16.repository, "free-autonomy-harness/fah-work")
         self.assertEqual(harnesswork16.base_ref, "main")
         self.assertEqual(harnesswork16.head_ref, "fix/lessons-extract-repoint")
         self.assertEqual(harnesswork16.pr, 16)
@@ -1614,7 +1641,7 @@ class ManifestTest(unittest.TestCase):
 
         harnesswork17 = POLICIES["harness-work-17"]
         self.assertTrue(harnesswork17.enabled)
-        self.assertEqual(harnesswork17.repository, "free-autonomy-harness/harness-work")
+        self.assertEqual(harnesswork17.repository, "free-autonomy-harness/fah-work")
         self.assertEqual(harnesswork17.base_ref, "main")
         self.assertEqual(harnesswork17.head_ref, "feat/memory-mode-full")
         self.assertEqual(harnesswork17.pr, 17)
@@ -1658,7 +1685,7 @@ class ManifestTest(unittest.TestCase):
         console18 = POLICIES["harness-console-18"]
         self.assertTrue(console18.enabled)
         self.assertEqual(
-            console18.repository, "free-autonomy-harness/harness-console"
+            console18.repository, "free-autonomy-harness/fah-console"
         )
         self.assertEqual(console18.base_ref, "main")
         self.assertEqual(console18.head_ref, "fix/run-issue-recognition")
@@ -1678,7 +1705,7 @@ class ManifestTest(unittest.TestCase):
         console19 = POLICIES["harness-console-19"]
         self.assertTrue(console19.enabled)
         self.assertEqual(
-            console19.repository, "free-autonomy-harness/harness-console"
+            console19.repository, "free-autonomy-harness/fah-console"
         )
         self.assertEqual(console19.base_ref, "main")
         self.assertEqual(console19.head_ref, "feat/console-ci")
@@ -1911,12 +1938,12 @@ class HappyPathTest(unittest.TestCase):
             {
                 "event_type": "meta-review",
                 "client_payload": {
-                    "repo": "free-autonomy-harness/harness-core",
+                    "repo": "free-autonomy-harness/fah-core",
                     "pr": 239,
                     "head_sha": HEAD_SHA,
                     "mode": "manual-channel",
                     "channel_id": "core-239",
-                    "issue_repo": "free-autonomy-harness/harness-core",
+                    "issue_repo": "free-autonomy-harness/fah-core",
                     "issue_number": 194,
                 },
             },
@@ -2809,7 +2836,7 @@ class WorkflowTest(unittest.TestCase):
         token = self._step(doc, "Admin App token")
         self.assertEqual(
             token["with"]["repositories"],
-            "harness-core,harness-work,fah-shell,fah-docs,fah-verify,"
+            "fah-core,fah-work,fah-console,fah-shell,fah-docs,fah-verify,"
             "oauth-worker-tool,fah-manage-settings",
         )
         self.assertFalse(

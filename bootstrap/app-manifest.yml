@@ -85,7 +85,7 @@ required_permissions:
 permission_usage:
   administration: "создание/удаление репо, PATCH /repos (настройки), branch protection"
   contents: "чтение кода/веток/коммитов/PR, создание и удаление task-веток (git refs), rebase update-branch и repository_dispatch в fah-verify (GitHub требует contents: write; одного pull_requests мало)"
-  issues: "issue в новом репо, комментарии в дневник harness-core#15, labels и close queue-issue"
+  issues: "issue в новом репо, комментарии в дневник fah-core#15, labels и close queue-issue"
   variables: "переменные репо (PUT /repos/{repo}/actions/variables) — отдельное право! Также read kill switches HARNESS_META_EDIT_PAUSE/HARNESS_PAUSED"
   pull_requests: "чтение PR/files и merge PR (PUT /pulls/{n}/merge); выдано и подтверждено живым прогоном (run 47627002710). update-branch дополнительно требует contents: write"
   checks: "merger читает check run `meta-review` на head SHA (P-H2.7c), ревьюер его создаёт (P-H2.7b). Admin App достаточно read; write нужен App ревьюера (живой run 47694129282: с read токен не выдавался). Без права merger не видит вердикт и не сливает PR (fail-closed)"

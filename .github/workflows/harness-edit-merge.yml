@@ -3,7 +3,7 @@ name: manage / harness-edit-merge
 # P-H2.7c: доверенный merge meta-edit PR (правка базового харнеса).
 #
 # Зачем: мета-редактор (`core / harness-edit`) только создаёт PR в
-# harness-work и НЕ merge'ит его. Merge выполняет только этот процесс —
+# fah-work и НЕ merge'ит его. Merge выполняет только этот процесс —
 # он живёт в репозитории доверенных настроек, куда у ворка агента нет пути.
 #
 # Двойной гейт:
@@ -98,13 +98,13 @@ jobs:
           app-id: ${{ secrets.MANAGE_APP_ID }}
           private-key: ${{ secrets.MANAGE_APP_PRIVATE_KEY }}
           owner: ${{ github.repository_owner }}
-          repositories: harness-work
+          repositories: fah-work
 
       - name: Merge meta-edit PR
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
           # M-02: target repo зафиксирован, input `repo` удалён.
-          MERGE_REPO: free-autonomy-harness/harness-work
+          MERGE_REPO: free-autonomy-harness/fah-work
           MERGE_PR: ${{ inputs.pr }}
           # Kill switch: repo variable репозитория настроек. Пусто = не задана;
           # дополнительно merger проверяет переменную в целевом репозитории.

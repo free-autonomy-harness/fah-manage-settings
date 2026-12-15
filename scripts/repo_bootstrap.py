@@ -24,7 +24,7 @@
   created/exists. Первое issue
   создаётся в очереди harness (core), а не в новом репо: target-репо
   содержит только код/PR/SPEC, задачи живут в core
-  (`<org>/harness-core` — дефолт плана).
+  (`<org>/fah-core` — дефолт плана).
   `--template leaf` — служебный лист (хроника, интеграции): репо public с
   auto_init (default-ветка с README) + Pages «Deploy from a branch»
   (main, /). Без первого issue, без target-лейблов/variables и без
@@ -420,7 +420,7 @@ def run_create(
 
     Первое issue уходит в очередь harness (core), а не в новый target-репо:
     target содержит код/PR/SPEC, задачи — только core. Репо очереди задаёт
-    сам план core (дефолт `<org>/harness-core`), а apply_plan берёт его из
+    сам план core (дефолт `<org>/fah-core`), а apply_plan берёт его из
     шага `first_issue` (`step["repo"]`).
 
     `--template leaf` — служебный лист (хроника, интеграции): репо public с

@@ -49,7 +49,7 @@
   (contexts, PR, force push, deletions); у записи может быть блок `pages`
   с `build_type` для GitHub Pages;
 - `targets` — соответствие `target:<alias>` / `[alias]` из issue и реального репозитория;
-- `task_repo` / `task_label` — где искать задачи (`harness-core`, `harness:task`).
+- `task_repo` / `task_label` — где искать задачи (`fah-core`, `harness:task`).
 
 ## Что делает `manage / settings`
 
@@ -110,7 +110,7 @@ Workflow `.github/workflows/app-permissions.yml` запускается ежед
 - сравнивает уровни `none < read < write < admin` с `required_permissions`;
 - пишет JSON в `app-permissions.json` (артефакт `app-permissions`) и добавляет
   его в step summary; markdown печатает в stdout и публикует в issue-дневник
-  `free-autonomy-harness/harness-core#15`;
+  `free-autonomy-harness/fah-core#15`;
 - дедуплицирует комментарии дневника маркером
   `<!-- app-permissions:sha=<хэш> -->`: новый комментарий появляется только при
   изменении отчёта;
@@ -148,7 +148,7 @@ python3 scripts/app_permissions.py \
 `owner` без `repositories` означает токен на все репозитории установки, а не
 только на `manage-settings` (так в `repo-new`, `app-permissions` и
 `spec-merge`). Где scope надо сузить, `repositories` задан: `kernel-merge.yml`
-— `harness-core,fah-verify`, `harness-edit-merge.yml` — `harness-work`,
+— `fah-core,fah-verify`, `harness-edit-merge.yml` — `fah-work`,
 `manual-dev-merge.yml` — замороженные репозитории каналов. Какие репозитории
 настраивать, ограничивает `settings.yml`, а не scope токена.
 
@@ -170,13 +170,13 @@ python3 scripts/app_permissions.py \
 
 ## Доверенный merge meta-edit PR: `manage / harness-edit-merge`
 
-Мета-редактор (`core / harness-edit`) создаёт PR в `harness-work` с label
+Мета-редактор (`core / harness-edit`) создаёт PR в `fah-work` с label
 `harness:meta-edit`, но **не merge'ит** его. Merge выполняет только этот
 процесс — он живёт в репозитории доверенных настроек, куда у ворка агента нет
 пути (см. `tests/test_immunity.py`).
 
 Workflow `.github/workflows/harness-edit-merge.yml` запускается только вручную.
-Инпуты: `repo` (по умолчанию `free-autonomy-harness/harness-work`), `pr`.
+Инпуты: `repo` (по умолчанию `free-autonomy-harness/fah-work`), `pr`.
 Токен — Admin App (без `permission-*`, как в `spec-merge`): нужен
 `Administration: write`, чтобы обойти branch protection (`enforce_admins=false`
 в целевых репо), плюс `Pull requests: write` (чтение PR/files и merge),
@@ -220,7 +220,7 @@ merger пишет в PR «merge не выполнен» и **не мержит**
 
 ## Доверенный merge kernel PR: `manage / kernel-merge`
 
-Kernel PR в `harness-core` (ветка `harness/issue-*`, затрагивает kernel-пути:
+Kernel PR в `fah-core` (ветка `harness/issue-*`, затрагивает kernel-пути:
 `guard/`, `publish/`, `verify/`, `.github/`, …) раньше ждали ручного approve.
 Теперь `core/publish` при `requires_approval` dispatch'ит два события:
 `meta-review` в fah-verify (независимый AI-ревьюер ставит check run
@@ -256,7 +256,7 @@ Admin App (как у meta-edit мерджера); Admin App должен име�
 write`, `Statuses: read`, `Variables: read`, `Issues: write`), и быть
 установленным на `fah-verify` с `Contents: write` — иначе авто-dispatch
 `meta-review` после rebase получит 403/404 и merge будет fail-closed отклонён
-с комментарием (workflow выдаёт токену `repositories: harness-core,fah-verify`).
+с комментарием (workflow выдаёт токену `repositories: fah-core,fah-verify`).
 `Checks: read` нужен для чтения check run `meta-review`, `Statuses: read` —
 для чтения commit statuses `harness/verify`/`external/verify`,
 `Contents: write` — для `update-branch` (rebase) в core.
@@ -269,7 +269,7 @@ core (`vars` publish workflow). Если dispatch невозможен (нет
 
 ## Frozen manual-dev merge: `manage / manual-dev-merge`
 
-`manage / kernel-merge` намеренно ограничен `harness-core`. Для заранее
+`manage / kernel-merge` намеренно ограничен `fah-core`. Для заранее
 замороженных dev-PR в leaf/work/core-репозиториях существует отдельный узкий
 контур. Он **не** является общим admin-merge и **не** обходом `kernel-merge`:
 
@@ -345,8 +345,8 @@ duplicate-quarantine marker, а не владелец задачи. Exact path-s
 3. Нужна variable `HARNESS_OPERATOR` с login оператора. В manage-repo и в
    каждом target-repo нужна `HARNESS_PAUSED` со значением `false` (или `true`
    для явной остановки); отсутствие считается unknown и запрещает merge.
-4. Admin App должен быть установлен на репозитории каналов: `harness-core`,
-   `harness-work`, `fah-shell`, `fah-docs`, `fah-verify`, `oauth-worker-tool`
+4. Admin App должен быть установлен на репозитории каналов: `fah-core`,
+   `fah-work`, `fah-console`, `fah-shell`, `fah-docs`, `fah-verify`, `oauth-worker-tool`
    и `fah-manage-settings` (ровно этот список в `repositories:` workflow) и
    иметь фактические права на merge/dispatch/read checks/statuses/variables.
    Token workflow ограничен этими репозиториями.
@@ -364,14 +364,14 @@ Workflow `.github/workflows/repo-new.yml` запускается только в
 `mode` (`test`, `create`, `delete`), `name`, `alias`, `template`
 (`vite` или `leaf`, без default: обязателен для `mode=create` — пустой/неизвестный
 шаблон отклоняется до любых изменений; для `mode=test` и `mode=delete` не нужен),
-`description`, `private` (по умолчанию `true`). Он чекаутит `harness-core` в `core-checkout` и вызывает
+`description`, `private` (по умолчанию `true`). Он чекаутит `fah-core` в `core-checkout` и вызывает
 `scripts/repo_bootstrap.py`; библиотека создания репо находится в core
 (`core-checkout/scripts/repo_new.py`) и подключается через `--core-scripts`.
 
 | Режим | Что делает |
 |---|---|
 | `test` | Смоук: создаёт приватный `harness-test-<UTC-timestamp>`, ставит лейблы `harness:task`, `harness:backlog`, `harness:active`, переменную `HARNESS_TARGET` и issue «Harness: тест создания репо», затем удаляет репозиторий тем же токеном. При ошибке в середине репозиторий всё равно удаляется: сироты `harness-test-*` в org не остаются. Ошибка — exit 1 |
-| `create` | Рабочее репо под задачу. Обязательны `name` и `alias`; имя валидируется библиотекой core. План `plan_repo_bootstrap` печатается в лог, затем создаётся репозиторий и применяются шаги плана: settings (`PATCH /repos/{full}`) → labels → variables → первое issue. **Первое issue создаётся в `harness-core`** с `harness:task` и `target:<alias>`, а не в новом target-репо: dispatcher читает очередь только в core. Репозиторий не удаляется |
+| `create` | Рабочее репо под задачу. Обязательны `name` и `alias`; имя валидируется библиотекой core. План `plan_repo_bootstrap` печатается в лог, затем создаётся репозиторий и применяются шаги плана: settings (`PATCH /repos/{full}`) → labels → variables → первое issue. **Первое issue создаётся в `fah-core`** с `harness:task` и `target:<alias>`, а не в новом target-репо: dispatcher читает очередь только в core. Репозиторий не удаляется |
 | `create` + `template=leaf` | Служебный лист (хроника, интеграции): репозиторий **public** с `auto_init` (default-ветка с README) + Pages «Deploy from a branch» (ветка `main`, путь `/`). Без первого issue, без target-лейблов/variables и без манифеста `core/targets/<alias>.yml`: у листа нет очереди задач, контент публикуется только доверенными PR из core. `alias` необязателен, `private` игнорируется (лист публичный) |
 | `delete` | Удаляет репозиторий по `name` (`DELETE /repos/{org}/{name}`); префикс `org/` в имени отбрасывается. Используется для чистки сирот |
 
@@ -388,7 +388,7 @@ labels, variables). `initial_commit` в существующем репо с в�
 
 Режим `test` — намеренное исключение: его временное smoke-issue создаётся во
 временном репозитории, чтобы проверить право Issues перед удалением. Боевые
-задачи всегда живут в `harness-core`; target-репозиторий хранит код, PR и
+задачи всегда живут в `fah-core`; target-репозиторий хранит код, PR и
 `SPEC.md`. После `create` нужны манифест `core/targets/<alias>.yml`, запись
 `settings.yml` (protection/Pages), первый зелёный PR, затем доверенный
 `core / scaffold` для Pages workflow (на пустом репо без `package.json`
@@ -396,7 +396,7 @@ scaffold fail-closed). Поэтому Done when первого issue — тол�
 проверяемые критерии (`npm ci`/`typecheck`/`test`/`build`, `dist`,
 `@playwright/test` + lockfile); живой URL дан в теле как справка.
 
-Репо очереди задач задаёт сам план core (дефолт `<org>/harness-core`), а
+Репо очереди задач задаёт сам план core (дефолт `<org>/fah-core`), а
 `apply_plan` берёт его из шага `first_issue` (`step["repo"]`). Если checkout
 core устарел (в `plan_repo_bootstrap` нет параметра `issue_repo`), bootstrap
 падает с понятной ошибкой, а не молча создаёт issue в target-репо. Для
@@ -439,8 +439,8 @@ python3 bootstrap/manifest_url.py
    - `MANAGE_APP_ID` — числовой ID приложения;
    - `MANAGE_APP_PRIVATE_KEY` — **полное содержимое** `.pem` с реальными переносами строк.
 
-   Имена `APP_ID`/`APP_PRIVATE_KEY` заняты старым ботом в `harness-core` и
-   `harness-work` — их не трогаем.
+   Имена `APP_ID`/`APP_PRIVATE_KEY` заняты старым ботом в `fah-core` и
+   `fah-work` — их не трогаем.
 
 Эквивалентно через `gh` (организационные секреты):
 
@@ -470,8 +470,8 @@ statuses), `issues: write`, `variables: read`. Если бы эти права �
 
 Токен выдаётся `actions/create-github-app-token@v2`. `owner` передан во всех
 workflow; `repositories` задан только там, где scope надо сузить
-(`kernel-merge` → `harness-core,fah-verify`, `harness-edit-merge` →
-`harness-work`, `manual-dev-merge` → frozen-репозитории каналов). В
+(`kernel-merge` → `fah-core,fah-verify`, `harness-edit-merge` →
+`fah-work`, `manual-dev-merge` → frozen-репозитории каналов). В
 `repo-new`/`app-permissions`/`spec-merge` `repositories` нет — токен действует
 на все репозитории установки Admin App, а не только на `manage-settings`.
 Список `settings.yml` ограничивает то, что меняет код, но не scope самого
@@ -480,8 +480,9 @@ workflow; `repositories` задан только там, где scope надо �
 
 ## Устаревшее (не использовать)
 
-- Старые имена `harness-*` заменяются на `fah-*` (CV156); на GitHub уже
-  `fah-manage-settings`.
+- Старые имена `harness-core` / `harness-work` / `harness-console` заменены на
+  `fah-core` / `fah-work` / `fah-console` (CV156); в живых конфигах, коде и
+  документах их быть не должно.
 - sandbox/lab удалены 2026-12-09 (манифесты архивные, `enabled: false`).
 - Gemini заменён на одну `NVIDIA_API_KEY` (CV148).
 - Ручной merge не norma: авто-merge контуром AI-review + trusted merger;

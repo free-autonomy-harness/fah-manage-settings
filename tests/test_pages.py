@@ -68,7 +68,7 @@ class PagesTest(unittest.TestCase):
         api = FakeAPI({"build_type": "legacy"})
         changed = apply_pages(api, manifest([
             {"repo": "o/harness-sandbox", "pages": {"enabled": False}},
-            {"repo": "o/harness-core"},
+            {"repo": "o/fah-core"},
         ]))
         self.assertEqual(changed, 0)
         self.assertEqual(api.puts, [])

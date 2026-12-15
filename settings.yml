@@ -2,7 +2,7 @@ version: 1
 owner: free-autonomy-harness
 
 # Где живут задачи. manage-settings читает issue отсюда, но не меняет код.
-task_repo: free-autonomy-harness/harness-core
+task_repo: free-autonomy-harness/fah-core
 task_label: harness:task
 target_label_prefix: "target:"
 task_branch_prefix: "harness/issue-"
@@ -26,7 +26,7 @@ default_protection:
 
 # Репозитории и правила защиты веток (по регламенту core/docs/bootstrap.md).
 repositories:
-  - repo: free-autonomy-harness/harness-core
+  - repo: free-autonomy-harness/fah-core
     branch: main
     protection:
       required_checks:
@@ -37,7 +37,7 @@ repositories:
       enforce_admins: false
       allow_force_pushes: false
       allow_deletions: false
-  - repo: free-autonomy-harness/harness-work
+  - repo: free-autonomy-harness/fah-work
     branch: main
     protection:
       required_checks:
@@ -65,5 +65,5 @@ repositories:
 
 # Соответствие alias из target:<alias> / [alias] и репозитория.
 targets:
-  core: free-autonomy-harness/harness-core
+  core: free-autonomy-harness/fah-core
   fain: free-autonomy-harness/fain

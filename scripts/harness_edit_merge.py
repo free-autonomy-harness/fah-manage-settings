@@ -54,7 +54,7 @@ ALLOWED_FILES = frozenset({"scripts/prompt.md", "memory/playbook.md"})
 PR_LABEL = "harness:meta-edit"
 CHECK_NAME = "meta-review"
 PAUSE_VARIABLE = "HARNESS_META_EDIT_PAUSE"
-DEFAULT_REPO = "free-autonomy-harness/harness-work"
+DEFAULT_REPO = "free-autonomy-harness/fah-work"
 
 # M-02: target repo разрешён только из allow-list (deny by default).
 ALLOWED_REPOS = frozenset({DEFAULT_REPO})

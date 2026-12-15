@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Доверенный merge kernel PR (core) после независимого AI-review.
 
-Зачем: PR в harness-core, задевающий kernel-пути (guard/verify/publish/...),
+Зачем: PR в fah-core, задевающий kernel-пути (guard/verify/publish/...),
 не может мержиться ворком агента и раньше требовал ручного approve владельца.
 Этот процесс — доверенный мерджер: живёт в репозитории доверенных настроек,
 куда у ворка агента нет пути.
@@ -71,8 +71,8 @@ from harness_edit_merge import (  # noqa: E402
 
 KernelMergeError = HarnessEditMergeError
 
-DEFAULT_REPO = "free-autonomy-harness/harness-core"
-# M-02-стиль: target repo — deny by default, только harness-core.
+DEFAULT_REPO = "free-autonomy-harness/fah-core"
+# M-02-стиль: target repo — deny by default, только fah-core.
 ALLOWED_REPOS = frozenset({DEFAULT_REPO})
 # Ветки, которые harness создаёт под задачи: harness/issue-<N>,
 # harness/issue-<N>-<run_id>, harness/issue-<N>-continue.
@@ -849,7 +849,7 @@ def _parse_app_id(raw: str | None, *, flag: str) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--repo", default=DEFAULT_REPO, help="owner/repo (только harness-core)")
+    parser.add_argument("--repo", default=DEFAULT_REPO, help="owner/repo (только fah-core)")
     parser.add_argument("--pr", required=True, type=int, help="номер PR")
     parser.add_argument("--head-sha", default="", help="ожидаемый head SHA (из dispatch)")
     parser.add_argument(
