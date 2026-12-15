@@ -510,6 +510,7 @@ class ManifestTest(unittest.TestCase):
                 "fah-manage-settings-29",
                 "core-274",
                 "core-276",
+                "fah-manage-settings-30",
             },
         )
         self.assertFalse(POLICIES["fah-shell-1"].enabled)
@@ -2394,6 +2395,23 @@ class ManifestTest(unittest.TestCase):
             ),
         )
         self.assertEqual(len(core276.allowed_paths or ()), 10)
+
+        policy_self30 = POLICIES["fah-manage-settings-30"]
+        self.assertTrue(policy_self30.enabled)
+        self.assertEqual(
+            policy_self30.repository,
+            "free-autonomy-harness/fah-manage-settings",
+        )
+        self.assertEqual(policy_self30.base_ref, "main")
+        self.assertEqual(policy_self30.head_ref, "chore/policy-batch7-channels")
+        self.assertEqual(policy_self30.pr, 30)
+        self.assertEqual(policy_self30.native_checks, ("test",))
+        self.assertIsNone(policy_self30.issue)
+        self.assertIsNone(policy_self30.issue_repo)
+        self.assertEqual(
+            policy_self30.allowed_paths,
+            ("manual-dev-channels.yml", "tests/test_manual_dev_merge.py"),
+        )
 
     def test_unknown_channel_is_rejected(self) -> None:
         with self.assertRaises(mdm.ManualDevMergeError):
