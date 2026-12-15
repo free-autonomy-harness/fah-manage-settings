@@ -2354,3 +2354,19 @@ channels:
       - scripts/harness_edit.py
       - scripts/publish_lessons.py
       - tests/test_lessons.py
+
+  fah-manage-settings-34:
+    # Self channel for policy batch 11 (PR #34, same repo, head_ref
+    # chore/policy-batch11-channels, native test, allowed_paths exactly the
+    # two policy files this PR touches).
+    enabled: true
+    repository: free-autonomy-harness/fah-manage-settings
+    base_ref: main
+    head_ref: chore/policy-batch11-channels
+    pr: 34
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - manual-dev-channels.yml
+      - tests/test_manual_dev_merge.py
