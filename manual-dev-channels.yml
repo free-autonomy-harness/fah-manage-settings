@@ -2862,3 +2862,33 @@ channels:
     allowed_paths:
       - manual-dev-channels.yml
       - tests/test_manual_dev_merge.py
+
+  fah-docs-23:
+    # Reviewed head 5befefe5dce996713f61bf292bd42af476e94ad2; native docs=success.
+    enabled: true
+    repository: free-autonomy-harness/fah-docs
+    base_ref: main
+    head_ref: docs/port-core-post-cutover-deltas
+    pr: 23
+    native_checks: [docs]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - architecture/architecture.md
+      - runbooks/operator-runbook.md
+
+  core-302:
+    # Reviewed head 9b1c9e61619be4013b2c90e23e7ac43104f23683; native test verified before dispatch.
+    enabled: true
+    repository: free-autonomy-harness/fah-core
+    base_ref: main
+    head_ref: feat/ab-quality-core
+    pr: 302
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - scripts/ab_batch.py
+      - scripts/ab_quality.py
+      - tests/test_ab_batch.py
+      - tests/test_ab_quality.py

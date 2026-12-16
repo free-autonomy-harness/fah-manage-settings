@@ -568,6 +568,8 @@ class ManifestTest(unittest.TestCase):
                 "fah-shell-parity-docstring",
                 "fah-work-parity-sync",
                 "fah-manage-settings-48",
+                "fah-docs-23",
+                "core-302",
             },
         )
         self.assertFalse(POLICIES["fah-shell-1"].enabled)
@@ -3587,6 +3589,44 @@ class ManifestTest(unittest.TestCase):
             policy_self48.allowed_paths,
             ("manual-dev-channels.yml", "tests/test_manual_dev_merge.py"),
         )
+
+        docs_23 = POLICIES["fah-docs-23"]
+        self.assertTrue(docs_23.enabled)
+        self.assertEqual(docs_23.repository, "free-autonomy-harness/fah-docs")
+        self.assertEqual(docs_23.base_ref, "main")
+        self.assertEqual(docs_23.head_ref, "docs/port-core-post-cutover-deltas")
+        self.assertEqual(docs_23.pr, 23)
+        self.assertEqual(docs_23.native_checks, ("docs",))
+        self.assertIsNone(docs_23.issue)
+        self.assertIsNone(docs_23.issue_repo)
+        self.assertEqual(
+            docs_23.allowed_paths,
+            (
+                "architecture/architecture.md",
+                "runbooks/operator-runbook.md",
+            ),
+        )
+        self.assertEqual(len(docs_23.allowed_paths or ()), 2)
+
+        core_302 = POLICIES["core-302"]
+        self.assertTrue(core_302.enabled)
+        self.assertEqual(core_302.repository, "free-autonomy-harness/fah-core")
+        self.assertEqual(core_302.base_ref, "main")
+        self.assertEqual(core_302.head_ref, "feat/ab-quality-core")
+        self.assertEqual(core_302.pr, 302)
+        self.assertEqual(core_302.native_checks, ("test",))
+        self.assertIsNone(core_302.issue)
+        self.assertIsNone(core_302.issue_repo)
+        self.assertEqual(
+            core_302.allowed_paths,
+            (
+                "scripts/ab_batch.py",
+                "scripts/ab_quality.py",
+                "tests/test_ab_batch.py",
+                "tests/test_ab_quality.py",
+            ),
+        )
+        self.assertEqual(len(core_302.allowed_paths or ()), 4)
 
     def test_unknown_channel_is_rejected(self) -> None:
         with self.assertRaises(mdm.ManualDevMergeError):
