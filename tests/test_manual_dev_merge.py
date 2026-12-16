@@ -542,6 +542,16 @@ class ManifestTest(unittest.TestCase):
                 "fah-shell-ab-compare-c6",
                 "core-283",
                 "fah-manage-settings-34",
+                "fah-console-25",
+                "fah-console-24",
+                "fah-console-27",
+                "fah-work-31",
+                "fah-work-28",
+                "fah-work-19",
+                "fah-manage-settings-41",
+                "core-290",
+                "oauth-worker-tool-7",
+                "fah-manage-settings-43",
             },
         )
         self.assertFalse(POLICIES["fah-shell-1"].enabled)
@@ -2971,6 +2981,222 @@ class ManifestTest(unittest.TestCase):
         self.assertIsNone(policy_self34.issue_repo)
         self.assertEqual(
             policy_self34.allowed_paths,
+            ("manual-dev-channels.yml", "tests/test_manual_dev_merge.py"),
+        )
+
+        console25 = POLICIES["fah-console-25"]
+        self.assertTrue(console25.enabled)
+        self.assertEqual(console25.repository, "free-autonomy-harness/fah-console")
+        self.assertEqual(console25.base_ref, "main")
+        self.assertEqual(
+            console25.head_ref, "fix/console-p1-auth-chronicle-eventbus"
+        )
+        self.assertEqual(console25.pr, 25)
+        self.assertEqual(console25.native_checks, ("test",))
+        self.assertIsNone(console25.issue)
+        self.assertIsNone(console25.issue_repo)
+        self.assertEqual(
+            console25.allowed_paths,
+            (
+                "src/auth/oauth.test.ts",
+                "src/auth/oauth.ts",
+                "src/auth/session.test.ts",
+                "src/auth/session.ts",
+                "src/auth/webFlow.test.ts",
+                "src/auth/webFlow.ts",
+                "src/chronicle/chronicle.test.ts",
+                "src/chronicle/chronicle.ts",
+                "src/chronicle/useChronicle.ts",
+                "src/eventBus.test.ts",
+                "src/eventBus.ts",
+            ),
+        )
+        self.assertEqual(len(console25.allowed_paths or ()), 11)
+
+        console24 = POLICIES["fah-console-24"]
+        self.assertTrue(console24.enabled)
+        self.assertEqual(console24.repository, "free-autonomy-harness/fah-console")
+        self.assertEqual(console24.base_ref, "main")
+        self.assertEqual(console24.head_ref, "fix/keyvault-org-secrets")
+        self.assertEqual(console24.pr, 24)
+        self.assertEqual(console24.native_checks, ("test",))
+        self.assertIsNone(console24.issue)
+        self.assertIsNone(console24.issue_repo)
+        self.assertEqual(
+            console24.allowed_paths,
+            (
+                "src/components/KeyVaultPanel.tsx",
+                "src/keyVault.test.ts",
+                "src/keyVault.ts",
+                "src/styles.css",
+            ),
+        )
+        self.assertEqual(len(console24.allowed_paths or ()), 4)
+
+        console27 = POLICIES["fah-console-27"]
+        self.assertTrue(console27.enabled)
+        self.assertEqual(console27.repository, "free-autonomy-harness/fah-console")
+        self.assertEqual(console27.base_ref, "main")
+        self.assertEqual(
+            console27.head_ref, "fix/console20-p2-create-repo-dashboard"
+        )
+        self.assertEqual(console27.pr, 27)
+        self.assertEqual(console27.native_checks, ("test",))
+        self.assertIsNone(console27.issue)
+        self.assertIsNone(console27.issue_repo)
+        self.assertEqual(
+            console27.allowed_paths,
+            (
+                "src/components/CreateRepoStatus.tsx",
+                "src/components/CreateRepositoryForm.tsx",
+                "src/config.test.ts",
+                "src/config.ts",
+                "src/createRepoStatus.test.ts",
+                "src/createRepoStatus.ts",
+                "src/dashboard.test.ts",
+                "src/dashboard.ts",
+                "src/repositoryTasks.test.ts",
+                "src/repositoryTasks.ts",
+            ),
+        )
+        self.assertEqual(len(console27.allowed_paths or ()), 10)
+
+        work31 = POLICIES["fah-work-31"]
+        self.assertTrue(work31.enabled)
+        self.assertEqual(work31.repository, "free-autonomy-harness/fah-work")
+        self.assertEqual(work31.base_ref, "main")
+        self.assertEqual(work31.head_ref, "fix/route-idle-activity")
+        self.assertEqual(work31.pr, 31)
+        self.assertEqual(work31.native_checks, ("test",))
+        self.assertIsNone(work31.issue)
+        self.assertIsNone(work31.issue_repo)
+        self.assertEqual(
+            work31.allowed_paths,
+            (
+                "README.md",
+                "docs/agent-guide.md",
+                "scripts/run_chain.py",
+                "tests/test_chain.py",
+            ),
+        )
+        self.assertEqual(len(work31.allowed_paths or ()), 4)
+
+        work28 = POLICIES["fah-work-28"]
+        self.assertTrue(work28.enabled)
+        self.assertEqual(work28.repository, "free-autonomy-harness/fah-work")
+        self.assertEqual(work28.base_ref, "main")
+        self.assertEqual(work28.head_ref, "feat/freellmapi-runner-step")
+        self.assertEqual(work28.pr, 28)
+        self.assertEqual(work28.native_checks, ("test",))
+        self.assertIsNone(work28.issue)
+        self.assertIsNone(work28.issue_repo)
+        self.assertEqual(
+            work28.allowed_paths,
+            (
+                ".github/workflows/agent.yml",
+                "tests/test_freellmapi.py",
+            ),
+        )
+        self.assertEqual(len(work28.allowed_paths or ()), 2)
+
+        work19 = POLICIES["fah-work-19"]
+        self.assertTrue(work19.enabled)
+        self.assertEqual(work19.repository, "free-autonomy-harness/fah-work")
+        self.assertEqual(work19.base_ref, "main")
+        self.assertEqual(work19.head_ref, "fix/testuser-critical")
+        self.assertEqual(work19.pr, 19)
+        self.assertEqual(work19.native_checks, ("test",))
+        self.assertIsNone(work19.issue)
+        self.assertIsNone(work19.issue_repo)
+        self.assertEqual(
+            work19.allowed_paths,
+            (
+                ".github/workflows/test-user.yml",
+                "scripts/test_user.py",
+                "tests/test_test_user.py",
+                "tests/test_test_user_workflow.py",
+            ),
+        )
+        self.assertEqual(len(work19.allowed_paths or ()), 4)
+
+        manage41 = POLICIES["fah-manage-settings-41"]
+        self.assertTrue(manage41.enabled)
+        self.assertEqual(
+            manage41.repository, "free-autonomy-harness/fah-manage-settings"
+        )
+        self.assertEqual(manage41.base_ref, "main")
+        self.assertEqual(manage41.head_ref, "feat/harness-reconcile")
+        self.assertEqual(manage41.pr, 41)
+        self.assertEqual(manage41.native_checks, ("test",))
+        self.assertIsNone(manage41.issue)
+        self.assertIsNone(manage41.issue_repo)
+        self.assertEqual(
+            manage41.allowed_paths,
+            (
+                "scripts/reconcile.py",
+                "tests/test_reconcile.py",
+            ),
+        )
+        self.assertEqual(len(manage41.allowed_paths or ()), 2)
+
+        core290 = POLICIES["core-290"]
+        self.assertTrue(core290.enabled)
+        self.assertEqual(core290.repository, "free-autonomy-harness/fah-core")
+        self.assertEqual(core290.base_ref, "main")
+        self.assertEqual(core290.head_ref, "fix/publish-merge-update-branch")
+        self.assertEqual(core290.pr, 290)
+        self.assertEqual(core290.native_checks, ("test",))
+        self.assertIsNone(core290.issue)
+        self.assertIsNone(core290.issue_repo)
+        self.assertEqual(
+            core290.allowed_paths,
+            (
+                "docs/operator-runbook.md",
+                "publish/merge.py",
+                "publish/pr.py",
+                "publish/revert.py",
+                "publish/run.py",
+                "tests/test_merge_robust.py",
+                "tests/test_update_branch.py",
+            ),
+        )
+        self.assertEqual(len(core290.allowed_paths or ()), 7)
+
+        oauth7 = POLICIES["oauth-worker-tool-7"]
+        self.assertTrue(oauth7.enabled)
+        self.assertEqual(oauth7.repository, "free-autonomy-harness/oauth-worker-tool")
+        self.assertEqual(oauth7.base_ref, "main")
+        self.assertEqual(oauth7.head_ref, "feat/exchange-rate-limit")
+        self.assertEqual(oauth7.pr, 7)
+        self.assertEqual(oauth7.native_checks, ("test",))
+        self.assertIsNone(oauth7.issue)
+        self.assertIsNone(oauth7.issue_repo)
+        self.assertEqual(
+            oauth7.allowed_paths,
+            (
+                "README.md",
+                "test/config.test.js",
+                "test/worker.test.js",
+                "worker.js",
+                "wrangler.toml",
+            ),
+        )
+        self.assertEqual(len(oauth7.allowed_paths or ()), 5)
+
+        policy_self43 = POLICIES["fah-manage-settings-43"]
+        self.assertTrue(policy_self43.enabled)
+        self.assertEqual(
+            policy_self43.repository,
+            "free-autonomy-harness/fah-manage-settings",
+        )
+        self.assertEqual(policy_self43.base_ref, "main")
+        self.assertEqual(policy_self43.head_ref, "chore/policy-batch13-channels")
+        self.assertEqual(policy_self43.pr, 43)
+        self.assertEqual(policy_self43.native_checks, ("test",))
+        self.assertIsNone(policy_self43.issue)
+        self.assertIsNone(policy_self43.issue_repo)
+        self.assertEqual(
+            policy_self43.allowed_paths,
             ("manual-dev-channels.yml", "tests/test_manual_dev_merge.py"),
         )
 
