@@ -3,7 +3,7 @@ name: manage / repo-new
 # A5: создание репозитория в org от Manage Admin App.
 # - mode=test — смоук: harness-test-<UTC-timestamp> создаётся и удаляется.
 # - mode=create — рабочее репо под задачу (нужны name и alias). Если задан
-#   input `issue` (queue-issue в `issue_repo`, по умолчанию harness-core),
+#   input `issue` (queue-issue в `issue_repo`, по умолчанию fah-core),
 #   скрипт fail-closed проверяет её лейблы ДО создания: `harness:give-up`
 #   (terminal) — репозиторий не создаётся. mode=test/delete гард не применяют.
 on:
@@ -50,7 +50,7 @@ on:
         required: false
         default: "0"
       issue_repo:
-        description: "owner/repo queue-issue (mode=create; пусто = harness-core организации)"
+        description: "owner/repo queue-issue (mode=create; пусто = fah-core организации)"
         type: string
         required: false
         default: ""

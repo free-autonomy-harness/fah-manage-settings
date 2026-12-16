@@ -35,7 +35,7 @@
   Administration: write.
 
 Terminal give-up (`--mode create`): если передан `--issue` (очередь в
-`--issue-repo`, по умолчанию `<org>/harness-core`), перед СОЗДАНИЕМ репо
+`--issue-repo`, по умолчанию `<org>/fah-core`), перед СОЗДАНИЕМ репо
 fail-closed проверяются лейблы этой issue — `harness:give-up` означает
 осознанный отказ задачи, и репозиторий не создаётся (и никакие настройки не
 применяются). Непрочитанные/неожиданные лейблы — тоже отказ. Режимы
@@ -81,7 +81,7 @@ TEST_DESCRIPTION = (
 # Terminal-лейбл safe exit (#200): queue-issue с этим лейблом не должна
 # порождать репозиторий (зеркальнo scripts/kernel_merge.py:GIVE_UP_LABEL).
 GIVE_UP_LABEL = "harness:give-up"
-DEFAULT_ISSUE_REPO_NAME = "harness-core"
+DEFAULT_ISSUE_REPO_NAME = "fah-core"
 
 _TRUTHY = {"1", "true", "yes", "on", "y"}
 _FALSY = {"0", "false", "no", "off", "n", ""}
@@ -149,7 +149,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--issue-repo",
         default="",
-        help="owner/repo queue-issue (пусто = <org>/harness-core; "
+        help="owner/repo queue-issue (пусто = <org>/fah-core; "
              "имеет смысл только вместе с --issue)",
     )
     return parser.parse_args(argv)

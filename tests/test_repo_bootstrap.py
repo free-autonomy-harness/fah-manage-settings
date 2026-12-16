@@ -1312,7 +1312,8 @@ class GiveUpGuardTest(unittest.TestCase):
     def _create(self, *extra: str) -> dict:
         return run_mode(
             "create", self.gh, self.rn,
-            "--name", "app-vite", "--alias", "vite-app", *extra,
+            "--name", "app-vite", "--alias", "vite-app",
+            "--template", "vite", *extra,
         )
 
     def _created_repos(self) -> list:
@@ -1323,7 +1324,7 @@ class GiveUpGuardTest(unittest.TestCase):
         with self.assertRaises(rb.BootstrapError) as ctx:
             self._create("--issue", "12")
         self.assertIn("harness:give-up", str(ctx.exception))
-        self.assertIn("acme/harness-core#12", str(ctx.exception))
+        self.assertIn("acme/fah-core#12", str(ctx.exception))
         self.assertEqual(self._created_repos(), [])
         self.assertEqual([c for c in self.gh.calls if c[0] == "issue"], [])
 
@@ -1331,7 +1332,7 @@ class GiveUpGuardTest(unittest.TestCase):
         self.gh.issue_labels = ["harness:task", "harness:active"]
         result = self._create("--issue", "12")
         self.assertEqual(result["repo_status"], "created")
-        self.assertEqual(result["give_up_checked_issue"], "acme/harness-core#12")
+        self.assertEqual(result["give_up_checked_issue"], "acme/fah-core#12")
         self.assertNotEqual(self._created_repos(), [])
 
     def test_explicit_issue_repo_used(self) -> None:
@@ -1375,7 +1376,7 @@ class GiveUpGuardTest(unittest.TestCase):
         self.assertEqual(args.issue_repo, "")
 
     def test_check_helper_without_issue_is_noop(self) -> None:
-        self.assertEqual(rb.check_issue_not_given_up(self.gh, "acme/harness-core", 0), [])
+        self.assertEqual(rb.check_issue_not_given_up(self.gh, "acme/fah-core", 0), [])
         self.assertEqual(self.gh.calls, [])
 
 
