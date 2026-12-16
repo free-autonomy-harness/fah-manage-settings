@@ -88,9 +88,8 @@ jobs:
         run: python scripts/apply.py
 
       # Reconcile harness.yml (PR3, dispatch-only стадия): отдельный токен по
-      # образцу Pages-шага выше. Права org Variables у установки не
-      # подтверждены, поэтому запрашиваются только выданные установке:
-      # contents read, variables write, issues write (drift-комментарий).
+      # образцу Pages-шага выше. Запрашиваются ровно права по HARNESS_YML
+      # §7.8/§10: variables write, issues write (drift-комментарий).
       # Падение mint'а не роняет остальные шаги
       # (continue-on-error), а пустой токен ловит guard reconcile-шага.
       # Обе if:-строки снимаются только вместе при enablement (cron).
@@ -103,7 +102,6 @@ jobs:
           app-id: ${{ secrets.MANAGE_APP_ID }}
           private-key: ${{ secrets.MANAGE_APP_PRIVATE_KEY }}
           owner: ${{ github.repository_owner }}
-          permission-contents: read
           permission-variables: write
           permission-issues: write
 

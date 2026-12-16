@@ -105,12 +105,11 @@ class ReconcileWorkflowTest(unittest.TestCase):
         self.assertEqual(
             str(with_.get("private-key")), "${{ secrets.MANAGE_APP_PRIVATE_KEY }}"
         )
-        # Ровно выданные установке права из задания PR3, без org variables и лишнего.
+        # Ровно права по HARNESS_YML §7.8/§10: variables:write + issues:write.
         permissions = {k: str(v) for k, v in with_.items() if k.startswith("permission-")}
         self.assertEqual(
             permissions,
             {
-                "permission-contents": "read",
                 "permission-variables": "write",
                 "permission-issues": "write",
             },

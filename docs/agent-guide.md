@@ -46,7 +46,7 @@ GitHub `fah-manage-settings` (декларативная настройка ор
 5. Синхронизирует Pages `build_type: workflow` для репозиториев с `pages.enabled`.
 6. После существующих шагов, только при `workflow_dispatch` с `main`, сверяет
    GitHub Actions Variables из `harness.yml` (`scripts/reconcile.py`) отдельным
-   токен-шагом `reconcile-token` (`continue-on-error`; `contents: read`,
+   токен-шагом `reconcile-token` (`continue-on-error`; ровно
    `variables: write`, `issues: write` — пустой токен ловится guard'ом
    reconcile-шага, `exit 1` без fallback) и reconcile-шагом без
    `continue-on-error` (финальный `exec`, exit из drift-report; отчёт — в

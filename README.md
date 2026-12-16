@@ -111,9 +111,9 @@ Exit 0 — валидно, 1 — CONFIG. `--strict` делает SKIP cross-chec
    такой токен удалось получить.
 6. После существующих шагов, только при ручном запуске с `main`, сверяет
    GitHub Actions Variables из `harness.yml` (`scripts/reconcile.py`):
-   отдельный токен-шаг `reconcile-token` (`continue-on-error`, права только
-   выданные установке — `contents: read`, `variables: write`,
-   `issues: write`) минтит токен для reconcile-шага; пустой токен —
+   отдельный токен-шаг `reconcile-token` (`continue-on-error`, права ровно
+   `variables: write`, `issues: write`) минтит токен для reconcile-шага;
+   пустой токен —
    `exit 1` без fallback на основной токен. Drift-отчёт одним комментарием
    публикуется в audit-issue из env `AUDIT_ISSUE` (переменная
    `HARNESS_AUDIT_ISSUE`, по умолчанию `free-autonomy-harness/fah-core#15`,
