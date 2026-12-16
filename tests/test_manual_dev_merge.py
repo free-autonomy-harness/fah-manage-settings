@@ -588,6 +588,7 @@ class ManifestTest(unittest.TestCase):
                 "fah-manage-settings-52",
                 "core-268",
                 "fah-manage-settings-42",
+                "fah-docs-24",
             },
         )
         self.assertFalse(POLICIES["fah-shell-1"].enabled)
@@ -3697,6 +3698,24 @@ class ManifestTest(unittest.TestCase):
             ),
         )
         self.assertEqual(len(docs_23.allowed_paths or ()), 2)
+
+        docs_24 = POLICIES["fah-docs-24"]
+        self.assertTrue(docs_24.enabled)
+        self.assertEqual(docs_24.repository, "free-autonomy-harness/fah-docs")
+        self.assertEqual(docs_24.base_ref, "main")
+        self.assertEqual(docs_24.head_ref, "docs/preserve-contracts-before-core-deletion")
+        self.assertEqual(docs_24.pr, 24)
+        self.assertEqual(docs_24.native_checks, ("docs",))
+        self.assertIsNone(docs_24.issue)
+        self.assertIsNone(docs_24.issue_repo)
+        self.assertEqual(
+            docs_24.allowed_paths,
+            (
+                "architecture/architecture.md",
+                "guides/agent-guide-core.md",
+            ),
+        )
+        self.assertEqual(len(docs_24.allowed_paths or ()), 2)
 
         core_302 = POLICIES["core-302"]
         self.assertTrue(core_302.enabled)
