@@ -577,6 +577,7 @@ class ManifestTest(unittest.TestCase):
                 "fah-work-33",
                 "fah-manage-settings-51",
                 "fah-shell-16",
+                "fah-work-34",
             },
         )
         self.assertFalse(POLICIES["fah-shell-1"].enabled)
@@ -3368,6 +3369,25 @@ class ManifestTest(unittest.TestCase):
             ),
         )
         self.assertEqual(len(work_32.allowed_paths or ()), 5)
+
+        work_34 = POLICIES["fah-work-34"]
+        self.assertTrue(work_34.enabled)
+        self.assertEqual(work_34.repository, "free-autonomy-harness/fah-work")
+        self.assertEqual(work_34.base_ref, "main")
+        self.assertEqual(work_34.head_ref, "feat/testuser-b")
+        self.assertEqual(work_34.pr, 34)
+        self.assertEqual(work_34.native_checks, ("test",))
+        self.assertIsNone(work_34.issue)
+        self.assertIsNone(work_34.issue_repo)
+        self.assertEqual(
+            work_34.allowed_paths,
+            (
+                "config/test-user-rename-pairs.yml",
+                "scripts/test_user.py",
+                "tests/test_test_user.py",
+            ),
+        )
+        self.assertEqual(len(work_34.allowed_paths or ()), 3)
 
         manage_settings_44 = POLICIES["fah-manage-settings-44"]
         self.assertTrue(manage_settings_44.enabled)

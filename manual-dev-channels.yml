@@ -2658,6 +2658,20 @@ channels:
       - tests/test_test_user.py
       - tests/test_test_user_requests.py
 
+  fah-work-34:
+    enabled: true
+    repository: free-autonomy-harness/fah-work
+    base_ref: main
+    head_ref: feat/testuser-b
+    pr: 34
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - config/test-user-rename-pairs.yml
+      - scripts/test_user.py
+      - tests/test_test_user.py
+
   fah-manage-settings-44:
     # Reviewed head e1527b992097310c1455b3dfed637cb3d0bc1c7d; native test=success.
     enabled: true
