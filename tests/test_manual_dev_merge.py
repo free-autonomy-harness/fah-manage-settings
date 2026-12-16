@@ -579,6 +579,7 @@ class ManifestTest(unittest.TestCase):
                 "core-302",
                 "core-307",
                 "fah-verify-16",
+                "fah-verify-18",
                 "fah-docs-26",
                 "fah-manage-settings-53",
                 "fah-manage-settings-49",
@@ -3794,6 +3795,24 @@ class ManifestTest(unittest.TestCase):
             ("scripts/meta_review.py", "tests/test_meta_review.py"),
         )
         self.assertEqual(len(verify_16.allowed_paths or ()), 2)
+
+        verify_18 = POLICIES["fah-verify-18"]
+        self.assertTrue(verify_18.enabled)
+        self.assertEqual(verify_18.repository, "free-autonomy-harness/fah-verify")
+        self.assertEqual(verify_18.base_ref, "main")
+        self.assertEqual(verify_18.head_ref, "chore/meta-review-model-order")
+        self.assertEqual(verify_18.pr, 18)
+        self.assertEqual(verify_18.native_checks, ("test", "verify"))
+        self.assertIsNone(verify_18.issue)
+        self.assertIsNone(verify_18.issue_repo)
+        self.assertEqual(
+            verify_18.allowed_paths,
+            (
+                ".github/workflows/meta-review.yml",
+                "tests/test_meta_review_workflow.py",
+            ),
+        )
+        self.assertEqual(len(verify_18.allowed_paths or ()), 2)
 
         docs_26 = POLICIES["fah-docs-26"]
         self.assertTrue(docs_26.enabled)
