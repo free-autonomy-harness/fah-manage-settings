@@ -580,6 +580,7 @@ class ManifestTest(unittest.TestCase):
                 "core-307",
                 "fah-verify-16",
                 "fah-verify-18",
+                "fah-manage-settings-54",
                 "fah-docs-26",
                 "fah-manage-settings-53",
                 "fah-manage-settings-49",
@@ -3813,6 +3814,23 @@ class ManifestTest(unittest.TestCase):
             ),
         )
         self.assertEqual(len(verify_18.allowed_paths or ()), 2)
+
+        policy_self54 = POLICIES["fah-manage-settings-54"]
+        self.assertTrue(policy_self54.enabled)
+        self.assertEqual(
+            policy_self54.repository, "free-autonomy-harness/fah-manage-settings"
+        )
+        self.assertEqual(policy_self54.base_ref, "main")
+        self.assertEqual(policy_self54.head_ref, "chore/policy-batch24-channels")
+        self.assertEqual(policy_self54.pr, 54)
+        self.assertEqual(policy_self54.native_checks, ("test",))
+        self.assertIsNone(policy_self54.issue)
+        self.assertIsNone(policy_self54.issue_repo)
+        self.assertEqual(
+            policy_self54.allowed_paths,
+            ("manual-dev-channels.yml", "tests/test_manual_dev_merge.py"),
+        )
+        self.assertEqual(len(policy_self54.allowed_paths or ()), 2)
 
         docs_26 = POLICIES["fah-docs-26"]
         self.assertTrue(docs_26.enabled)
