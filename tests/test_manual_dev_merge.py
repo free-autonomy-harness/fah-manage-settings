@@ -577,6 +577,9 @@ class ManifestTest(unittest.TestCase):
                 "fah-manage-settings-48",
                 "fah-docs-23",
                 "core-302",
+                "core-307",
+                "fah-verify-16",
+                "fah-docs-26",
                 "fah-manage-settings-49",
                 "fah-connection-5",
                 "core-273",
@@ -3757,6 +3760,51 @@ class ManifestTest(unittest.TestCase):
             ),
         )
         self.assertEqual(len(core_302.allowed_paths or ()), 4)
+
+        core_307 = POLICIES["core-307"]
+        self.assertTrue(core_307.enabled)
+        self.assertEqual(core_307.repository, "free-autonomy-harness/fah-core")
+        self.assertEqual(core_307.base_ref, "main")
+        self.assertEqual(core_307.head_ref, "test/premerge-gate-integration-followup")
+        self.assertEqual(core_307.pr, 307)
+        self.assertEqual(core_307.native_checks, ("test",))
+        self.assertIsNone(core_307.issue)
+        self.assertIsNone(core_307.issue_repo)
+        self.assertEqual(
+            core_307.allowed_paths,
+            (
+                "tests/test_premerge_direct_review.py",
+                "tests/test_premerge_hardening_integration.py",
+            ),
+        )
+        self.assertEqual(len(core_307.allowed_paths or ()), 2)
+
+        verify_16 = POLICIES["fah-verify-16"]
+        self.assertTrue(verify_16.enabled)
+        self.assertEqual(verify_16.repository, "free-autonomy-harness/fah-verify")
+        self.assertEqual(verify_16.base_ref, "main")
+        self.assertEqual(verify_16.head_ref, "fix/meta-review-sse-stream")
+        self.assertEqual(verify_16.pr, 16)
+        self.assertEqual(verify_16.native_checks, ("test", "verify"))
+        self.assertIsNone(verify_16.issue)
+        self.assertIsNone(verify_16.issue_repo)
+        self.assertEqual(
+            verify_16.allowed_paths,
+            ("scripts/meta_review.py", "tests/test_meta_review.py"),
+        )
+        self.assertEqual(len(verify_16.allowed_paths or ()), 2)
+
+        docs_26 = POLICIES["fah-docs-26"]
+        self.assertTrue(docs_26.enabled)
+        self.assertEqual(docs_26.repository, "free-autonomy-harness/fah-docs")
+        self.assertEqual(docs_26.base_ref, "main")
+        self.assertEqual(docs_26.head_ref, "docs/sync-capabilities-core-deltas")
+        self.assertEqual(docs_26.pr, 26)
+        self.assertEqual(docs_26.native_checks, ("docs",))
+        self.assertIsNone(docs_26.issue)
+        self.assertIsNone(docs_26.issue_repo)
+        self.assertEqual(docs_26.allowed_paths, ("guides/CAPABILITIES.md",))
+        self.assertEqual(len(docs_26.allowed_paths or ()), 1)
 
         policy_self49 = POLICIES["fah-manage-settings-49"]
         self.assertTrue(policy_self49.enabled)

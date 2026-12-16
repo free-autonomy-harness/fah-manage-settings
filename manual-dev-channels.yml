@@ -2961,6 +2961,44 @@ channels:
       - tests/test_ab_batch.py
       - tests/test_ab_quality.py
 
+  core-307:
+    enabled: true
+    repository: free-autonomy-harness/fah-core
+    base_ref: main
+    head_ref: test/premerge-gate-integration-followup
+    pr: 307
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - tests/test_premerge_direct_review.py
+      - tests/test_premerge_hardening_integration.py
+
+  fah-verify-16:
+    enabled: true
+    repository: free-autonomy-harness/fah-verify
+    base_ref: main
+    head_ref: fix/meta-review-sse-stream
+    pr: 16
+    native_checks: [test, verify]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - scripts/meta_review.py
+      - tests/test_meta_review.py
+
+  fah-docs-26:
+    enabled: true
+    repository: free-autonomy-harness/fah-docs
+    base_ref: main
+    head_ref: docs/sync-capabilities-core-deltas
+    pr: 26
+    native_checks: [docs]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - guides/CAPABILITIES.md
+
   fah-manage-settings-49:
     enabled: true
     repository: free-autonomy-harness/fah-manage-settings
