@@ -537,6 +537,8 @@ class ManifestTest(unittest.TestCase):
                 "fah-docs-16",
                 "fah-docs-18",
                 "fah-manage-settings-40",
+                "fah-docs-20",
+                "fah-manage-settings-33",
             },
         )
         self.assertFalse(POLICIES["fah-shell-1"].enabled)
@@ -2877,6 +2879,38 @@ class ManifestTest(unittest.TestCase):
         self.assertIsNone(policy_self40.issue_repo)
         self.assertEqual(
             policy_self40.allowed_paths,
+            ("manual-dev-channels.yml", "tests/test_manual_dev_merge.py"),
+        )
+
+        fahdocs20 = POLICIES["fah-docs-20"]
+        self.assertTrue(fahdocs20.enabled)
+        self.assertEqual(fahdocs20.repository, "free-autonomy-harness/fah-docs")
+        self.assertEqual(fahdocs20.base_ref, "main")
+        self.assertEqual(fahdocs20.head_ref, "docs/runbook-section8-port")
+        self.assertEqual(fahdocs20.pr, 20)
+        self.assertEqual(fahdocs20.native_checks, ("docs",))
+        self.assertIsNone(fahdocs20.issue)
+        self.assertIsNone(fahdocs20.issue_repo)
+        self.assertEqual(
+            fahdocs20.allowed_paths,
+            ("runbooks/operator-runbook.md",),
+        )
+        self.assertEqual(len(fahdocs20.allowed_paths or ()), 1)
+
+        policy_self33 = POLICIES["fah-manage-settings-33"]
+        self.assertTrue(policy_self33.enabled)
+        self.assertEqual(
+            policy_self33.repository,
+            "free-autonomy-harness/fah-manage-settings",
+        )
+        self.assertEqual(policy_self33.base_ref, "main")
+        self.assertEqual(policy_self33.head_ref, "chore/policy-batch10-channels")
+        self.assertEqual(policy_self33.pr, 33)
+        self.assertEqual(policy_self33.native_checks, ("test",))
+        self.assertIsNone(policy_self33.issue)
+        self.assertIsNone(policy_self33.issue_repo)
+        self.assertEqual(
+            policy_self33.allowed_paths,
             ("manual-dev-channels.yml", "tests/test_manual_dev_merge.py"),
         )
 
