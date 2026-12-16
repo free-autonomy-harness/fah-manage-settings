@@ -577,6 +577,9 @@ class ManifestTest(unittest.TestCase):
                 "fah-work-33",
                 "fah-manage-settings-51",
                 "fah-shell-16",
+                "fah-work-34",
+                "fah-manage-settings-52",
+                "core-268",
             },
         )
         self.assertFalse(POLICIES["fah-shell-1"].enabled)
@@ -2319,11 +2322,30 @@ class ManifestTest(unittest.TestCase):
                 "tests/test_ab_batch_token.py",
                 "tests/test_ab_batch_workflow.py",
                 "tests/test_daily.py",
-                "tests/test_dispatch_triggers.py",
-                "tests/test_project_report.py",
             ),
         )
-        self.assertEqual(len(coredaily278.allowed_paths or ()), 6)
+        self.assertEqual(len(coredaily278.allowed_paths or ()), 4)
+
+        core_268 = POLICIES["core-268"]
+        self.assertTrue(core_268.enabled)
+        self.assertEqual(core_268.repository, "free-autonomy-harness/fah-core")
+        self.assertEqual(core_268.base_ref, "main")
+        self.assertEqual(core_268.head_ref, "fix/deploy-gate-hardening")
+        self.assertEqual(core_268.pr, 268)
+        self.assertEqual(core_268.native_checks, ("test",))
+        self.assertIsNone(core_268.issue)
+        self.assertIsNone(core_268.issue_repo)
+        self.assertEqual(
+            core_268.allowed_paths,
+            (
+                "docs/architecture.md",
+                "publish/deploy.py",
+                "publish/run.py",
+                "tests/test_deploy.py",
+                "tests/test_publish_deploy_gate.py",
+            ),
+        )
+        self.assertEqual(len(core_268.allowed_paths or ()), 5)
 
         corec5280 = POLICIES["core-c5-280"]
         self.assertTrue(corec5280.enabled)
@@ -3368,6 +3390,42 @@ class ManifestTest(unittest.TestCase):
             ),
         )
         self.assertEqual(len(work_32.allowed_paths or ()), 5)
+
+        work_34 = POLICIES["fah-work-34"]
+        self.assertTrue(work_34.enabled)
+        self.assertEqual(work_34.repository, "free-autonomy-harness/fah-work")
+        self.assertEqual(work_34.base_ref, "main")
+        self.assertEqual(work_34.head_ref, "feat/testuser-b")
+        self.assertEqual(work_34.pr, 34)
+        self.assertEqual(work_34.native_checks, ("test",))
+        self.assertIsNone(work_34.issue)
+        self.assertIsNone(work_34.issue_repo)
+        self.assertEqual(
+            work_34.allowed_paths,
+            (
+                "config/test-user-rename-pairs.yml",
+                "scripts/test_user.py",
+                "tests/test_test_user.py",
+            ),
+        )
+        self.assertEqual(len(work_34.allowed_paths or ()), 3)
+
+        policy_self52 = POLICIES["fah-manage-settings-52"]
+        self.assertTrue(policy_self52.enabled)
+        self.assertEqual(
+            policy_self52.repository, "free-autonomy-harness/fah-manage-settings"
+        )
+        self.assertEqual(policy_self52.base_ref, "main")
+        self.assertEqual(policy_self52.head_ref, "chore/policy-fah-work-34")
+        self.assertEqual(policy_self52.pr, 52)
+        self.assertEqual(policy_self52.native_checks, ("test",))
+        self.assertIsNone(policy_self52.issue)
+        self.assertIsNone(policy_self52.issue_repo)
+        self.assertEqual(
+            policy_self52.allowed_paths,
+            ("manual-dev-channels.yml", "tests/test_manual_dev_merge.py"),
+        )
+        self.assertEqual(len(policy_self52.allowed_paths or ()), 2)
 
         manage_settings_44 = POLICIES["fah-manage-settings-44"]
         self.assertTrue(manage_settings_44.enabled)
