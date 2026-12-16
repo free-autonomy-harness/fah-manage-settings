@@ -571,6 +571,8 @@ class ManifestTest(unittest.TestCase):
                 "fah-docs-23",
                 "core-302",
                 "fah-manage-settings-49",
+                "fah-connection-5",
+                "core-273",
             },
         )
         self.assertFalse(POLICIES["fah-shell-1"].enabled)
@@ -3645,6 +3647,60 @@ class ManifestTest(unittest.TestCase):
             policy_self49.allowed_paths,
             ("manual-dev-channels.yml", "tests/test_manual_dev_merge.py"),
         )
+
+        connection_5 = POLICIES["fah-connection-5"]
+        self.assertTrue(connection_5.enabled)
+        self.assertEqual(connection_5.repository, "free-autonomy-harness/fah-connection")
+        self.assertEqual(connection_5.base_ref, "main")
+        self.assertEqual(connection_5.head_ref, "fix/bus-delivery-recovery")
+        self.assertEqual(connection_5.pr, 5)
+        self.assertEqual(connection_5.native_checks, ("test",))
+        self.assertIsNone(connection_5.issue)
+        self.assertIsNone(connection_5.issue_repo)
+        self.assertEqual(
+            connection_5.allowed_paths,
+            (
+                ".gitignore",
+                "README.md",
+                "connectors/telegram/send.py",
+                "connectors/telegram/test_send.py",
+                "fah_connection/bus.py",
+                "fah_connection/event_store.py",
+                "fah_connection/modules.py",
+                "tests/support.py",
+                "tests/test_bus.py",
+                "tests/test_event_store.py",
+            ),
+        )
+        self.assertEqual(len(connection_5.allowed_paths or ()), 10)
+
+        core_273 = POLICIES["core-273"]
+        self.assertTrue(core_273.enabled)
+        self.assertEqual(core_273.repository, "free-autonomy-harness/fah-core")
+        self.assertEqual(core_273.base_ref, "main")
+        self.assertEqual(core_273.head_ref, "fix/health-progress-review")
+        self.assertEqual(core_273.pr, 273)
+        self.assertEqual(core_273.native_checks, ("test",))
+        self.assertIsNone(core_273.issue)
+        self.assertIsNone(core_273.issue_repo)
+        self.assertEqual(
+            core_273.allowed_paths,
+            (
+                ".github/workflows/resume.yml",
+                "scripts/common.py",
+                "scripts/health.py",
+                "scripts/progress_check.py",
+                "scripts/resume.py",
+                "scripts/state.py",
+                "tests/test_dispatch_dry_run.py",
+                "tests/test_flow.py",
+                "tests/test_health_review_fixes.py",
+                "tests/test_progress_check.py",
+                "tests/test_resume_review_fixes.py",
+                "tests/test_state_script.py",
+            ),
+        )
+        self.assertEqual(len(core_273.allowed_paths or ()), 12)
 
     def test_unknown_channel_is_rejected(self) -> None:
         with self.assertRaises(mdm.ManualDevMergeError):
