@@ -12,6 +12,7 @@ GitHub `fah-manage-settings` (декларативная настройка ор
 | `settings.yml` | источник истины для `manage / settings`: защита веток, discovery, targets, Pages |
 | `harness.yml` | декларативный конфиг Variables инфра-репо (единственный владелец variables-слоя) |
 | `scripts/harness_config.py` | strict loader + валидатор + CLI `harness.yml` (без сети) |
+| `scripts/reconcile.py` | reconcile GitHub Actions Variables из `harness.yml` (plan/apply/verify) + drift-отчёт |
 | `bootstrap/app-manifest.yml` | файл-источник прав Admin App `free-autonomy-harness-settings` |
 | `bootstrap/manifest_url.py` | одноразовая ссылка создания App по манифесту |
 | `scripts/apply.py` | применяет `settings.yml`: защита веток, ветки задач, Pages |
@@ -20,7 +21,7 @@ GitHub `fah-manage-settings` (декларативная настройка ор
 | `scripts/spec_merge.py` | доверенный merge SPEC PR (data-файл) |
 | `scripts/harness_edit_merge.py` | доверенный merge meta-edit PR (правка базового харнеса) |
 | `scripts/gh.py` | минимальный REST-клиент GitHub (только stdlib) |
-| `.github/workflows/manage.yml` | `manage / settings`: cron `*/30 * * * *` + `workflow_dispatch` |
+| `.github/workflows/manage.yml` | `manage / settings`: cron `*/30 * * * *` + `workflow_dispatch` с input `command` (default `verify`) |
 | `.github/workflows/app-permissions.yml` | `manage / app-permissions`: cron `17 5 * * *` + ручной |
 | `.github/workflows/repo-new.yml` | `manage / repo-new`: только `workflow_dispatch` |
 | `.github/workflows/spec-merge.yml` | `manage / spec-merge`: только `workflow_dispatch` |
@@ -43,9 +44,21 @@ GitHub `fah-manage-settings` (декларативная настройка ор
 3. Для закрытых задач с `harness:done` удаляет такую ветку.
 4. При отсутствии открытых задач — `no harness:task issues; nothing to do`, exit 0.
 5. Синхронизирует Pages `build_type: workflow` для репозиториев с `pages.enabled`.
+6. После существующих шагов, только при `workflow_dispatch` с `main`, сверяет
+   GitHub Actions Variables из `harness.yml` (`scripts/reconcile.py`) отдельным
+   токен-шагом `reconcile-token` (`continue-on-error`; ровно
+   `variables: write`, `issues: write` — пустой токен ловится guard'ом
+   reconcile-шага, `exit 1` без fallback) и reconcile-шагом без
+   `continue-on-error` (финальный `exec`, exit из drift-report; отчёт — в
+   audit-issue из `AUDIT_ISSUE`, default `free-autonomy-harness/fah-core#15`).
 
-Запуск: `workflow_dispatch` или по cron каждые 30 минут. Перед применением
-прогоняются юнит-тесты.
+Запуск: `workflow_dispatch` с input `command` (`verify` — default, `plan` —
+предпросмотр, `apply` — только при `workflow_dispatch` на `refs/heads/main`;
+значение идёт только через env `MODE`, apply-guard по `GITHUB_EVENT_NAME`) или
+по cron каждые 30 минут. Cron неизменен (`*/30 * * * *`), но reconcile-шаги
+dispatch-only (`if:` обоих шагов), поэтому schedule до enablement reconcile
+не запускает; после снятия обеих `if:` schedule получит shell-default
+`MODE=verify`. Перед применением прогоняются юнит-тесты.
 
 ## Права App — один файл
 

@@ -20,6 +20,7 @@
 | `settings.yml` | источник истины для `manage / settings`: защита веток, discovery, targets, Pages |
 | `harness.yml` | декларативный конфиг GitHub Actions Variables инфра-репо (единственный владелец variables-слоя) |
 | `scripts/harness_config.py` | строгий YAML-loader + валидатор + CLI для `harness.yml` (без сети) |
+| `scripts/reconcile.py` | reconcile GitHub Actions Variables из `harness.yml` (plan/apply/verify) + drift-отчёт одним комментарием |
 | `bootstrap/app-manifest.yml` | **единственный файл-источник прав** Admin App `free-autonomy-harness-settings` |
 | `bootstrap/manifest_url.py` | печатает одноразовую ссылку создания App по манифесту |
 | `scripts/apply.py` | применяет `settings.yml`: защита веток, ветки задач, Pages |
@@ -30,7 +31,7 @@
 | `scripts/manual_dev_merge.py` | доверенный merge по frozen manual-channel policy |
 | `manual-dev-channels.yml` | frozen repository/base/head/PR/native/path/issue policy manual-dev каналов |
 | `scripts/gh.py` | минимальный REST-клиент GitHub, только stdlib |
-| `.github/workflows/manage.yml` | `manage / settings`: cron `*/30 * * * *` и `workflow_dispatch` |
+| `.github/workflows/manage.yml` | `manage / settings`: cron `*/30 * * * *` и `workflow_dispatch` с input `command` (default `verify`) |
 | `.github/workflows/app-permissions.yml` | `manage / app-permissions`: cron `17 5 * * *` (ежедневно) и `workflow_dispatch` |
 | `.github/workflows/repo-new.yml` | `manage / repo-new`: только `workflow_dispatch` |
 | `.github/workflows/spec-merge.yml` | `manage / spec-merge`: только `workflow_dispatch` |
@@ -108,8 +109,25 @@ Exit 0 — валидно, 1 — CONFIG. `--strict` делает SKIP cross-chec
    `build_type: workflow`: legacy-сборка публикует исходники, а не собранный
    bundle. Этот шаг запускается отдельным Pages-токеном (`--only-pages`), если
    такой токен удалось получить.
+6. После существующих шагов, только при ручном запуске с `main`, сверяет
+   GitHub Actions Variables из `harness.yml` (`scripts/reconcile.py`):
+   отдельный токен-шаг `reconcile-token` (`continue-on-error`, права ровно
+   `variables: write`, `issues: write`) минтит токен для reconcile-шага;
+   пустой токен —
+   `exit 1` без fallback на основной токен. Drift-отчёт одним комментарием
+   публикуется в audit-issue из env `AUDIT_ISSUE` (переменная
+   `HARNESS_AUDIT_ISSUE`, по умолчанию `free-autonomy-harness/fah-core#15`,
+   формат `owner/repo#N`); exit reconcile-шага — финальный exit reconcile
+   (drift блокирующий, без `--mode`).
 
-Запуск: вручную `workflow_dispatch` или по расписанию каждые 30 минут. Кнопок с параметрами нет.
+Запуск: вручную `workflow_dispatch` с input `command` (`verify` — default,
+read-only drift-check; `plan` — предпросмотр без записей; `apply` — записи,
+допустим только при `workflow_dispatch` на `refs/heads/main`) или по
+расписанию каждые 30 минут. Reconcile-шаги на этой стадии dispatch-only
+(`if:` обоих шагов — токен и reconcile), поэтому schedule reconcile не
+запускает; cron неизменен (`*/30 * * * *`). После enablement (снятия обеих
+`if:`-строк) schedule получит пустой input и shell-default `MODE=verify` —
+этот default load-bearing и удерживает cron от `apply`.
 Перед применением настроек workflow прогоняет юнит-тесты.
 
 ## Права App — один файл
@@ -532,7 +550,7 @@ workflow; `repositories` задан только там, где scope надо �
 ## Локальная проверка
 
 ```bash
-python3 -m py_compile scripts/gh.py scripts/apply.py scripts/app_permissions.py scripts/repo_bootstrap.py scripts/spec_merge.py scripts/harness_edit_merge.py scripts/manual_dev_merge.py scripts/harness_config.py bootstrap/manifest_url.py
+python3 -m py_compile scripts/gh.py scripts/apply.py scripts/app_permissions.py scripts/repo_bootstrap.py scripts/spec_merge.py scripts/harness_edit_merge.py scripts/manual_dev_merge.py scripts/harness_config.py scripts/reconcile.py bootstrap/manifest_url.py
 python3 -m unittest discover -s tests
 python3 - <<'PY'
 from pathlib import Path

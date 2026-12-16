@@ -1,6 +1,16 @@
 name: manage / settings
 on:
   workflow_dispatch:
+    inputs:
+      command:
+        description: "harness.yml reconcile command (verify default; apply only via workflow_dispatch on main)"
+        required: false
+        default: verify
+        type: choice
+        options:
+          - verify
+          - plan
+          - apply
   schedule:
     - cron: "*/30 * * * *"
 
@@ -76,3 +86,48 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
         run: python scripts/apply.py
+
+      # Reconcile harness.yml (PR3, dispatch-only стадия): отдельный токен по
+      # образцу Pages-шага выше. Запрашиваются ровно права по HARNESS_YML
+      # §7.8/§10: variables write, issues write (drift-комментарий).
+      # Падение mint'а не роняет остальные шаги
+      # (continue-on-error), а пустой токен ловит guard reconcile-шага.
+      # Обе if:-строки снимаются только вместе при enablement (cron).
+      - name: Reconcile token
+        id: reconcile-token
+        if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
+        continue-on-error: true
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ secrets.MANAGE_APP_ID }}
+          private-key: ${{ secrets.MANAGE_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          permission-variables: write
+          permission-issues: write
+
+      - name: Reconcile harness.yml variables
+        if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
+        env:
+          GH_TOKEN: ${{ steps.reconcile-token.outputs.token }}
+          MODE: ${{ inputs.command }}
+          AUDIT_ISSUE: ${{ vars.HARNESS_AUDIT_ISSUE || 'free-autonomy-harness/fah-core#15' }}
+        run: |
+          if [ -z "${GH_TOKEN:-}" ]; then
+            echo "::error::reconcile-token did not mint a token; refusing to reconcile" >&2
+            exit 1
+          fi
+          MODE="${MODE:-verify}"
+          case "$MODE" in
+            verify) RECONCILE_FLAG="--verify" ;;
+            plan) RECONCILE_FLAG="--plan" ;;
+            apply)
+              if [ "${GITHUB_EVENT_NAME:-}" != "workflow_dispatch" ]; then
+                echo "::error::apply is only allowed via workflow_dispatch (got ${GITHUB_EVENT_NAME:-})" >&2
+                exit 1
+              fi
+              RECONCILE_FLAG="--apply" ;;
+            *)
+              echo "::error::unknown reconcile command: $MODE (expected verify|plan|apply)" >&2
+              exit 1 ;;
+          esac
+          exec python scripts/reconcile.py --config harness.yml --owner "${{ github.repository_owner }}" --report-to "$AUDIT_ISSUE" "$RECONCILE_FLAG"
