@@ -1700,8 +1700,6 @@ channels:
       - tests/test_ab_batch_token.py
       - tests/test_ab_batch_workflow.py
       - tests/test_daily.py
-      - tests/test_dispatch_triggers.py
-      - tests/test_project_report.py
 
   core-c5-280:
     enabled: true

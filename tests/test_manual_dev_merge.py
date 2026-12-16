@@ -2321,11 +2321,9 @@ class ManifestTest(unittest.TestCase):
                 "tests/test_ab_batch_token.py",
                 "tests/test_ab_batch_workflow.py",
                 "tests/test_daily.py",
-                "tests/test_dispatch_triggers.py",
-                "tests/test_project_report.py",
             ),
         )
-        self.assertEqual(len(coredaily278.allowed_paths or ()), 6)
+        self.assertEqual(len(coredaily278.allowed_paths or ()), 4)
 
         corec5280 = POLICIES["core-c5-280"]
         self.assertTrue(corec5280.enabled)
