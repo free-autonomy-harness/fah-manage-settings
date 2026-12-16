@@ -3833,6 +3833,11 @@ class ManifestTest(unittest.TestCase):
         )
         self.assertEqual(len(policy_self54.allowed_paths or ()), 2)
 
+        self.assertNotIn(
+            "fah-docs-26",
+            POLICIES,
+            "superseded PR #26 must not retain a trusted merge channel",
+        )
         docs_25 = POLICIES["fah-docs-25"]
         self.assertTrue(docs_25.enabled)
         self.assertEqual(docs_25.repository, "free-autonomy-harness/fah-docs")

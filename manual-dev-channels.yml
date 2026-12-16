@@ -3013,6 +3013,9 @@ channels:
       - manual-dev-channels.yml
       - tests/test_manual_dev_merge.py
 
+  # PR #25 supersedes PR #26: it consolidates the same capabilities guide without
+  # the stale paths and off-history entries found in #26.  The #26 channel is
+  # intentionally removed; its PR is closed after #25 merges.
   fah-docs-25:
     enabled: true
     repository: free-autonomy-harness/fah-docs
