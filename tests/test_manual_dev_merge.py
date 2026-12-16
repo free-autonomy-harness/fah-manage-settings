@@ -576,6 +576,7 @@ class ManifestTest(unittest.TestCase):
                 "fah-manage-settings-50",
                 "fah-work-33",
                 "fah-manage-settings-51",
+                "fah-shell-16",
             },
         )
         self.assertFalse(POLICIES["fah-shell-1"].enabled)
@@ -3741,6 +3742,39 @@ class ManifestTest(unittest.TestCase):
             policy_self51.allowed_paths,
             ("manual-dev-channels.yml", "tests/test_manual_dev_merge.py"),
         )
+
+        shell_16 = POLICIES["fah-shell-16"]
+        self.assertTrue(shell_16.enabled)
+        self.assertEqual(shell_16.repository, "free-autonomy-harness/fah-shell")
+        self.assertEqual(shell_16.base_ref, "main")
+        self.assertEqual(shell_16.head_ref, "fix/shell-review")
+        self.assertEqual(shell_16.pr, 16)
+        self.assertEqual(shell_16.native_checks, ("unit",))
+        self.assertIsNone(shell_16.issue)
+        self.assertIsNone(shell_16.issue_repo)
+        self.assertEqual(
+            shell_16.allowed_paths,
+            (
+                "README.md",
+                "scripts/ab_report.py",
+                "scripts/ab_support.py",
+                "scripts/extract_lesson.py",
+                "scripts/harness2_lab.sh",
+                "scripts/harness2_report.py",
+                "scripts/publish_lessons.py",
+                "scripts/shell_support.py",
+                "scripts/structured_memory.py",
+                "tests/test_ab_report.py",
+                "tests/test_extract_lesson.py",
+                "tests/test_harness2_lab_workflow.py",
+                "tests/test_harness2_report.py",
+                "tests/test_memory_workflow.py",
+                "tests/test_publish_lessons.py",
+                "tests/test_shell_support.py",
+                "tests/test_structured_memory.py",
+            ),
+        )
+        self.assertEqual(len(shell_16.allowed_paths or ()), 17)
 
         policy_self50 = POLICIES["fah-manage-settings-50"]
         self.assertTrue(policy_self50.enabled)
