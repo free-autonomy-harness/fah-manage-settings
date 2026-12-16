@@ -579,6 +579,7 @@ class ManifestTest(unittest.TestCase):
                 "fah-shell-16",
                 "fah-work-34",
                 "fah-manage-settings-52",
+                "core-268",
             },
         )
         self.assertFalse(POLICIES["fah-shell-1"].enabled)
@@ -2324,6 +2325,27 @@ class ManifestTest(unittest.TestCase):
             ),
         )
         self.assertEqual(len(coredaily278.allowed_paths or ()), 4)
+
+        core_268 = POLICIES["core-268"]
+        self.assertTrue(core_268.enabled)
+        self.assertEqual(core_268.repository, "free-autonomy-harness/fah-core")
+        self.assertEqual(core_268.base_ref, "main")
+        self.assertEqual(core_268.head_ref, "fix/deploy-gate-hardening")
+        self.assertEqual(core_268.pr, 268)
+        self.assertEqual(core_268.native_checks, ("test",))
+        self.assertIsNone(core_268.issue)
+        self.assertIsNone(core_268.issue_repo)
+        self.assertEqual(
+            core_268.allowed_paths,
+            (
+                "docs/architecture.md",
+                "publish/deploy.py",
+                "publish/run.py",
+                "tests/test_deploy.py",
+                "tests/test_publish_deploy_gate.py",
+            ),
+        )
+        self.assertEqual(len(core_268.allowed_paths or ()), 5)
 
         corec5280 = POLICIES["core-c5-280"]
         self.assertTrue(corec5280.enabled)

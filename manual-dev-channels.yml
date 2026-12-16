@@ -1701,6 +1701,22 @@ channels:
       - tests/test_ab_batch_workflow.py
       - tests/test_daily.py
 
+  core-268:
+    enabled: true
+    repository: free-autonomy-harness/fah-core
+    base_ref: main
+    head_ref: fix/deploy-gate-hardening
+    pr: 268
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - docs/architecture.md
+      - publish/deploy.py
+      - publish/run.py
+      - tests/test_deploy.py
+      - tests/test_publish_deploy_gate.py
+
   core-c5-280:
     enabled: true
     repository: free-autonomy-harness/fah-core
