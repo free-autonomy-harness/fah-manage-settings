@@ -552,6 +552,13 @@ class ManifestTest(unittest.TestCase):
                 "core-290",
                 "oauth-worker-tool-7",
                 "fah-manage-settings-43",
+                "fah-manage-settings-45",
+                "fah-connection-3",
+                "fah-docs-22",
+                "fah-shell-21",
+                "fah-console-31",
+                "fah-work-32",
+                "fah-manage-settings-44",
             },
         )
         self.assertFalse(POLICIES["fah-shell-1"].enabled)
@@ -3197,6 +3204,169 @@ class ManifestTest(unittest.TestCase):
         self.assertIsNone(policy_self43.issue_repo)
         self.assertEqual(
             policy_self43.allowed_paths,
+            ("manual-dev-channels.yml", "tests/test_manual_dev_merge.py"),
+        )
+
+        connection_3 = POLICIES["fah-connection-3"]
+        self.assertTrue(connection_3.enabled)
+        self.assertEqual(connection_3.repository, "free-autonomy-harness/fah-connection")
+        self.assertEqual(connection_3.base_ref, "main")
+        self.assertEqual(connection_3.head_ref, "feat/hello-export-e2e")
+        self.assertEqual(connection_3.pr, 3)
+        self.assertEqual(connection_3.native_checks, ("test",))
+        self.assertIsNone(connection_3.issue)
+        self.assertIsNone(connection_3.issue_repo)
+        self.assertEqual(
+            connection_3.allowed_paths,
+            (
+                ".github/workflows/telegram.yml",
+                "README.md",
+                "connectors/telegram/module.yml",
+                "connectors/telegram/send.py",
+                "connectors/telegram/test_send.py",
+                "fah_connection/bus.py",
+                "fah_connection/console.py",
+                "fah_connection/errors.py",
+                "fah_connection/event_store.py",
+                "fah_connection/executor.py",
+                "fah_connection/manifest.py",
+                "fah_connection/modules.py",
+                "module.yml",
+                "modules.json",
+                "modules/hello-export/hello_export/__init__.py",
+                "modules/hello-export/hello_export/events.py",
+                "modules/hello-export/module.yml",
+                "requirements.txt",
+                "tests/support.py",
+                "tests/test_bus.py",
+                "tests/test_console_view.py",
+                "tests/test_event_store.py",
+                "tests/test_hello_export.py",
+                "tests/test_manifest.py",
+                "tests/test_modules.py",
+                "tests/test_registry.py",
+                "tests/test_repository_dispatch.py",
+            ),
+        )
+        self.assertEqual(len(connection_3.allowed_paths or ()), 27)
+
+        docs_22 = POLICIES["fah-docs-22"]
+        self.assertTrue(docs_22.enabled)
+        self.assertEqual(docs_22.repository, "free-autonomy-harness/fah-docs")
+        self.assertEqual(docs_22.base_ref, "main")
+        self.assertEqual(docs_22.head_ref, "docs/rename-notes-cutover")
+        self.assertEqual(docs_22.pr, 22)
+        self.assertEqual(docs_22.native_checks, ("docs",))
+        self.assertIsNone(docs_22.issue)
+        self.assertIsNone(docs_22.issue_repo)
+        self.assertEqual(
+            docs_22.allowed_paths,
+            (
+                "guides/bootstrap.md",
+                "runbooks/operator-runbook.md",
+            ),
+        )
+        self.assertEqual(len(docs_22.allowed_paths or ()), 2)
+
+        shell_21 = POLICIES["fah-shell-21"]
+        self.assertTrue(shell_21.enabled)
+        self.assertEqual(shell_21.repository, "free-autonomy-harness/fah-shell")
+        self.assertEqual(shell_21.base_ref, "main")
+        self.assertEqual(shell_21.head_ref, "feat/ab-benchmark-skeleton")
+        self.assertEqual(shell_21.pr, 21)
+        self.assertEqual(shell_21.native_checks, ("unit",))
+        self.assertIsNone(shell_21.issue)
+        self.assertIsNone(shell_21.issue_repo)
+        self.assertEqual(
+            shell_21.allowed_paths,
+            (
+                "README.md",
+                "benchmarks/ab_fixture_results.example.json",
+                "benchmarks/ab_subset.json",
+                "scripts/ab_benchmark.py",
+                "scripts/harness2_lab.sh",
+                "scripts/harness2_report.py",
+                "tests/test_ab_benchmark.py",
+                "tests/test_bench_m1.py",
+            ),
+        )
+        self.assertEqual(len(shell_21.allowed_paths or ()), 8)
+
+        console_31 = POLICIES["fah-console-31"]
+        self.assertTrue(console_31.enabled)
+        self.assertEqual(console_31.repository, "free-autonomy-harness/fah-console")
+        self.assertEqual(console_31.base_ref, "main")
+        self.assertEqual(console_31.head_ref, "fix/console20-p3-runs-permissions")
+        self.assertEqual(console_31.pr, 31)
+        self.assertEqual(console_31.native_checks, ("test",))
+        self.assertIsNone(console_31.issue)
+        self.assertIsNone(console_31.issue_repo)
+        self.assertEqual(
+            console_31.allowed_paths,
+            (
+                "src/components/RunsSection.tsx",
+                "src/runs.test.ts",
+                "src/runs.ts",
+                "src/styles.css",
+            ),
+        )
+        self.assertEqual(len(console_31.allowed_paths or ()), 4)
+
+        work_32 = POLICIES["fah-work-32"]
+        self.assertTrue(work_32.enabled)
+        self.assertEqual(work_32.repository, "free-autonomy-harness/fah-work")
+        self.assertEqual(work_32.base_ref, "main")
+        self.assertEqual(work_32.head_ref, "feat/testuser-v3-slice-a")
+        self.assertEqual(work_32.pr, 32)
+        self.assertEqual(work_32.native_checks, ("test",))
+        self.assertIsNone(work_32.issue)
+        self.assertIsNone(work_32.issue_repo)
+        self.assertEqual(
+            work_32.allowed_paths,
+            (
+                "docs/agent-guide.md",
+                "scripts/test_user.py",
+                "scripts/test_user_requests.py",
+                "tests/test_test_user.py",
+                "tests/test_test_user_requests.py",
+            ),
+        )
+        self.assertEqual(len(work_32.allowed_paths or ()), 5)
+
+        manage_settings_44 = POLICIES["fah-manage-settings-44"]
+        self.assertTrue(manage_settings_44.enabled)
+        self.assertEqual(manage_settings_44.repository, "free-autonomy-harness/fah-manage-settings")
+        self.assertEqual(manage_settings_44.base_ref, "main")
+        self.assertEqual(manage_settings_44.head_ref, "feat/harness-reconcile-workflow")
+        self.assertEqual(manage_settings_44.pr, 44)
+        self.assertEqual(manage_settings_44.native_checks, ("test",))
+        self.assertIsNone(manage_settings_44.issue)
+        self.assertIsNone(manage_settings_44.issue_repo)
+        self.assertEqual(
+            manage_settings_44.allowed_paths,
+            (
+                ".github/workflows/manage.yml",
+                "README.md",
+                "docs/agent-guide.md",
+                "tests/test_reconcile_workflow.py",
+            ),
+        )
+        self.assertEqual(len(manage_settings_44.allowed_paths or ()), 4)
+
+        policy_self45 = POLICIES["fah-manage-settings-45"]
+        self.assertTrue(policy_self45.enabled)
+        self.assertEqual(
+            policy_self45.repository,
+            "free-autonomy-harness/fah-manage-settings",
+        )
+        self.assertEqual(policy_self45.base_ref, "main")
+        self.assertEqual(policy_self45.head_ref, "chore/policy-batch14-channels")
+        self.assertEqual(policy_self45.pr, 45)
+        self.assertEqual(policy_self45.native_checks, ("test",))
+        self.assertIsNone(policy_self45.issue)
+        self.assertIsNone(policy_self45.issue_repo)
+        self.assertEqual(
+            policy_self45.allowed_paths,
             ("manual-dev-channels.yml", "tests/test_manual_dev_merge.py"),
         )
 
