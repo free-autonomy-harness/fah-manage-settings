@@ -581,7 +581,8 @@ class ManifestTest(unittest.TestCase):
                 "fah-verify-16",
                 "fah-verify-18",
                 "fah-manage-settings-54",
-                "fah-docs-26",
+                "fah-docs-25",
+                "fah-verify-17",
                 "fah-manage-settings-53",
                 "fah-manage-settings-49",
                 "fah-connection-5",
@@ -3832,17 +3833,32 @@ class ManifestTest(unittest.TestCase):
         )
         self.assertEqual(len(policy_self54.allowed_paths or ()), 2)
 
-        docs_26 = POLICIES["fah-docs-26"]
-        self.assertTrue(docs_26.enabled)
-        self.assertEqual(docs_26.repository, "free-autonomy-harness/fah-docs")
-        self.assertEqual(docs_26.base_ref, "main")
-        self.assertEqual(docs_26.head_ref, "docs/sync-capabilities-core-deltas")
-        self.assertEqual(docs_26.pr, 26)
-        self.assertEqual(docs_26.native_checks, ("docs",))
-        self.assertIsNone(docs_26.issue)
-        self.assertIsNone(docs_26.issue_repo)
-        self.assertEqual(docs_26.allowed_paths, ("guides/CAPABILITIES.md",))
-        self.assertEqual(len(docs_26.allowed_paths or ()), 1)
+        docs_25 = POLICIES["fah-docs-25"]
+        self.assertTrue(docs_25.enabled)
+        self.assertEqual(docs_25.repository, "free-autonomy-harness/fah-docs")
+        self.assertEqual(docs_25.base_ref, "main")
+        self.assertEqual(docs_25.head_ref, "docs/consolidate-capabilities-before-282")
+        self.assertEqual(docs_25.pr, 25)
+        self.assertEqual(docs_25.native_checks, ("docs",))
+        self.assertIsNone(docs_25.issue)
+        self.assertIsNone(docs_25.issue_repo)
+        self.assertEqual(docs_25.allowed_paths, ("guides/CAPABILITIES.md",))
+        self.assertEqual(len(docs_25.allowed_paths or ()), 1)
+
+        verify_17 = POLICIES["fah-verify-17"]
+        self.assertTrue(verify_17.enabled)
+        self.assertEqual(verify_17.repository, "free-autonomy-harness/fah-verify")
+        self.assertEqual(verify_17.base_ref, "main")
+        self.assertEqual(verify_17.head_ref, "feat/meta-review-diff-chunking")
+        self.assertEqual(verify_17.pr, 17)
+        self.assertEqual(verify_17.native_checks, ("test",))
+        self.assertIsNone(verify_17.issue)
+        self.assertIsNone(verify_17.issue_repo)
+        self.assertEqual(
+            verify_17.allowed_paths,
+            ("scripts/meta_review.py", "tests/test_meta_review.py"),
+        )
+        self.assertEqual(len(verify_17.allowed_paths or ()), 2)
 
         policy_self53 = POLICIES["fah-manage-settings-53"]
         self.assertTrue(policy_self53.enabled)

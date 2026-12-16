@@ -3013,17 +3013,30 @@ channels:
       - manual-dev-channels.yml
       - tests/test_manual_dev_merge.py
 
-  fah-docs-26:
+  fah-docs-25:
     enabled: true
     repository: free-autonomy-harness/fah-docs
     base_ref: main
-    head_ref: docs/sync-capabilities-core-deltas
-    pr: 26
+    head_ref: docs/consolidate-capabilities-before-282
+    pr: 25
     native_checks: [docs]
     issue: null
     issue_repo: null
     allowed_paths:
       - guides/CAPABILITIES.md
+
+  fah-verify-17:
+    enabled: true
+    repository: free-autonomy-harness/fah-verify
+    base_ref: main
+    head_ref: feat/meta-review-diff-chunking
+    pr: 17
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - scripts/meta_review.py
+      - tests/test_meta_review.py
 
   fah-manage-settings-53:
     enabled: true
