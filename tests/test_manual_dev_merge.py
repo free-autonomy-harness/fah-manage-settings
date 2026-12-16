@@ -574,6 +574,7 @@ class ManifestTest(unittest.TestCase):
                 "fah-connection-5",
                 "core-273",
                 "fah-manage-settings-50",
+                "fah-work-33",
             },
         )
         self.assertFalse(POLICIES["fah-shell-1"].enabled)
@@ -3432,15 +3433,13 @@ class ManifestTest(unittest.TestCase):
                 "tests/test_flow.py",
                 "tests/test_guard.py",
                 "tests/test_merge_robust.py",
-                "tests/test_premerge_direct_review.py",
                 "tests/test_premerge_gate.py",
-                "tests/test_premerge_hardening_integration.py",
                 "tests/test_publish.py",
                 "tests/test_scaffold.py",
                 "tests/test_update_branch.py",
             ),
         )
-        self.assertEqual(len(core_266.allowed_paths or ()), 23)
+        self.assertEqual(len(core_266.allowed_paths or ()), 21)
 
         core_298 = POLICIES["core-298"]
         self.assertTrue(core_298.enabled)
@@ -3702,6 +3701,28 @@ class ManifestTest(unittest.TestCase):
             ),
         )
         self.assertEqual(len(core_273.allowed_paths or ()), 12)
+
+        work_33 = POLICIES["fah-work-33"]
+        self.assertTrue(work_33.enabled)
+        self.assertEqual(work_33.repository, "free-autonomy-harness/fah-work")
+        self.assertEqual(work_33.base_ref, "main")
+        self.assertEqual(work_33.head_ref, "fix/run-chain-hermes-flags")
+        self.assertEqual(work_33.pr, 33)
+        self.assertEqual(work_33.native_checks, ("test",))
+        self.assertIsNone(work_33.issue)
+        self.assertIsNone(work_33.issue_repo)
+        self.assertEqual(
+            work_33.allowed_paths,
+            (
+                ".github/workflows/check-models.yml",
+                "scripts/run_chain.py",
+                "scripts/subagent_coding.py",
+                "tests/test_chain.py",
+                "tests/test_coding_subagent.py",
+                "tests/test_freellmapi.py",
+            ),
+        )
+        self.assertEqual(len(work_33.allowed_paths or ()), 6)
 
         policy_self50 = POLICIES["fah-manage-settings-50"]
         self.assertTrue(policy_self50.enabled)
