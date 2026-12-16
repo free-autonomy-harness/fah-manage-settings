@@ -553,9 +553,7 @@ class ManifestTest(unittest.TestCase):
                 "oauth-worker-tool-7",
                 "fah-manage-settings-43",
                 "fah-manage-settings-45",
-                "core-266",
                 "fah-connection-3",
-                "core-298",
                 "fah-docs-22",
                 "fah-shell-21",
                 "fah-console-31",
@@ -3209,44 +3207,6 @@ class ManifestTest(unittest.TestCase):
             ("manual-dev-channels.yml", "tests/test_manual_dev_merge.py"),
         )
 
-        core_266 = POLICIES["core-266"]
-        self.assertTrue(core_266.enabled)
-        self.assertEqual(core_266.repository, "free-autonomy-harness/fah-core")
-        self.assertEqual(core_266.base_ref, "main")
-        self.assertEqual(core_266.head_ref, "feat/premerge-gate-core")
-        self.assertEqual(core_266.pr, 266)
-        self.assertEqual(core_266.native_checks, ("test",))
-        self.assertIsNone(core_266.issue)
-        self.assertIsNone(core_266.issue_repo)
-        self.assertEqual(
-            core_266.allowed_paths,
-            (
-                ".github/workflows/chronicle.yml",
-                ".github/workflows/publish.yml",
-                ".github/workflows/scaffold.yml",
-                "deploy/scaffold.py",
-                "publish/deploy.py",
-                "publish/pr.py",
-                "publish/revert.py",
-                "publish/run.py",
-                "scripts/chronicle.py",
-                "scripts/common.py",
-                "scripts/premerge_gate.py",
-                "targets/core.yml",
-                "tests/test_chronicle.py",
-                "tests/test_common.py",
-                "tests/test_flow.py",
-                "tests/test_guard.py",
-                "tests/test_premerge_direct_review.py",
-                "tests/test_premerge_gate.py",
-                "tests/test_premerge_hardening_integration.py",
-                "tests/test_publish.py",
-                "tests/test_scaffold.py",
-                "tests/test_update_branch.py",
-            ),
-        )
-        self.assertEqual(len(core_266.allowed_paths or ()), 22)
-
         connection_3 = POLICIES["fah-connection-3"]
         self.assertTrue(connection_3.enabled)
         self.assertEqual(connection_3.repository, "free-autonomy-harness/fah-connection")
@@ -3289,51 +3249,6 @@ class ManifestTest(unittest.TestCase):
             ),
         )
         self.assertEqual(len(connection_3.allowed_paths or ()), 27)
-
-        core_298 = POLICIES["core-298"]
-        self.assertTrue(core_298.enabled)
-        self.assertEqual(core_298.repository, "free-autonomy-harness/fah-core")
-        self.assertEqual(core_298.base_ref, "main")
-        self.assertEqual(core_298.head_ref, "slice200-giveup")
-        self.assertEqual(core_298.pr, 298)
-        self.assertEqual(core_298.native_checks, ("test",))
-        self.assertIsNone(core_298.issue)
-        self.assertIsNone(core_298.issue_repo)
-        self.assertEqual(
-            core_298.allowed_paths,
-            (
-                ".github/workflows/give-up.yml",
-                ".github/workflows/publish.yml",
-                "publish/run.py",
-                "scripts/bootstrap_labels.py",
-                "scripts/common.py",
-                "scripts/dispatch.py",
-                "scripts/give_up.py",
-                "scripts/issues_cleanup.py",
-                "scripts/notify.py",
-                "scripts/progress_check.py",
-                "scripts/resume.py",
-                "tests/test_common.py",
-                "tests/test_dispatch_comment_rescue.py",
-                "tests/test_dispatch_dry_run.py",
-                "tests/test_dispatch_slots.py",
-                "tests/test_dispatch_triage.py",
-                "tests/test_flow.py",
-                "tests/test_freellmapi_llm.py",
-                "tests/test_give_up_workflow.py",
-                "tests/test_idle_watchdog.py",
-                "tests/test_issues_cleanup.py",
-                "tests/test_kernel_auto_merge.py",
-                "tests/test_merge_summary.py",
-                "tests/test_progress_check.py",
-                "tests/test_publish.py",
-                "tests/test_publish_stagnation.py",
-                "tests/test_resume_publish.py",
-                "tests/test_safe_exit.py",
-                "tests/test_target_register.py",
-            ),
-        )
-        self.assertEqual(len(core_298.allowed_paths or ()), 29)
 
         docs_22 = POLICIES["fah-docs-22"]
         self.assertTrue(docs_22.enabled)
