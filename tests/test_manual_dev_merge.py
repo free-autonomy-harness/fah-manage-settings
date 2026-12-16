@@ -563,6 +563,7 @@ class ManifestTest(unittest.TestCase):
                 "fah-console-31",
                 "fah-work-32",
                 "fah-manage-settings-44",
+                "fah-console-26",
             },
         )
         self.assertFalse(POLICIES["fah-shell-1"].enabled)
@@ -3072,6 +3073,25 @@ class ManifestTest(unittest.TestCase):
         )
         self.assertEqual(len(console27.allowed_paths or ()), 10)
 
+        console26 = POLICIES["fah-console-26"]
+        self.assertTrue(console26.enabled)
+        self.assertEqual(console26.repository, "free-autonomy-harness/fah-console")
+        self.assertEqual(console26.base_ref, "main")
+        self.assertEqual(console26.head_ref, "fix/keyvault-org-followup")
+        self.assertEqual(console26.pr, 26)
+        self.assertEqual(console26.native_checks, ("test",))
+        self.assertIsNone(console26.issue)
+        self.assertIsNone(console26.issue_repo)
+        self.assertEqual(
+            console26.allowed_paths,
+            (
+                "src/components/KeyVaultPanel.tsx",
+                "src/keyVault.test.ts",
+                "src/keyVault.ts",
+            ),
+        )
+        self.assertEqual(len(console26.allowed_paths or ()), 3)
+
         work31 = POLICIES["fah-work-31"]
         self.assertTrue(work31.enabled)
         self.assertEqual(work31.repository, "free-autonomy-harness/fah-work")
@@ -3223,7 +3243,6 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual(
             connection_3.allowed_paths,
             (
-                ".github/workflows/telegram.yml",
                 "README.md",
                 "connectors/telegram/module.yml",
                 "connectors/telegram/send.py",
@@ -3252,7 +3271,7 @@ class ManifestTest(unittest.TestCase):
                 "tests/test_repository_dispatch.py",
             ),
         )
-        self.assertEqual(len(connection_3.allowed_paths or ()), 27)
+        self.assertEqual(len(connection_3.allowed_paths or ()), 26)
 
         docs_22 = POLICIES["fah-docs-22"]
         self.assertTrue(docs_22.enabled)
