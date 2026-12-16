@@ -2917,6 +2917,21 @@ channels:
       - architecture/architecture.md
       - runbooks/operator-runbook.md
 
+  fah-work-35:
+    enabled: true
+    repository: free-autonomy-harness/fah-work
+    base_ref: main
+    head_ref: feat/testuser-c
+    pr: 35
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - scripts/test_user.py
+      - scripts/test_user_requests.py
+      - tests/test_test_user.py
+      - tests/test_test_user_requests.py
+
   fah-docs-24:
     enabled: true
     repository: free-autonomy-harness/fah-docs

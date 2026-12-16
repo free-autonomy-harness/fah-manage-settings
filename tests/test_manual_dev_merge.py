@@ -589,6 +589,7 @@ class ManifestTest(unittest.TestCase):
                 "core-268",
                 "fah-manage-settings-42",
                 "fah-docs-24",
+                "fah-work-35",
             },
         )
         self.assertFalse(POLICIES["fah-shell-1"].enabled)
@@ -3716,6 +3717,26 @@ class ManifestTest(unittest.TestCase):
             ),
         )
         self.assertEqual(len(docs_24.allowed_paths or ()), 2)
+
+        work_35 = POLICIES["fah-work-35"]
+        self.assertTrue(work_35.enabled)
+        self.assertEqual(work_35.repository, "free-autonomy-harness/fah-work")
+        self.assertEqual(work_35.base_ref, "main")
+        self.assertEqual(work_35.head_ref, "feat/testuser-c")
+        self.assertEqual(work_35.pr, 35)
+        self.assertEqual(work_35.native_checks, ("test",))
+        self.assertIsNone(work_35.issue)
+        self.assertIsNone(work_35.issue_repo)
+        self.assertEqual(
+            work_35.allowed_paths,
+            (
+                "scripts/test_user.py",
+                "scripts/test_user_requests.py",
+                "tests/test_test_user.py",
+                "tests/test_test_user_requests.py",
+            ),
+        )
+        self.assertEqual(len(work_35.allowed_paths or ()), 4)
 
         core_302 = POLICIES["core-302"]
         self.assertTrue(core_302.enabled)
