@@ -539,6 +539,9 @@ class ManifestTest(unittest.TestCase):
                 "fah-manage-settings-40",
                 "fah-docs-20",
                 "fah-manage-settings-33",
+                "fah-shell-ab-compare-c6",
+                "core-283",
+                "fah-manage-settings-34",
             },
         )
         self.assertFalse(POLICIES["fah-shell-1"].enabled)
@@ -2911,6 +2914,63 @@ class ManifestTest(unittest.TestCase):
         self.assertIsNone(policy_self33.issue_repo)
         self.assertEqual(
             policy_self33.allowed_paths,
+            ("manual-dev-channels.yml", "tests/test_manual_dev_merge.py"),
+        )
+
+        shell_ab_c6 = POLICIES["fah-shell-ab-compare-c6"]
+        self.assertTrue(shell_ab_c6.enabled)
+        self.assertEqual(shell_ab_c6.repository, "free-autonomy-harness/fah-shell")
+        self.assertEqual(shell_ab_c6.base_ref, "main")
+        self.assertEqual(shell_ab_c6.head_ref, "feat/ab-compare-c6")
+        self.assertEqual(shell_ab_c6.pr, 19)
+        self.assertEqual(shell_ab_c6.native_checks, ("unit",))
+        self.assertIsNone(shell_ab_c6.issue)
+        self.assertIsNone(shell_ab_c6.issue_repo)
+        self.assertEqual(
+            shell_ab_c6.allowed_paths,
+            (
+                "README.md",
+                "scripts/ab_compare.py",
+                "tests/test_ab_compare.py",
+            ),
+        )
+        self.assertEqual(len(shell_ab_c6.allowed_paths or ()), 3)
+
+        core283 = POLICIES["core-283"]
+        self.assertTrue(core283.enabled)
+        self.assertEqual(core283.repository, "free-autonomy-harness/fah-core")
+        self.assertEqual(core283.base_ref, "main")
+        self.assertEqual(core283.head_ref, "prep/core-lessons-removal-final")
+        self.assertEqual(core283.pr, 283)
+        self.assertEqual(core283.native_checks, ("test",))
+        self.assertIsNone(core283.issue)
+        self.assertIsNone(core283.issue_repo)
+        self.assertEqual(
+            core283.allowed_paths,
+            (
+                ".github/workflows/lessons.yml",
+                "memory/draft.json",
+                "scripts/harness_edit.py",
+                "scripts/publish_lessons.py",
+                "tests/test_lessons.py",
+            ),
+        )
+        self.assertEqual(len(core283.allowed_paths or ()), 5)
+
+        policy_self34 = POLICIES["fah-manage-settings-34"]
+        self.assertTrue(policy_self34.enabled)
+        self.assertEqual(
+            policy_self34.repository,
+            "free-autonomy-harness/fah-manage-settings",
+        )
+        self.assertEqual(policy_self34.base_ref, "main")
+        self.assertEqual(policy_self34.head_ref, "chore/policy-batch11-channels")
+        self.assertEqual(policy_self34.pr, 34)
+        self.assertEqual(policy_self34.native_checks, ("test",))
+        self.assertIsNone(policy_self34.issue)
+        self.assertIsNone(policy_self34.issue_repo)
+        self.assertEqual(
+            policy_self34.allowed_paths,
             ("manual-dev-channels.yml", "tests/test_manual_dev_merge.py"),
         )
 
