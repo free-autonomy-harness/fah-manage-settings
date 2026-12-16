@@ -16,6 +16,7 @@ import sys
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
+from dataclasses import replace
 from pathlib import Path
 from unittest import mock
 from urllib.parse import parse_qs, unquote, urlparse
@@ -54,6 +55,12 @@ TEST_POLICY = mdm.ChannelPolicy(
     issue_repo=None,
     allowed_paths=None,
 )
+
+
+def _enabled_fixture(policy: mdm.ChannelPolicy) -> mdm.ChannelPolicy:
+    """Manifest entry as a behaviour-test fixture, independent of its
+    enabled state in the frozen manifest (same principle as TEST_POLICY)."""
+    return replace(policy, enabled=True)
 
 
 def native_run(name: str = "unit", **overrides: object) -> dict:
@@ -580,6 +587,7 @@ class ManifestTest(unittest.TestCase):
                 "fah-work-34",
                 "fah-manage-settings-52",
                 "core-268",
+                "fah-manage-settings-42",
             },
         )
         self.assertFalse(POLICIES["fah-shell-1"].enabled)
@@ -1176,7 +1184,7 @@ class ManifestTest(unittest.TestCase):
         )
 
         core248 = POLICIES["core-248"]
-        self.assertTrue(core248.enabled)
+        self.assertFalse(core248.enabled)
         self.assertEqual(core248.repository, "free-autonomy-harness/fah-core")
         self.assertEqual(core248.base_ref, "main")
         self.assertEqual(core248.head_ref, "fix/oauth-target-manifest")
@@ -1194,7 +1202,7 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual(len(core248.allowed_paths or ()), 2)
 
         core249 = POLICIES["core-249"]
-        self.assertTrue(core249.enabled)
+        self.assertFalse(core249.enabled)
         self.assertEqual(core249.repository, "free-autonomy-harness/fah-core")
         self.assertEqual(core249.base_ref, "main")
         self.assertEqual(core249.head_ref, "fix/chronicle-v2-gaps")
@@ -1214,7 +1222,7 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual(len(core249.allowed_paths or ()), 4)
 
         core250 = POLICIES["core-250"]
-        self.assertTrue(core250.enabled)
+        self.assertFalse(core250.enabled)
         self.assertEqual(core250.repository, "free-autonomy-harness/fah-core")
         self.assertEqual(core250.base_ref, "main")
         self.assertEqual(core250.head_ref, "fix/giveup-terminal-guards")
@@ -1251,7 +1259,7 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual(len(core250.allowed_paths or ()), 21)
 
         core251 = POLICIES["core-251"]
-        self.assertTrue(core251.enabled)
+        self.assertFalse(core251.enabled)
         self.assertEqual(core251.repository, "free-autonomy-harness/fah-core")
         self.assertEqual(core251.base_ref, "main")
         self.assertEqual(core251.head_ref, "docs/chronicle-canonical-url")
@@ -1271,7 +1279,7 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual(len(core251.allowed_paths or ()), 4)
 
         core252 = POLICIES["core-252"]
-        self.assertTrue(core252.enabled)
+        self.assertFalse(core252.enabled)
         self.assertEqual(core252.repository, "free-autonomy-harness/fah-core")
         self.assertEqual(core252.base_ref, "main")
         self.assertEqual(core252.head_ref, "fix/chronicle-robustness")
@@ -1347,7 +1355,7 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual(len(core255.allowed_paths or ()), 2)
 
         core256 = POLICIES["core-256"]
-        self.assertTrue(core256.enabled)
+        self.assertFalse(core256.enabled)
         self.assertEqual(core256.repository, "free-autonomy-harness/fah-core")
         self.assertEqual(core256.base_ref, "main")
         self.assertEqual(core256.head_ref, "feat/targets-work-manifest")
@@ -1365,7 +1373,7 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual(len(core256.allowed_paths or ()), 2)
 
         core257 = POLICIES["core-257"]
-        self.assertTrue(core257.enabled)
+        self.assertFalse(core257.enabled)
         self.assertEqual(core257.repository, "free-autonomy-harness/fah-core")
         self.assertEqual(core257.base_ref, "main")
         self.assertEqual(core257.head_ref, "fix/intake-targeted-issues")
@@ -1391,7 +1399,7 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual(len(core257.allowed_paths or ()), 10)
 
         core258 = POLICIES["core-258"]
-        self.assertTrue(core258.enabled)
+        self.assertFalse(core258.enabled)
         self.assertEqual(core258.repository, "free-autonomy-harness/fah-core")
         self.assertEqual(core258.base_ref, "main")
         self.assertEqual(core258.head_ref, "prep/rename-fah-names")
@@ -1454,7 +1462,7 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual(len(core258.allowed_paths or ()), 47)
 
         fahdocs14 = POLICIES["fah-docs-14"]
-        self.assertTrue(fahdocs14.enabled)
+        self.assertFalse(fahdocs14.enabled)
         self.assertEqual(fahdocs14.repository, "free-autonomy-harness/fah-docs")
         self.assertEqual(fahdocs14.base_ref, "main")
         self.assertEqual(fahdocs14.head_ref, "docs/capabilities-sync-c1-c4")
@@ -1484,7 +1492,7 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual(len(fahdocs15.allowed_paths or ()), 1)
 
         fahverify10 = POLICIES["fah-verify-10"]
-        self.assertTrue(fahverify10.enabled)
+        self.assertFalse(fahverify10.enabled)
         self.assertEqual(fahverify10.repository, "free-autonomy-harness/fah-verify")
         self.assertEqual(fahverify10.base_ref, "main")
         self.assertEqual(fahverify10.head_ref, "fix/qualitative-gate-main")
@@ -1529,7 +1537,7 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual(len(fahverify11.allowed_paths or ()), 7)
 
         harnesswork13 = POLICIES["harness-work-13"]
-        self.assertTrue(harnesswork13.enabled)
+        self.assertFalse(harnesswork13.enabled)
         self.assertEqual(harnesswork13.repository, "free-autonomy-harness/fah-work")
         self.assertEqual(harnesswork13.base_ref, "main")
         self.assertEqual(harnesswork13.head_ref, "fix/test-user-ledger-parent-final")
@@ -1548,7 +1556,7 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual(len(harnesswork13.allowed_paths or ()), 3)
 
         harnesswork14 = POLICIES["harness-work-14"]
-        self.assertTrue(harnesswork14.enabled)
+        self.assertFalse(harnesswork14.enabled)
         self.assertEqual(harnesswork14.repository, "free-autonomy-harness/fah-work")
         self.assertEqual(harnesswork14.base_ref, "main")
         self.assertEqual(harnesswork14.head_ref, "fix/role-models-savant-muse")
@@ -1568,7 +1576,7 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual(len(harnesswork14.allowed_paths or ()), 4)
 
         harnesswork15 = POLICIES["harness-work-15"]
-        self.assertTrue(harnesswork15.enabled)
+        self.assertFalse(harnesswork15.enabled)
         self.assertEqual(harnesswork15.repository, "free-autonomy-harness/fah-work")
         self.assertEqual(harnesswork15.base_ref, "main")
         self.assertEqual(harnesswork15.head_ref, "fix/retire-testuser-project-card")
@@ -1716,7 +1724,7 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual(len(core263.allowed_paths or ()), 5)
 
         harnesswork16 = POLICIES["harness-work-16"]
-        self.assertTrue(harnesswork16.enabled)
+        self.assertFalse(harnesswork16.enabled)
         self.assertEqual(harnesswork16.repository, "free-autonomy-harness/fah-work")
         self.assertEqual(harnesswork16.base_ref, "main")
         self.assertEqual(harnesswork16.head_ref, "fix/lessons-extract-repoint")
@@ -1736,7 +1744,7 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual(len(harnesswork16.allowed_paths or ()), 4)
 
         harnesswork17 = POLICIES["harness-work-17"]
-        self.assertTrue(harnesswork17.enabled)
+        self.assertFalse(harnesswork17.enabled)
         self.assertEqual(harnesswork17.repository, "free-autonomy-harness/fah-work")
         self.assertEqual(harnesswork17.base_ref, "main")
         self.assertEqual(harnesswork17.head_ref, "feat/memory-mode-full")
@@ -1757,7 +1765,7 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual(len(harnesswork17.allowed_paths or ()), 5)
 
         fahshell13 = POLICIES["fah-shell-13"]
-        self.assertTrue(fahshell13.enabled)
+        self.assertFalse(fahshell13.enabled)
         self.assertEqual(fahshell13.repository, "free-autonomy-harness/fah-shell")
         self.assertEqual(fahshell13.base_ref, "main")
         self.assertEqual(fahshell13.head_ref, "feat/bench-m1-offline")
@@ -1799,7 +1807,7 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual(len(console18.allowed_paths or ()), 2)
 
         console19 = POLICIES["harness-console-19"]
-        self.assertTrue(console19.enabled)
+        self.assertFalse(console19.enabled)
         self.assertEqual(
             console19.repository, "free-autonomy-harness/fah-console"
         )
@@ -1837,7 +1845,7 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual(len(manage15.allowed_paths or ()), 6)
 
         manage17 = POLICIES["fah-manage-settings-17"]
-        self.assertTrue(manage17.enabled)
+        self.assertFalse(manage17.enabled)
         self.assertEqual(
             manage17.repository, "free-autonomy-harness/fah-manage-settings"
         )
@@ -1859,7 +1867,7 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual(len(manage17.allowed_paths or ()), 4)
 
         policy_self20 = POLICIES["fah-manage-settings-20"]
-        self.assertTrue(policy_self20.enabled)
+        self.assertFalse(policy_self20.enabled)
         self.assertEqual(
             policy_self20.repository,
             "free-autonomy-harness/fah-manage-settings",
@@ -1876,7 +1884,7 @@ class ManifestTest(unittest.TestCase):
         )
 
         policy_self21 = POLICIES["fah-manage-settings-21"]
-        self.assertTrue(policy_self21.enabled)
+        self.assertFalse(policy_self21.enabled)
         self.assertEqual(
             policy_self21.repository,
             "free-autonomy-harness/fah-manage-settings",
@@ -1893,7 +1901,7 @@ class ManifestTest(unittest.TestCase):
         )
 
         manage23 = POLICIES["fah-manage-settings-23"]
-        self.assertTrue(manage23.enabled)
+        self.assertFalse(manage23.enabled)
         self.assertEqual(
             manage23.repository,
             "free-autonomy-harness/fah-manage-settings",
@@ -1933,7 +1941,7 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual(len(manage23.allowed_paths or ()), 21)
 
         policy_self24 = POLICIES["fah-manage-settings-24"]
-        self.assertTrue(policy_self24.enabled)
+        self.assertFalse(policy_self24.enabled)
         self.assertEqual(
             policy_self24.repository,
             "free-autonomy-harness/fah-manage-settings",
@@ -1950,7 +1958,7 @@ class ManifestTest(unittest.TestCase):
         )
 
         policy_self22 = POLICIES["fah-manage-settings-22"]
-        self.assertTrue(policy_self22.enabled)
+        self.assertFalse(policy_self22.enabled)
         self.assertEqual(
             policy_self22.repository,
             "free-autonomy-harness/fah-manage-settings",
@@ -1967,7 +1975,7 @@ class ManifestTest(unittest.TestCase):
         )
 
         fahdocs17 = POLICIES["fah-docs-17"]
-        self.assertTrue(fahdocs17.enabled)
+        self.assertFalse(fahdocs17.enabled)
         self.assertEqual(fahdocs17.repository, "free-autonomy-harness/fah-docs")
         self.assertEqual(fahdocs17.base_ref, "main")
         self.assertEqual(fahdocs17.head_ref, "split2/c7-final")
@@ -1989,7 +1997,7 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual(len(fahdocs17.allowed_paths or ()), 6)
 
         oauth4 = POLICIES["oauth-worker-tool-4"]
-        self.assertTrue(oauth4.enabled)
+        self.assertFalse(oauth4.enabled)
         self.assertEqual(
             oauth4.repository, "free-autonomy-harness/oauth-worker-tool"
         )
@@ -2009,7 +2017,7 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual(len(oauth4.allowed_paths or ()), 2)
 
         fahshell17 = POLICIES["fah-shell-17"]
-        self.assertTrue(fahshell17.enabled)
+        self.assertFalse(fahshell17.enabled)
         self.assertEqual(fahshell17.repository, "free-autonomy-harness/fah-shell")
         self.assertEqual(fahshell17.base_ref, "main")
         self.assertEqual(fahshell17.head_ref, "chore/rename-fah-refs")
@@ -2034,7 +2042,7 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual(len(fahshell17.allowed_paths or ()), 9)
 
         fahconnection6 = POLICIES["fah-connection-6"]
-        self.assertTrue(fahconnection6.enabled)
+        self.assertFalse(fahconnection6.enabled)
         self.assertEqual(
             fahconnection6.repository, "free-autonomy-harness/fah-connection"
         )
@@ -2051,7 +2059,7 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual(len(fahconnection6.allowed_paths or ()), 1)
 
         fahwork23 = POLICIES["fah-work-23"]
-        self.assertTrue(fahwork23.enabled)
+        self.assertFalse(fahwork23.enabled)
         self.assertEqual(fahwork23.repository, "free-autonomy-harness/fah-work")
         self.assertEqual(fahwork23.base_ref, "main")
         self.assertEqual(fahwork23.head_ref, "chore/rename-fah-refs")
@@ -2079,7 +2087,7 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual(len(fahwork23.allowed_paths or ()), 12)
 
         fahverify13 = POLICIES["fah-verify-13"]
-        self.assertTrue(fahverify13.enabled)
+        self.assertFalse(fahverify13.enabled)
         self.assertEqual(fahverify13.repository, "free-autonomy-harness/fah-verify")
         self.assertEqual(fahverify13.base_ref, "main")
         self.assertEqual(fahverify13.head_ref, "chore/rename-fah-refs")
@@ -2107,7 +2115,7 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual(len(fahverify13.allowed_paths or ()), 12)
 
         policy_self26 = POLICIES["fah-manage-settings-26"]
-        self.assertTrue(policy_self26.enabled)
+        self.assertFalse(policy_self26.enabled)
         self.assertEqual(
             policy_self26.repository,
             "free-autonomy-harness/fah-manage-settings",
@@ -2124,7 +2132,7 @@ class ManifestTest(unittest.TestCase):
         )
 
         fahconsole21 = POLICIES["fah-console-21"]
-        self.assertTrue(fahconsole21.enabled)
+        self.assertFalse(fahconsole21.enabled)
         self.assertEqual(
             fahconsole21.repository, "free-autonomy-harness/fah-console"
         )
@@ -2189,7 +2197,7 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual(len(fahconsole21.allowed_paths or ()), 47)
 
         coredocs277 = POLICIES["core-docs-277"]
-        self.assertTrue(coredocs277.enabled)
+        self.assertFalse(coredocs277.enabled)
         self.assertEqual(coredocs277.repository, "free-autonomy-harness/fah-core")
         self.assertEqual(coredocs277.base_ref, "main")
         self.assertEqual(coredocs277.head_ref, "docs/rename-fah-console")
@@ -2207,7 +2215,7 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual(len(coredocs277.allowed_paths or ()), 2)
 
         manage25 = POLICIES["fah-manage-settings-25"]
-        self.assertTrue(manage25.enabled)
+        self.assertFalse(manage25.enabled)
         self.assertEqual(
             manage25.repository, "free-autonomy-harness/fah-manage-settings"
         )
@@ -2227,7 +2235,7 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual(len(manage25.allowed_paths or ()), 2)
 
         manage27 = POLICIES["fah-manage-settings-27"]
-        self.assertTrue(manage27.enabled)
+        self.assertFalse(manage27.enabled)
         self.assertEqual(
             manage27.repository, "free-autonomy-harness/fah-manage-settings"
         )
@@ -2266,7 +2274,7 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual(len(fahwork24egress.allowed_paths or ()), 2)
 
         fahdocs19 = POLICIES["fah-docs-19"]
-        self.assertTrue(fahdocs19.enabled)
+        self.assertFalse(fahdocs19.enabled)
         self.assertEqual(fahdocs19.repository, "free-autonomy-harness/fah-docs")
         self.assertEqual(fahdocs19.base_ref, "main")
         self.assertEqual(fahdocs19.head_ref, "chore/rename-fah-refs")
@@ -2288,7 +2296,7 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual(len(fahdocs19.allowed_paths or ()), 6)
 
         policy_self28 = POLICIES["fah-manage-settings-28"]
-        self.assertTrue(policy_self28.enabled)
+        self.assertFalse(policy_self28.enabled)
         self.assertEqual(
             policy_self28.repository,
             "free-autonomy-harness/fah-manage-settings",
@@ -2415,7 +2423,7 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual(len(fahshell15.allowed_paths or ()), 6)
 
         policy_self29 = POLICIES["fah-manage-settings-29"]
-        self.assertTrue(policy_self29.enabled)
+        self.assertFalse(policy_self29.enabled)
         self.assertEqual(
             policy_self29.repository,
             "free-autonomy-harness/fah-manage-settings",
@@ -2485,7 +2493,7 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual(len(core276.allowed_paths or ()), 10)
 
         policy_self30 = POLICIES["fah-manage-settings-30"]
-        self.assertTrue(policy_self30.enabled)
+        self.assertFalse(policy_self30.enabled)
         self.assertEqual(
             policy_self30.repository,
             "free-autonomy-harness/fah-manage-settings",
@@ -2502,7 +2510,7 @@ class ManifestTest(unittest.TestCase):
         )
 
         console22 = POLICIES["fah-console-22"]
-        self.assertTrue(console22.enabled)
+        self.assertFalse(console22.enabled)
         self.assertEqual(console22.repository, "free-autonomy-harness/fah-console")
         self.assertEqual(console22.base_ref, "main")
         self.assertEqual(console22.head_ref, "feat/console-ux-p65")
@@ -2548,7 +2556,7 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual(len(shell18.allowed_paths or ()), 3)
 
         work25 = POLICIES["fah-work-25-w1"]
-        self.assertTrue(work25.enabled)
+        self.assertFalse(work25.enabled)
         self.assertEqual(work25.repository, "free-autonomy-harness/fah-work")
         self.assertEqual(work25.base_ref, "main")
         self.assertEqual(work25.head_ref, "fix/lessons-extract-no-publish")
@@ -2567,7 +2575,7 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual(len(work25.allowed_paths or ()), 3)
 
         work26 = POLICIES["fah-work-26-testuser"]
-        self.assertTrue(work26.enabled)
+        self.assertFalse(work26.enabled)
         self.assertEqual(work26.repository, "free-autonomy-harness/fah-work")
         self.assertEqual(work26.base_ref, "main")
         self.assertEqual(work26.head_ref, "test/testuser-ledger-regression")
@@ -2586,7 +2594,7 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual(len(work26.allowed_paths or ()), 3)
 
         policy_self31 = POLICIES["fah-manage-settings-31"]
-        self.assertTrue(policy_self31.enabled)
+        self.assertFalse(policy_self31.enabled)
         self.assertEqual(
             policy_self31.repository,
             "free-autonomy-harness/fah-manage-settings",
@@ -2652,7 +2660,7 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual(len(core282.allowed_paths or ()), 13)
 
         verify14 = POLICIES["fah-verify-14"]
-        self.assertTrue(verify14.enabled)
+        self.assertFalse(verify14.enabled)
         self.assertEqual(verify14.repository, "free-autonomy-harness/fah-verify")
         self.assertEqual(verify14.base_ref, "main")
         self.assertEqual(verify14.head_ref, "fix/meta-review-5xx-retry")
@@ -2670,7 +2678,7 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual(len(verify14.allowed_paths or ()), 2)
 
         policy_self32 = POLICIES["fah-manage-settings-32"]
-        self.assertTrue(policy_self32.enabled)
+        self.assertFalse(policy_self32.enabled)
         self.assertEqual(
             policy_self32.repository,
             "free-autonomy-harness/fah-manage-settings",
@@ -2687,7 +2695,7 @@ class ManifestTest(unittest.TestCase):
         )
 
         verify15 = POLICIES["fah-verify-15"]
-        self.assertTrue(verify15.enabled)
+        self.assertFalse(verify15.enabled)
         self.assertEqual(verify15.repository, "free-autonomy-harness/fah-verify")
         self.assertEqual(verify15.base_ref, "main")
         self.assertEqual(verify15.head_ref, "fix/meta-review-diff-limit")
@@ -2707,7 +2715,7 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual(len(verify15.allowed_paths or ()), 4)
 
         policy_self35 = POLICIES["fah-manage-settings-35"]
-        self.assertTrue(policy_self35.enabled)
+        self.assertFalse(policy_self35.enabled)
         self.assertEqual(
             policy_self35.repository,
             "free-autonomy-harness/fah-manage-settings",
@@ -2724,7 +2732,7 @@ class ManifestTest(unittest.TestCase):
         )
 
         core285 = POLICIES["core-285"]
-        self.assertTrue(core285.enabled)
+        self.assertFalse(core285.enabled)
         self.assertEqual(core285.repository, "free-autonomy-harness/fah-core")
         self.assertEqual(core285.base_ref, "main")
         self.assertEqual(core285.head_ref, "fix/stale-active-reconcile")
@@ -2764,7 +2772,7 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual(len(work29.allowed_paths or ()), 5)
 
         console23 = POLICIES["fah-console-23"]
-        self.assertTrue(console23.enabled)
+        self.assertFalse(console23.enabled)
         self.assertEqual(console23.repository, "free-autonomy-harness/fah-console")
         self.assertEqual(console23.base_ref, "main")
         self.assertEqual(console23.head_ref, "fix/runbook-secrets-repo")
@@ -2784,7 +2792,7 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual(len(console23.allowed_paths or ()), 4)
 
         oauth5 = POLICIES["oauth-worker-tool-5"]
-        self.assertTrue(oauth5.enabled)
+        self.assertFalse(oauth5.enabled)
         self.assertEqual(oauth5.repository, "free-autonomy-harness/oauth-worker-tool")
         self.assertEqual(oauth5.base_ref, "main")
         self.assertEqual(oauth5.head_ref, "fix/allowed-origin-production")
@@ -2803,7 +2811,7 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual(len(oauth5.allowed_paths or ()), 3)
 
         policy_self36 = POLICIES["fah-manage-settings-36"]
-        self.assertTrue(policy_self36.enabled)
+        self.assertFalse(policy_self36.enabled)
         self.assertEqual(
             policy_self36.repository,
             "free-autonomy-harness/fah-manage-settings",
@@ -2820,7 +2828,7 @@ class ManifestTest(unittest.TestCase):
         )
 
         oauth6 = POLICIES["oauth-worker-tool-6"]
-        self.assertTrue(oauth6.enabled)
+        self.assertFalse(oauth6.enabled)
         self.assertEqual(oauth6.repository, "free-autonomy-harness/oauth-worker-tool")
         self.assertEqual(oauth6.base_ref, "main")
         self.assertEqual(oauth6.head_ref, "fix/exchange-input-hardening")
@@ -2875,7 +2883,7 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual(len(work30.allowed_paths or ()), 8)
 
         policy_self39 = POLICIES["fah-manage-settings-39"]
-        self.assertTrue(policy_self39.enabled)
+        self.assertFalse(policy_self39.enabled)
         self.assertEqual(
             policy_self39.repository,
             "free-autonomy-harness/fah-manage-settings",
@@ -2894,7 +2902,7 @@ class ManifestTest(unittest.TestCase):
         )
 
         fahdocs16 = POLICIES["fah-docs-16"]
-        self.assertTrue(fahdocs16.enabled)
+        self.assertFalse(fahdocs16.enabled)
         self.assertEqual(fahdocs16.repository, "free-autonomy-harness/fah-docs")
         self.assertEqual(fahdocs16.base_ref, "main")
         self.assertEqual(fahdocs16.head_ref, "docs/freellmapi-runbook")
@@ -2909,7 +2917,7 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual(len(fahdocs16.allowed_paths or ()), 1)
 
         fahdocs18 = POLICIES["fah-docs-18"]
-        self.assertTrue(fahdocs18.enabled)
+        self.assertFalse(fahdocs18.enabled)
         self.assertEqual(fahdocs18.repository, "free-autonomy-harness/fah-docs")
         self.assertEqual(fahdocs18.base_ref, "main")
         self.assertEqual(fahdocs18.head_ref, "docs/module-author-guide")
@@ -2924,7 +2932,7 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual(len(fahdocs18.allowed_paths or ()), 1)
 
         policy_self40 = POLICIES["fah-manage-settings-40"]
-        self.assertTrue(policy_self40.enabled)
+        self.assertFalse(policy_self40.enabled)
         self.assertEqual(
             policy_self40.repository,
             "free-autonomy-harness/fah-manage-settings",
@@ -3265,6 +3273,25 @@ class ManifestTest(unittest.TestCase):
             policy_self43.allowed_paths,
             ("manual-dev-channels.yml", "tests/test_manual_dev_merge.py"),
         )
+        policy_self42 = POLICIES["fah-manage-settings-42"]
+        self.assertTrue(policy_self42.enabled)
+        self.assertEqual(
+            policy_self42.repository,
+            "free-autonomy-harness/fah-manage-settings",
+        )
+        self.assertEqual(policy_self42.base_ref, "main")
+        self.assertEqual(
+            policy_self42.head_ref, "chore/policy-cleanup-disable-merged"
+        )
+        self.assertEqual(policy_self42.pr, 42)
+        self.assertEqual(policy_self42.native_checks, ("test",))
+        self.assertIsNone(policy_self42.issue)
+        self.assertIsNone(policy_self42.issue_repo)
+        self.assertEqual(
+            policy_self42.allowed_paths,
+            ("manual-dev-channels.yml", "tests/test_manual_dev_merge.py"),
+        )
+        self.assertEqual(len(policy_self42.allowed_paths or ()), 2)
 
         connection_3 = POLICIES["fah-connection-3"]
         self.assertTrue(connection_3.enabled)
@@ -3922,7 +3949,7 @@ class HappyPathTest(unittest.TestCase):
         self.assertEqual(gh.labels, [])
 
     def test_manual_channel_dispatch_payload_has_issue_context(self) -> None:
-        policy = POLICIES["core-239"]
+        policy = _enabled_fixture(POLICIES["core-239"])
         gh = FakeGH(
             policy=policy,
             files=list(policy.allowed_paths or []),
@@ -3963,7 +3990,7 @@ class HappyPathTest(unittest.TestCase):
 
 class IssueLessContextTest(unittest.TestCase):
     def test_issue_less_channel_requires_nonempty_title_and_body(self) -> None:
-        policy = POLICIES["core-248"]
+        policy = _enabled_fixture(POLICIES["core-248"])
         for kwargs in ({"title": ""}, {"body": ""}, {"title": " ", "body": " "}):
             with self.subTest(kwargs=kwargs):
                 gh = FakeGH(
@@ -3978,7 +4005,7 @@ class IssueLessContextTest(unittest.TestCase):
                 self.assertEqual(gh.merge_calls, [])
 
     def test_issue_less_self_contained_pr_is_reviewed_without_issue(self) -> None:
-        policy = POLICIES["core-248"]
+        policy = _enabled_fixture(POLICIES["core-248"])
         gh = FakeGH(
             policy=policy,
             files=list(policy.allowed_paths or []),
@@ -3994,7 +4021,7 @@ class IssueLessContextTest(unittest.TestCase):
         self.assertNotIn("issue_number", client)
 
     def test_issue_backed_channel_does_not_require_pr_body(self) -> None:
-        policy = POLICIES["core-239"]
+        policy = _enabled_fixture(POLICIES["core-239"])
         gh = FakeGH(
             policy=policy,
             body="",
@@ -4718,7 +4745,7 @@ class MainTest(unittest.TestCase):
         return rc, data
 
     def test_main_happy_path(self) -> None:
-        policy = POLICIES["core-239"]
+        policy = POLICIES["core-233"]
         gh = FakeGH(
             policy=policy,
             files=list(policy.allowed_paths or ()),
@@ -4727,7 +4754,7 @@ class MainTest(unittest.TestCase):
         rc, data = self._run(
             gh,
             [
-                "--channel-id", "core-239",
+                "--channel-id", "core-233",
                 "--expected-head-sha", HEAD_SHA,
                 "--reviewer-app-id", str(REVIEWER_APP_ID),
                 "--manage-app-id", str(MANAGE_APP_ID),
@@ -4738,7 +4765,7 @@ class MainTest(unittest.TestCase):
         self.assertTrue(data and data["merged"])
 
     def test_main_rejects_non_exact_sha_with_whitespace(self) -> None:
-        policy = POLICIES["core-239"]
+        policy = POLICIES["core-233"]
         rc, data = self._run(
             FakeGH(
                 policy=policy,
@@ -4746,7 +4773,7 @@ class MainTest(unittest.TestCase):
                 native_runs=[native_run("test")],
             ),
             [
-                "--channel-id", "core-239",
+                "--channel-id", "core-233",
                 "--expected-head-sha", f" {HEAD_SHA} ",
                 "--reviewer-app-id", str(REVIEWER_APP_ID),
                 "--manage-app-id", str(MANAGE_APP_ID),
