@@ -565,6 +565,8 @@ class ManifestTest(unittest.TestCase):
                 "fah-manage-settings-44",
                 "fah-console-26",
                 "fah-manage-settings-47",
+                "fah-shell-parity-docstring",
+                "fah-work-parity-sync",
             },
         )
         self.assertFalse(POLICIES["fah-shell-1"].enabled)
@@ -3534,6 +3536,39 @@ class ManifestTest(unittest.TestCase):
             policy_self47.allowed_paths,
             ("manual-dev-channels.yml", "tests/test_manual_dev_merge.py"),
         )
+
+        shell_parity = POLICIES["fah-shell-parity-docstring"]
+        self.assertTrue(shell_parity.enabled)
+        self.assertEqual(shell_parity.repository, "free-autonomy-harness/fah-shell")
+        self.assertEqual(shell_parity.base_ref, "main")
+        self.assertEqual(shell_parity.head_ref, "fix/structured-memory-docstring-fah")
+        self.assertEqual(shell_parity.pr, 20)
+        self.assertEqual(shell_parity.native_checks, ("unit",))
+        self.assertIsNone(shell_parity.issue)
+        self.assertIsNone(shell_parity.issue_repo)
+        self.assertEqual(
+            shell_parity.allowed_paths,
+            ("scripts/structured_memory.py",),
+        )
+        self.assertEqual(len(shell_parity.allowed_paths or ()), 1)
+
+        work_parity = POLICIES["fah-work-parity-sync"]
+        self.assertTrue(work_parity.enabled)
+        self.assertEqual(work_parity.repository, "free-autonomy-harness/fah-work")
+        self.assertEqual(work_parity.base_ref, "main")
+        self.assertEqual(work_parity.head_ref, "sync/structured-memory-parity")
+        self.assertEqual(work_parity.pr, 27)
+        self.assertEqual(work_parity.native_checks, ("test",))
+        self.assertIsNone(work_parity.issue)
+        self.assertIsNone(work_parity.issue_repo)
+        self.assertEqual(
+            work_parity.allowed_paths,
+            (
+                "scripts/structured_memory.py",
+                "tests/test_structured_memory_parity.py",
+            ),
+        )
+        self.assertEqual(len(work_parity.allowed_paths or ()), 2)
 
     def test_unknown_channel_is_rejected(self) -> None:
         with self.assertRaises(mdm.ManualDevMergeError):
