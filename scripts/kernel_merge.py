@@ -24,7 +24,15 @@
    (в репозитории настроек И в целевом репозитории; fail-closed на ошибке
    чтения);
 5. PR не трогает immune-пути ``manage-settings/`` и ``verify/`` (defense in
-   depth: kernel-PR физически не может изменить доверенный слой).
+   depth: kernel-PR физически не может изменить доверенный слой);
+6. terminal give-up: ни PR, ни связанная queue-issue не помечены лейблом
+   ``harness:give-up``. Проверяются PR-лейблы, явная issue (``--issue`` /
+   ``--issue-repo``) и issue из ветки ``harness/issue-<N>``; для
+   target-register явная issue приходит в dispatch payload. Проверка —
+   fail-closed (непрочитанные лейблы = отказ) и повторяется перед merge,
+   перед ``repository_dispatch meta-review`` после rebase и перед
+   повторным merge: лейбл, поставленный пока шли гейты, тоже останавливает
+   слияние. Это же покрывает strict target-register сценарий (п.3).
 
 Multi-file PR разрешены: kernel-правки по определению многофайловые. После
 rebase при неизменном содержимом diff (fingerprint added/removed строк) merge
@@ -98,6 +106,10 @@ DEFAULT_REVIEW_POLL_SECONDS = 15.0
 # снимаем явно: `Closes` в PR закрывает issue, но не приводит его label-состояние
 # к `harness:done`.
 DONE_ISSUE_LABEL = "harness:done"
+# Terminal-лейбл safe exit (#200): issue/PR с этим лейблом не мерджится и не
+# диспатчится дальше — агент осознанно сдался по нетранзиентной причине.
+GIVE_UP_LABEL = "harness:give-up"
+BRANCH_ISSUE_RE = re.compile(r"^harness/issue-(\d+)(?:-|$)")
 STALE_ISSUE_LABELS = (
     "harness:needs-approval",
     "harness:active",
@@ -153,6 +165,104 @@ def target_register_alias(pr: dict[str, Any]) -> str | None:
     ref = str((pr.get("head") or {}).get("ref") or "")
     match = TARGET_REGISTER_BRANCH_RE.fullmatch(ref)
     return match.group(1) if match else None
+
+
+def _has_give_up_label(raw_labels: Any) -> bool:
+    """Есть ли среди лейблов (dict со строкой ``name`` или голые строки) give-up."""
+    if not isinstance(raw_labels, list):
+        return False
+    wanted = GIVE_UP_LABEL.lower()
+    for item in raw_labels:
+        if isinstance(item, dict):
+            name = str(item.get("name") or "").strip().lower()
+        elif isinstance(item, str):
+            name = item.strip().lower()
+        else:
+            continue
+        if name == wanted:
+            return True
+    return False
+
+
+def branch_issue_number(pr: dict[str, Any]) -> int:
+    """Номер issue из ветки ``harness/issue-<N>...`` (0 — не task-ветка)."""
+    ref = str((pr.get("head") or {}).get("ref") or "")
+    match = BRANCH_ISSUE_RE.match(ref)
+    return int(match.group(1)) if match else 0
+
+
+def assert_not_given_up(
+    gh: Any,
+    repo: str,
+    pr_number: int,
+    *,
+    issue_number: int = 0,
+    issue_repo: str = "",
+) -> list[str]:
+    """Fail-closed: PR и связанные issue НЕ помечены ``harness:give-up``.
+
+    Перечитывает PR свежим GET (TOCTOU: лейбл могли поставить, пока шли
+    гейты/ожидание review). Связанные issue: явная ``issue_number`` (в
+    ``issue_repo`` или репозитории PR) и номер из ветки
+    ``harness/issue-<N>``. Любая ошибка чтения или неожиданный payload —
+    KernelMergeError: вызывающий обязан не мержить и не диспатчить.
+    Возвращает проверенные ссылки вида ``owner/repo#N``.
+    """
+    effective_repo = str(issue_repo or "").strip() or repo
+    if not VERIFY_REPO_RE.fullmatch(effective_repo):
+        raise KernelMergeError(
+            f"некорректный репозиторий issue {effective_repo!r} "
+            "(ожидается owner/repo) — merge запрещён (fail-closed)"
+        )
+    try:
+        pr = gh.get(f"/repos/{repo}/pulls/{pr_number}")
+    except Exception as exc:  # noqa: BLE001 — fail-closed при любой ошибке чтения
+        raise KernelMergeError(
+            f"terminal give-up: не удалось перечитать PR {repo}#{pr_number} "
+            f"для проверки лейблов ({exc}) — merge запрещён (fail-closed)"
+        ) from exc
+    if not isinstance(pr, dict):
+        raise KernelMergeError(
+            f"terminal give-up: GitHub вернул неожиданный payload PR "
+            f"{repo}#{pr_number} — merge запрещён (fail-closed)"
+        )
+    if not isinstance(pr.get("labels"), list):
+        raise KernelMergeError(
+            f"terminal give-up: GitHub вернул неожиданный payload PR "
+            f"{repo}#{pr_number} (нет списка labels) — "
+            "merge запрещён (fail-closed)"
+        )
+    if _has_give_up_label(pr.get("labels")):
+        raise KernelMergeError(
+            f"PR {repo}#{pr_number} помечен {GIVE_UP_LABEL!r} "
+            "(terminal give-up) — merge запрещён"
+        )
+    numbers: list[int] = []
+    for candidate in (int(issue_number or 0), branch_issue_number(pr)):
+        if candidate > 0 and candidate not in numbers:
+            numbers.append(candidate)
+    checked: list[str] = []
+    for number in numbers:
+        try:
+            issue = gh.get(f"/repos/{effective_repo}/issues/{number}")
+        except Exception as exc:  # noqa: BLE001 — fail-closed при любой ошибке чтения
+            raise KernelMergeError(
+                f"terminal give-up: не удалось прочитать лейблы issue "
+                f"{effective_repo}#{number} ({exc}) — merge запрещён (fail-closed)"
+            ) from exc
+        if not isinstance(issue, dict) or not isinstance(issue.get("labels"), list):
+            raise KernelMergeError(
+                f"terminal give-up: GitHub вернул неожиданный payload issue "
+                f"{effective_repo}#{number} (нет списка labels) — "
+                "merge запрещён (fail-closed)"
+            )
+        if _has_give_up_label(issue.get("labels")):
+            raise KernelMergeError(
+                f"issue {effective_repo}#{number} помечена {GIVE_UP_LABEL!r} "
+                "(terminal give-up) — merge запрещён"
+            )
+        checked.append(f"{effective_repo}#{number}")
+    return checked
 
 
 def check_target_register_files(files: list[str], alias: str) -> None:
@@ -562,6 +672,7 @@ def merge_kernel_pr(
     wait_seconds: float = 2400.0,
     poll_interval: float = 15.0,
     issue_number: int = 0,
+    issue_repo: str = "",
     notes: list[str] | None = None,
     verify_repo: str = DEFAULT_VERIFY_REPO,
     review_wait_seconds: float = DEFAULT_REVIEW_WAIT_SECONDS,
@@ -599,6 +710,12 @@ def merge_kernel_pr(
             f"stale dispatch: ожидался head {head_sha_hint[:12]}, "
             f"фактический {head_sha[:12]} — merge запрещён"
         )
+
+    # Гейт (f): terminal give-up — самым первым: сдавшаяся задача не
+    # тратит время на гейты и никуда не диспатчится дальше.
+    result["give_up_refs"] = assert_not_given_up(
+        gh, repo, pr_number, issue_number=issue_number, issue_repo=issue_repo
+    )
 
     # Гейт (d): kill switches — первыми, они останавливают merge при любых
     # остальных зелёных гейтах.
@@ -658,6 +775,12 @@ def merge_kernel_pr(
         comment_on_pr(gh, repo, pr_number, _comment_body(result["reason"], repo=repo, pr_number=pr_number))
         return result
 
+    # Свежий give-up непосредственно перед merge (TOCTOU): лейбл могли
+    # поставить, пока ждали зелёные гейты.
+    result["give_up_refs"] = assert_not_given_up(
+        gh, repo, pr_number, issue_number=issue_number, issue_repo=issue_repo
+    )
+
     pr = wait_until_mergeable(gh, repo, pr_number)
     mergeable_state = str(pr.get("mergeable_state") or "")
     result["mergeable_state"] = mergeable_state
@@ -708,6 +831,13 @@ def merge_kernel_pr(
                 result["reason"] = f"kill switch включился после rebase: {pause_source}"
                 comment_on_pr(gh, repo, pr_number, _comment_body(result["reason"], repo=repo, pr_number=pr_number))
                 return result
+            # Give-up после rebase: перед dispatch'ем свежего meta-review
+            # (и вообще перед любыми дальнейшими действиями) сдавшаяся
+            # задача останавливается — review для неё не запрашиваем.
+            result["give_up_refs"] = assert_not_given_up(
+                gh, repo, pr_number,
+                issue_number=issue_number, issue_repo=issue_repo,
+            )
             if diff_fingerprint(files_after) != fingerprint:
                 # Содержимое правки изменилось — старый вердикт неприменим.
                 # Автоматически запрашиваем свежий meta-review на новом head
@@ -761,6 +891,12 @@ def merge_kernel_pr(
                 result["reason"] = f"после rebase гейты не зелёные: {reason}"
                 comment_on_pr(gh, repo, pr_number, _comment_body(result["reason"], repo=repo, pr_number=pr_number))
                 return result
+            # Give-up непосредственно перед повторным merge (TOCTOU после
+            # rebase-гейтов и ожидания свежего review).
+            result["give_up_refs"] = assert_not_given_up(
+                gh, repo, pr_number,
+                issue_number=issue_number, issue_repo=issue_repo,
+            )
             result["head_sha"] = head_after
             data = merge_pr(
                 gh, repo, pr_number, head_sha=head_after, method=method,
@@ -858,6 +994,12 @@ def main(argv: list[str] | None = None) -> int:
         default=0,
         help="номер queue-issue для финализации после merge (0 = не финализировать)",
     )
+    parser.add_argument(
+        "--issue-repo",
+        default="",
+        help="owner/repo queue-issue (пусто = репозиторий PR); нужна для "
+             "проверки terminal-лейбла harness:give-up на связанной issue",
+    )
     parser.add_argument("--merge-method", default="squash", choices=["squash", "merge", "rebase"])
     parser.add_argument("--title", default="")
     parser.add_argument("--message", default="")
@@ -888,6 +1030,10 @@ def main(argv: list[str] | None = None) -> int:
     if args.repo not in ALLOWED_REPOS:
         parser.error(
             f"repo {args.repo!r} не входит в allow-list ({', '.join(sorted(ALLOWED_REPOS))})"
+        )
+    if args.issue_repo and not VERIFY_REPO_RE.fullmatch(args.issue_repo.strip()):
+        parser.error(
+            f"issue-repo {args.issue_repo!r} некорректен (ожидается owner/repo)"
         )
 
     try:
@@ -941,6 +1087,7 @@ def main(argv: list[str] | None = None) -> int:
             wait_seconds=args.wait_seconds,
             poll_interval=args.poll_interval,
             issue_number=args.issue,
+            issue_repo=args.issue_repo.strip(),
             notes=notes,
             verify_repo=args.verify_repo,
             review_wait_seconds=args.review_wait_seconds,

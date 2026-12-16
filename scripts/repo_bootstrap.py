@@ -34,6 +34,15 @@
   `harness-test-*`, оставшихся после упавшего смоука). Требует
   Administration: write.
 
+Terminal give-up (`--mode create`): если передан `--issue` (очередь в
+`--issue-repo`, по умолчанию `<org>/fah-core`), перед СОЗДАНИЕМ репо
+fail-closed проверяются лейблы этой issue — `harness:give-up` означает
+осознанный отказ задачи, и репозиторий не создаётся (и никакие настройки не
+применяются). Непрочитанные/неожиданные лейблы — тоже отказ. Режимы
+test/delete гард намеренно не применяют: смоук эфемерен и не связан с
+задачей, а delete — чистка сирот, которая должна работать и для сданных
+задач.
+
 Токен — env `GH_TOKEN` (App-токен из шага «Admin App token» workflow
 repo-new): нужны Administration: write (репо, лейблы, удаление) и
 Issues: write (создание issue). Переменные репо требуют отдельного
@@ -68,6 +77,11 @@ TEST_ISSUE_BODY = (
 TEST_DESCRIPTION = (
     "free-autonomy-harness: смоук-тест создания репо (удалится автоматически)"
 )
+
+# Terminal-лейбл safe exit (#200): queue-issue с этим лейблом не должна
+# порождать репозиторий (зеркальнo scripts/kernel_merge.py:GIVE_UP_LABEL).
+GIVE_UP_LABEL = "harness:give-up"
+DEFAULT_ISSUE_REPO_NAME = "fah-core"
 
 _TRUTHY = {"1", "true", "yes", "on", "y"}
 _FALSY = {"0", "false", "no", "off", "n", ""}
@@ -124,6 +138,19 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--private",
         default="false",
         help="true/false (mode=create; в workflow приходит строкой)",
+    )
+    parser.add_argument(
+        "--issue",
+        type=int,
+        default=0,
+        help="номер queue-issue задачи (mode=create): перед созданием "
+             "проверяется отсутствие лейбла harness:give-up; 0 = не проверять",
+    )
+    parser.add_argument(
+        "--issue-repo",
+        default="",
+        help="owner/repo queue-issue (пусто = <org>/fah-core; "
+             "имеет смысл только вместе с --issue)",
     )
     return parser.parse_args(argv)
 
@@ -355,6 +382,78 @@ def put_variable_soft(
         return f"skipped: {message[:120]}"
 
 
+def resolve_issue_ref(args: argparse.Namespace, org: str) -> tuple[str, int]:
+    """(issue_repo, issue_number) из аргументов; (…, 0) — issue не задана.
+
+    `--issue-repo` без `--issue` и отрицательный номер — BootstrapError:
+    молча игнорировать заданный репозиторий нельзя.
+    """
+    number = int(getattr(args, "issue", 0) or 0)
+    explicit_repo = str(getattr(args, "issue_repo", "") or "").strip()
+    if number < 0:
+        raise BootstrapError("--issue не может быть отрицательным")
+    if explicit_repo and not number:
+        raise BootstrapError("--issue-repo задан без --issue")
+    if explicit_repo and (
+        len(explicit_repo.split("/")) != 2 or not all(explicit_repo.split("/"))
+    ):
+        raise BootstrapError(
+            f"--issue-repo {explicit_repo!r} некорректен (ожидается owner/repo)"
+        )
+    repo = explicit_repo or f"{org}/{DEFAULT_ISSUE_REPO_NAME}"
+    return repo, number
+
+
+def _label_names(raw_labels: Any) -> list[str]:
+    names: list[str] = []
+    if not isinstance(raw_labels, list):
+        return names
+    for item in raw_labels:
+        if isinstance(item, dict):
+            name = str(item.get("name") or "").strip()
+        elif isinstance(item, str):
+            name = item.strip()
+        else:
+            continue
+        if name:
+            names.append(name)
+    return names
+
+
+def check_issue_not_given_up(gh: Any, issue_repo: str, issue_number: int) -> list[str]:
+    """Fail-closed: у queue-issue нет terminal-лейбла ``harness:give-up``.
+
+    Номер 0 — проверять нечего (возвращаем []). Любая ошибка чтения или
+    payload без списка labels — BootstrapError: создавать репо под задачу,
+    чьё состояние неизвестно, нельзя. Возвращает имена лейблов issue.
+    """
+    if not issue_number:
+        return []
+    path = f"/repos/{issue_repo}/issues/{issue_number}"
+    try:
+        getter = getattr(gh, "get", None)
+        issue = getter(path) if callable(getter) else gh.request("GET", path)
+    except Exception as exc:  # noqa: BLE001 — fail-closed при любой ошибке чтения
+        raise BootstrapError(
+            f"terminal give-up: не удалось прочитать лейблы issue "
+            f"{issue_repo}#{issue_number} ({str(exc)[:200]}) — fail-closed, "
+            "репозиторий не создаём"
+        ) from exc
+    if not isinstance(issue, dict) or not isinstance(issue.get("labels"), list):
+        raise BootstrapError(
+            f"terminal give-up: GitHub вернул неожиданный payload issue "
+            f"{issue_repo}#{issue_number} (нет списка labels) — fail-closed, "
+            "репозиторий не создаём"
+        )
+    names = _label_names(issue.get("labels"))
+    if GIVE_UP_LABEL.lower() in {name.lower() for name in names}:
+        raise BootstrapError(
+            f"issue {issue_repo}#{issue_number} помечена {GIVE_UP_LABEL!r} "
+            "(terminal give-up) — создание репозитория запрещено"
+        )
+    return names
+
+
 def run_test(
     args: argparse.Namespace, gh: Any, rn: Any, state: dict[str, Any]
 ) -> dict[str, Any]:
@@ -435,6 +534,12 @@ def run_create(
     перезаписываем); `repo_status` в результате — created/exists.
     """
     org = resolve_org(args)
+    # Terminal give-up — ДО создания репо и любых настроек: сдавшаяся
+    # задача не порождает репозиторий. Fail-closed на ошибке чтения.
+    issue_repo_ref, issue_number_ref = resolve_issue_ref(args, org)
+    if issue_number_ref:
+        check_issue_not_given_up(gh, issue_repo_ref, issue_number_ref)
+        state["give_up_checked_issue"] = f"{issue_repo_ref}#{issue_number_ref}"
     if not str(args.name or "").strip():
         raise BootstrapError("--name обязателен в --mode create")
     # #228: template только явный, без default; unknown/missing — fail-closed
@@ -611,6 +716,8 @@ def run_create(
         result["pages"] = applied["pages"]
     if homepage_result:
         result["homepage"] = homepage_result
+    if state.get("give_up_checked_issue"):
+        result["give_up_checked_issue"] = state["give_up_checked_issue"]
     return result
 
 

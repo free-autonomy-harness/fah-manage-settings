@@ -9,7 +9,11 @@ fah-core) мержится ТОЛЬКО когда все гейты зелён�
 - commit statuses `harness/verify` + `external/verify` = success и
   нативный check `test` = success;
 - kill switches HARNESS_META_EDIT_PAUSE / HARNESS_PAUSED не включены;
-- PR не трогает immune-пути manage-settings/ и verify/.
+- PR не трогает immune-пути manage-settings/ и verify/;
+- terminal give-up: ни PR, ни связанная issue (явная или из ветки
+  harness/issue-<N>) не помечены `harness:give-up` — проверка fail-closed
+  перед гейтами, перед merge, перед dispatch свежего meta-review после
+  rebase и перед повторным merge.
 
 После rebase при изменённом fingerprint'е diff мерджер сам dispatch'ит
 `meta-review` в fah-verify и ждёт свежий вердикт (fail-closed при
@@ -90,6 +94,10 @@ GOOD_STATUSES = [
 ]
 
 
+_PR_LABELS_DEFAULT = object()  # FakeGH строит labels из pr_labels сам
+_PR_LABELS_MISSING = object()  # в payload PR ключа labels нет вообще
+
+
 class FakeGH:
     """Подмена GitHub-клиента: PR, файлы, статусы, check runs, merge."""
 
@@ -124,6 +132,12 @@ class FakeGH:
         issue_state: str = "open",
         issue_labels: list[str] | None = None,
         labels_error: bool = False,
+        pr_labels: list[str] | None = None,
+        issue_error: bool = False,
+        issue_labels_flip_on_status: list[str] | None = None,
+        issue_labels_flip_on_update_branch: list[str] | None = None,
+        issue_labels_flip_on_status_after_rebase: list[str] | None = None,
+        pr_labels_raw: object = _PR_LABELS_DEFAULT,
     ) -> None:
         self.state = state
         self.merged = merged
@@ -169,6 +183,14 @@ class FakeGH:
             ]
         )
         self.labels_error = labels_error
+        self.pr_labels = list(pr_labels or [])
+        self.issue_error = issue_error
+        self.issue_labels_flip_on_status = issue_labels_flip_on_status
+        self.issue_labels_flip_on_update_branch = issue_labels_flip_on_update_branch
+        self.issue_labels_flip_on_status_after_rebase = (
+            issue_labels_flip_on_status_after_rebase
+        )
+        self.pr_labels_raw = pr_labels_raw
         self.merge_calls: list[tuple[str, dict]] = []
         self.update_branch_calls: list[dict] = []
         self.comments: list[str] = []
@@ -225,6 +247,20 @@ class FakeGH:
         if "/status" in path or path.rstrip("/").endswith("/status"):
             sha = path.split("/commits/")[1].split("/")[0]
             self.status_queries.append(sha)
+            if self.issue_labels_flip_on_status is not None:
+                # TOCTOU-двойка: лейбл issue появляется, пока идут гейты.
+                self.issue_labels = list(self.issue_labels_flip_on_status)
+                self.issue_labels_flip_on_status = None
+            if (
+                self.issue_labels_flip_on_status_after_rebase is not None
+                and self._rebased()
+            ):
+                # TOCTOU-двойка: лейбл появляется во время post-rebase
+                # wait_for_gates — после проверки перед dispatch.
+                self.issue_labels = list(
+                    self.issue_labels_flip_on_status_after_rebase
+                )
+                self.issue_labels_flip_on_status_after_rebase = None
             return {"state": "success", "statuses": self._current_statuses()}
         if "check-runs" in path:
             query = parse_qs(urlparse(path).query)
@@ -237,13 +273,15 @@ class FakeGH:
                 return {"name": name, "value": self.variables[name]}
             raise GitHubError(404, "Not Found", path)
         if "/issues/" in path:
+            if self.issue_error:
+                raise GitHubError(500, "issue service failed", path)
             return {
                 "number": self.issue_number,
                 "state": self.issue_state,
                 "labels": [{"name": name} for name in self.issue_labels],
             }
         if "/pulls/" in path:
-            return {
+            pr_payload: dict = {
                 "number": 7,
                 "state": self.state,
                 "merged": self.merged,
@@ -255,7 +293,6 @@ class FakeGH:
                     if self.pr_changed_files is not None
                     else len(self._current_files())
                 ),
-                "labels": [],
                 "head": {
                     "sha": self.head_sha,
                     "ref": self.head_ref,
@@ -267,6 +304,15 @@ class FakeGH:
                     "repo": {"full_name": self.base_repo},
                 },
             }
+            if self.pr_labels_raw is _PR_LABELS_MISSING:
+                pass  # ключа labels нет — fail-closed ветка кода
+            elif self.pr_labels_raw is _PR_LABELS_DEFAULT:
+                pr_payload["labels"] = [
+                    {"name": name} for name in self.pr_labels
+                ]
+            else:
+                pr_payload["labels"] = self.pr_labels_raw
+            return pr_payload
         raise AssertionError(f"unexpected GET {path}")
 
     # PUT -----------------------------------------------------------------
@@ -279,6 +325,10 @@ class FakeGH:
             return {"merged": True, "sha": "deadbeef"}
         if path.endswith("/update-branch"):
             self.update_branch_calls.append(payload)
+            if self.issue_labels_flip_on_update_branch is not None:
+                # TOCTOU-двойка: лейбл появляется к моменту rebase/dispatch.
+                self.issue_labels = list(self.issue_labels_flip_on_update_branch)
+                self.issue_labels_flip_on_update_branch = None
             if not self.update_branch_ok:
                 raise GitHubError(403, "Must have admin rights", path)
             if self.variables_after_rebase is not None:
@@ -916,6 +966,169 @@ class IssueFinalizationTest(unittest.TestCase):
         result = merge(gh, issue_number=51)
         self.assertTrue(result["merged"])
         self.assertEqual(gh.closed_issues, [])
+
+
+class GiveUpGuardTest(unittest.TestCase):
+    """Terminal `harness:give-up`: fail-closed, без merge и без dispatch."""
+
+    def test_pr_give_up_label_blocks_merge(self) -> None:
+        gh = FakeGH(pr_labels=["harness:task", "harness:give-up"])
+        with self.assertRaises(km.KernelMergeError) as ctx:
+            merge(gh)
+        self.assertIn("harness:give-up", str(ctx.exception))
+        self.assertEqual(gh.merge_calls, [])
+        self.assertEqual(gh.dispatches, [])
+
+    def test_pr_give_up_label_case_insensitive(self) -> None:
+        gh = FakeGH(pr_labels=["Harness:Give-Up"])
+        with self.assertRaises(km.KernelMergeError):
+            merge(gh)
+        self.assertEqual(gh.merge_calls, [])
+
+    def test_explicit_issue_give_up_blocks_merge(self) -> None:
+        gh = FakeGH(issue_labels=["harness:task", "harness:give-up"])
+        with self.assertRaises(km.KernelMergeError) as ctx:
+            merge(gh, issue_number=51)
+        self.assertIn("harness:give-up", str(ctx.exception))
+        self.assertIn("#51", str(ctx.exception))
+        self.assertEqual(gh.merge_calls, [])
+
+    def test_branch_issue_give_up_blocks_without_explicit_issue(self) -> None:
+        # Ветка harness/issue-7-12345 сама называет issue №7 — даже без
+        # явного --issue её лейблы обязаны проверяться.
+        gh = FakeGH(issue_labels=["harness:give-up"])
+        with self.assertRaises(km.KernelMergeError):
+            merge(gh)
+        self.assertEqual(gh.merge_calls, [])
+
+    def test_clean_labels_merge_and_record_checked_refs(self) -> None:
+        gh = FakeGH()
+        result = merge(gh, issue_number=51)
+        self.assertTrue(result["merged"])
+        self.assertIn(f"{REPO}#51", result["give_up_refs"])
+        self.assertIn(f"{REPO}#7", result["give_up_refs"])  # ветка issue-7
+
+    def test_issue_repo_override_is_used_for_refs(self) -> None:
+        gh = FakeGH()
+        result = merge(gh, issue_number=51, issue_repo="acme/queue")
+        self.assertTrue(result["merged"])
+        self.assertIn("acme/queue#51", result["give_up_refs"])
+
+    def test_pr_labels_not_list_fails_closed(self) -> None:
+        # PR-ветка assert_not_given_up: labels не список (None / строка /
+        # ключа нет) — молча проходить нельзя, как и для issue (fail-closed).
+        for raw in (None, "harness:give-up", _PR_LABELS_MISSING):
+            with self.subTest(pr_labels_raw=raw):
+                gh = FakeGH(pr_labels_raw=raw)
+                with self.assertRaises(km.KernelMergeError) as ctx:
+                    merge(gh)
+                self.assertIn("fail-closed", str(ctx.exception))
+                self.assertIn("нет списка labels", str(ctx.exception))
+                self.assertEqual(gh.merge_calls, [])
+                self.assertEqual(gh.dispatches, [])
+
+    def test_issue_read_error_fails_closed(self) -> None:
+        gh = FakeGH(issue_error=True)
+        with self.assertRaises(km.KernelMergeError) as ctx:
+            merge(gh, issue_number=51)
+        self.assertIn("fail-closed", str(ctx.exception))
+        self.assertEqual(gh.merge_calls, [])
+
+    def test_give_up_appearing_during_gates_blocks_before_merge(self) -> None:
+        # Лейбл поставили, пока шли гейты (status-запрос их «данные»): вторая
+        # проверка непосредственно перед merge_pr обязана остановить слияние.
+        gh = FakeGH(issue_labels_flip_on_status=["harness:give-up"])
+        with self.assertRaises(km.KernelMergeError) as ctx:
+            merge(gh)
+        self.assertIn("harness:give-up", str(ctx.exception))
+        self.assertEqual(gh.merge_calls, [])
+        self.assertTrue(gh.status_queries)  # гейты действительно запускались
+
+    def test_give_up_after_rebase_blocks_before_review_dispatch(self) -> None:
+        changed = [
+            {"filename": "publish/run.py", "status": "modified", "patch": "@@\n+tampered\n"},
+        ]
+        gh = FakeGH(
+            merge_responses=[
+                {"merged": False, "message": "Merge conflict"},
+                {"merged": True, "sha": "deadbeef"},
+            ],
+            files_after_rebase=changed,
+            meta_runs_after_rebase=[check_run(id=2, head_sha=NEW_HEAD_SHA)],
+            issue_labels_flip_on_update_branch=["harness:give-up"],
+        )
+        with self.assertRaises(km.KernelMergeError) as ctx:
+            merge(gh)
+        self.assertIn("harness:give-up", str(ctx.exception))
+        self.assertEqual(gh.dispatches, [])  # meta-review НЕ диспатчился
+        self.assertEqual(len(gh.merge_calls), 1)  # только первая (конфликтная) попытка
+
+    def test_give_up_during_post_rebase_gates_blocks_before_repeated_merge(
+        self,
+    ) -> None:
+        # 4-я точка проверки: give-up поставили во время post-rebase
+        # wait_for_gates (после проверки перед dispatch, fingerprint
+        # неизменён) — повторный merge после rebase выполняться не должен.
+        gh = FakeGH(
+            merge_responses=[
+                {"merged": False, "message": "Merge conflict"},
+                {"merged": True, "sha": "deadbeef"},
+            ],
+            # files_after_rebase=None → fingerprint неизменён, dispatch нет
+            meta_runs_after_rebase=[check_run(id=2, head_sha=NEW_HEAD_SHA)],
+            issue_labels_flip_on_status_after_rebase=["harness:give-up"],
+        )
+        with self.assertRaises(km.KernelMergeError) as ctx:
+            merge(gh)
+        self.assertIn("harness:give-up", str(ctx.exception))
+        self.assertEqual(len(gh.update_branch_calls), 1)  # rebase был
+        self.assertIn(NEW_HEAD_SHA, gh.status_queries)  # post-rebase гейты шли
+        self.assertEqual(gh.dispatches, [])
+        self.assertEqual(len(gh.merge_calls), 1)  # только конфликтная попытка
+
+    def test_target_register_give_up_blocks_merge(self) -> None:
+        gh = FakeGH(
+            head_ref="harness/target-register/fah-docs",
+            files=["targets/fah-docs.yml"],
+            statuses=[],
+            issue_labels=["harness:give-up"],
+        )
+        with self.assertRaises(km.KernelMergeError):
+            merge(gh, issue_number=88)
+        self.assertEqual(gh.merge_calls, [])
+
+    def test_target_register_pr_label_give_up_blocks_merge(self) -> None:
+        gh = FakeGH(
+            head_ref="harness/target-register/fah-docs",
+            files=["targets/fah-docs.yml"],
+            statuses=[],
+            pr_labels=["harness:give-up"],
+        )
+        with self.assertRaises(km.KernelMergeError):
+            merge(gh)
+        self.assertEqual(gh.merge_calls, [])
+
+    def test_helpers_unit(self) -> None:
+        self.assertTrue(km._has_give_up_label([{"name": "harness:give-up"}]))
+        self.assertTrue(km._has_give_up_label([" Harness:Give-Up "]))
+        self.assertFalse(km._has_give_up_label([{"name": "harness:task"}]))
+        self.assertFalse(km._has_give_up_label(None))
+        self.assertFalse(km._has_give_up_label("harness:give-up"))
+        self.assertEqual(
+            km.branch_issue_number({"head": {"ref": "harness/issue-42-99"}}), 42
+        )
+        self.assertEqual(
+            km.branch_issue_number({"head": {"ref": "harness/issue-42"}}), 42
+        )
+        self.assertEqual(
+            km.branch_issue_number({"head": {"ref": "harness/target-register/x"}}), 0
+        )
+
+    def test_workflow_passes_issue_repo_to_merger(self) -> None:
+        text = KERNEL_WORKFLOW.read_text(encoding="utf-8")
+        self.assertIn("github.event.client_payload.issue_repo", text)
+        self.assertIn("--issue-repo", text)
+        self.assertIn("steps.pr.outputs.issue_repo", text)
 
 
 class KernelMergeWorkflowTest(unittest.TestCase):
