@@ -415,7 +415,7 @@ class ManifestTest(unittest.TestCase):
     def test_enabled_channels_are_exactly_the_current_open_wave(self) -> None:
         # Enabled-множество меняется только policy-PR'ами (merge PR сам канал
         # не выключает), поэтому в окне merge-волны оно детерминировано.
-        # Инвариант после P5: каждый enabled-канал указывает на open PR
+        # Инвариант после P6: каждый enabled-канал указывает на open PR
         # (live-аудит ветки), а merged/closed каналы выключены audit-записями.
         # merged-каналы (self #60/#61, fah-docs-27) выключены (audit records);
         # P2 добавляет 4 канала + self-62; P3 выключает self-62, добавляет 6
@@ -423,16 +423,17 @@ class ManifestTest(unittest.TestCase):
         # core-197/206/310, fah-shell-25, fah-work-21/37/38/39/40, fah-docs-28)
         # и добавляет 4 канала + self-66 → ровно 28 enabled; P5 выключает
         # 3 closed/merged (core-260/262, self-66) и добавляет fah-work-42
-        # + self-68 → ровно 27 enabled.
+        # + self-68 → ровно 27 enabled; P6 выключает 2 merged (fah-verify-17,
+        # self-68), добавляет fah-verify-20 и self-69 → ровно 27 enabled.
         self.assertEqual(
             {cid for cid, p in POLICIES.items() if p.enabled},
             {
-                # 6 open на main (core-260/262 закрыты → P5 cleanup)
+                # 5 open на main (core-260/262 закрыты → P5 cleanup,
+                # fah-verify-17 merged → P6 cleanup)
                 "core-282",
                 "core-298",
                 "core-302",
                 "fah-work-28",
-                "fah-verify-17",
                 "oauth-worker-tool-7",
                 # 6 open из policy#60 (остальные merged → P4 cleanup)
                 "core-209",
@@ -459,8 +460,9 @@ class ManifestTest(unittest.TestCase):
                 "fah-manage-settings-1",
                 # 1 канал P5
                 "fah-work-42",
-                # self-канал P5
-                "fah-manage-settings-68",
+                # 1 канал P6 (+ self-канал PR #69)
+                "fah-verify-20",
+                "fah-manage-settings-69",
             },
         )
 
@@ -692,8 +694,12 @@ class ManifestTest(unittest.TestCase):
                 "fah-manage-settings-66",
                 "fah-work-42",
                 "fah-manage-settings-68",
+                "fah-verify-20",
+                "fah-manage-settings-69",
             },
         )
+        self.assertEqual(len(POLICIES), 226)
+        self.assertEqual(sum(1 for policy in POLICIES.values() if policy.enabled), 27)
         # P4 cleanup: merged-enabled channels are audit records now.
         for merged_channel in (
             "core-197",
@@ -716,6 +722,12 @@ class ManifestTest(unittest.TestCase):
             "fah-manage-settings-66",
         ):
             self.assertFalse(POLICIES[closed_channel].enabled, closed_channel)
+        # P6 cleanup: merged-enabled channels are audit records now.
+        for merged_channel in (
+            "fah-verify-17",
+            "fah-manage-settings-68",
+        ):
+            self.assertFalse(POLICIES[merged_channel].enabled, merged_channel)
         self.assertFalse(POLICIES["fah-shell-1"].enabled)
         self.assertEqual(POLICIES["fah-shell-1"].repository, "free-autonomy-harness/fah-shell")
         self.assertEqual(POLICIES["fah-shell-1"].base_ref, "main")
@@ -4022,7 +4034,8 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual(len(docs_25.allowed_paths or ()), 1)
 
         verify_17 = POLICIES["fah-verify-17"]
-        self.assertTrue(verify_17.enabled)
+        # Merged 2026-12-17T12:36:53Z; P6 cleanup keeps it as an audit record.
+        self.assertFalse(verify_17.enabled)
         self.assertEqual(verify_17.repository, "free-autonomy-harness/fah-verify")
         self.assertEqual(verify_17.base_ref, "main")
         self.assertEqual(verify_17.head_ref, "feat/meta-review-diff-chunking")
@@ -4035,6 +4048,46 @@ class ManifestTest(unittest.TestCase):
             ("scripts/meta_review.py", "tests/test_meta_review.py"),
         )
         self.assertEqual(len(verify_17.allowed_paths or ()), 2)
+
+        verify_20 = POLICIES["fah-verify-20"]
+        self.assertTrue(verify_20.enabled)
+        self.assertEqual(verify_20.repository, "free-autonomy-harness/fah-verify")
+        self.assertEqual(verify_20.base_ref, "main")
+        self.assertEqual(verify_20.head_ref, "feat/review-streams")
+        self.assertEqual(verify_20.pr, 20)
+        self.assertEqual(verify_20.native_checks, ("test", "verify"))
+        self.assertIsNone(verify_20.issue)
+        self.assertIsNone(verify_20.issue_repo)
+        self.assertEqual(
+            verify_20.allowed_paths,
+            (
+                ".github/workflows/meta-review.yml",
+                "scripts/meta_review.py",
+                "scripts/review_streams.py",
+                "scripts/stream_lease.py",
+                "tests/test_meta_review.py",
+                "tests/test_meta_review_workflow.py",
+                "tests/test_review_streams.py",
+                "tests/test_stream_lease.py",
+            ),
+        )
+        self.assertEqual(len(verify_20.allowed_paths or ()), 8)
+
+        policy_self69 = POLICIES["fah-manage-settings-69"]
+        self.assertTrue(policy_self69.enabled)
+        self.assertEqual(
+            policy_self69.repository, "free-autonomy-harness/fah-manage-settings"
+        )
+        self.assertEqual(policy_self69.base_ref, "main")
+        self.assertEqual(policy_self69.head_ref, "chore/policy-add-wave6")
+        self.assertEqual(policy_self69.pr, 69)
+        self.assertEqual(policy_self69.native_checks, ("test",))
+        self.assertIsNone(policy_self69.issue)
+        self.assertIsNone(policy_self69.issue_repo)
+        self.assertEqual(
+            policy_self69.allowed_paths,
+            ("manual-dev-channels.yml", "tests/test_manual_dev_merge.py"),
+        )
 
         policy_self53 = POLICIES["fah-manage-settings-53"]
         self.assertFalse(policy_self53.enabled)
