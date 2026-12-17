@@ -424,7 +424,9 @@ class ManifestTest(unittest.TestCase):
         # и добавляет 4 канала + self-66 → ровно 28 enabled; P5 выключает
         # 3 closed/merged (core-260/262, self-66) и добавляет fah-work-42
         # + self-68 → ровно 27 enabled; P6 выключает 2 merged (fah-verify-17,
-        # self-68), добавляет fah-verify-20 и self-69 → ровно 27 enabled.
+        # self-68), добавляет fah-verify-20 и self-69 → ровно 27 enabled;
+        # P7 выключает merged self-69 и добавляет fah-verify-23 → ровно
+        # 27 enabled.
         self.assertEqual(
             {cid for cid, p in POLICIES.items() if p.enabled},
             {
@@ -462,7 +464,8 @@ class ManifestTest(unittest.TestCase):
                 "fah-work-42",
                 # 1 канал P6 (+ self-канал PR #69)
                 "fah-verify-20",
-                "fah-manage-settings-69",
+                # 1 канал P7 (self-69 merged → P7 cleanup)
+                "fah-verify-23",
             },
         )
 
@@ -696,9 +699,10 @@ class ManifestTest(unittest.TestCase):
                 "fah-manage-settings-68",
                 "fah-verify-20",
                 "fah-manage-settings-69",
+                "fah-verify-23",
             },
         )
-        self.assertEqual(len(POLICIES), 226)
+        self.assertEqual(len(POLICIES), 227)
         self.assertEqual(sum(1 for policy in POLICIES.values() if policy.enabled), 27)
         # P4 cleanup: merged-enabled channels are audit records now.
         for merged_channel in (
@@ -728,6 +732,8 @@ class ManifestTest(unittest.TestCase):
             "fah-manage-settings-68",
         ):
             self.assertFalse(POLICIES[merged_channel].enabled, merged_channel)
+        # P7 cleanup: merged-enabled self-channel is an audit record now.
+        self.assertFalse(POLICIES["fah-manage-settings-69"].enabled)
         self.assertFalse(POLICIES["fah-shell-1"].enabled)
         self.assertEqual(POLICIES["fah-shell-1"].repository, "free-autonomy-harness/fah-shell")
         self.assertEqual(POLICIES["fah-shell-1"].base_ref, "main")
@@ -4073,8 +4079,24 @@ class ManifestTest(unittest.TestCase):
         )
         self.assertEqual(len(verify_20.allowed_paths or ()), 8)
 
+        verify_23 = POLICIES["fah-verify-23"]
+        self.assertTrue(verify_23.enabled)
+        self.assertEqual(verify_23.repository, "free-autonomy-harness/fah-verify")
+        self.assertEqual(verify_23.base_ref, "main")
+        self.assertEqual(verify_23.head_ref, "fix/chunk-review-scope")
+        self.assertEqual(verify_23.pr, 23)
+        self.assertEqual(verify_23.native_checks, ("test", "verify"))
+        self.assertIsNone(verify_23.issue)
+        self.assertIsNone(verify_23.issue_repo)
+        self.assertEqual(
+            verify_23.allowed_paths,
+            ("scripts/meta_review.py", "tests/test_meta_review.py"),
+        )
+        self.assertEqual(len(verify_23.allowed_paths or ()), 2)
+
         policy_self69 = POLICIES["fah-manage-settings-69"]
-        self.assertTrue(policy_self69.enabled)
+        # PR #69 merged; P7 cleanup keeps it as an audit record.
+        self.assertFalse(policy_self69.enabled)
         self.assertEqual(
             policy_self69.repository, "free-autonomy-harness/fah-manage-settings"
         )
