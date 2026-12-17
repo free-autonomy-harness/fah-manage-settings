@@ -416,7 +416,8 @@ class ManifestTest(unittest.TestCase):
         # Enabled-множество меняется только policy-PR'ами (merge PR сам канал
         # не выключает), поэтому в окне merge-волны оно детерминировано.
         # Live-аудит ветки: каждый enabled-канал указывает на open PR.
-        # self-канал #60 выключен после merge policy#60; этот PR несёт self-61 → ровно 25 enabled.
+        # merged-каналы (self #60/#61, fah-docs-27) выключены (audit records);
+        # P2 добавляет 4 канала + self-62 → ровно 28 enabled.
         self.assertEqual(
             {cid for cid, p in POLICIES.items() if p.enabled},
             {
@@ -439,15 +440,19 @@ class ManifestTest(unittest.TestCase):
                 "core-310",
                 "core-chronicle-v2",
                 "fah-connection-7",
-                "fah-docs-27",
                 "fah-manage-settings-59",
                 "fah-shell-25",
                 "fah-work-21",
                 "fah-work-38",
                 "fah-work-39",
                 "fah-work-40",
-                # self-канал этого PR
-                "fah-manage-settings-61",
+                # 4 канала P2
+                "fah-work-41",
+                "fah-console-34",
+                "fah-shell-27",
+                "fah-shell-28",
+                # self-канал P2
+                "fah-manage-settings-62",
             },
         )
 
@@ -474,6 +479,7 @@ class ManifestTest(unittest.TestCase):
                 "core-241",
                 "fah-manage-settings-6",
                 "fah-manage-settings-61",
+                "fah-manage-settings-62",
                 "fah-shell-memory-3",
                 "fah-docs-split2-c1",
                 "fah-docs-split2-c2",
@@ -660,6 +666,10 @@ class ManifestTest(unittest.TestCase):
                 "fah-work-40",
                 "core-206",
                 "fah-manage-settings-60",
+                "fah-work-41",
+                "fah-console-34",
+                "fah-shell-27",
+                "fah-shell-28",
             },
         )
         self.assertFalse(POLICIES["fah-shell-1"].enabled)
