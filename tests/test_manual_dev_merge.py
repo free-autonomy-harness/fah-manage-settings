@@ -416,8 +416,8 @@ class ManifestTest(unittest.TestCase):
         # Enabled-множество меняется только policy-PR'ами (merge PR сам канал
         # не выключает), поэтому в окне merge-волны оно детерминировано.
         # Live-аудит ветки: каждый enabled-канал указывает на open PR.
-        # self-канал #60 выключен после merge policy#60; P1 несёт self-61,
-        # P2 добавляет 4 канала + self-62 → ровно 30 enabled.
+        # self-каналы #60/#61 выключены после merge policy#60/#61 (audit records);
+        # P2 добавляет 4 канала + self-62 → ровно 29 enabled.
         self.assertEqual(
             {cid for cid, p in POLICIES.items() if p.enabled},
             {
@@ -447,8 +447,6 @@ class ManifestTest(unittest.TestCase):
                 "fah-work-38",
                 "fah-work-39",
                 "fah-work-40",
-                # self-канал P1
-                "fah-manage-settings-61",
                 # 4 канала P2
                 "fah-work-41",
                 "fah-console-34",
