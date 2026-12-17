@@ -1052,7 +1052,7 @@ class LifecycleTest(unittest.TestCase):
 
 
 # ---------------------------------------------------------------------------
-# CLI guard, drift mode, JSON
+# CLI guard, drift blocking, JSON
 # ---------------------------------------------------------------------------
 
 
@@ -1094,7 +1094,7 @@ class CliTest(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertTrue(fake.write_calls())
 
-    def test_drift_blocking_and_report_modes(self) -> None:
+    def test_drift_is_always_blocking(self) -> None:
         text = config_text(FOO_VAR)
         drifting = FakeGitHub()
         drifting.add_repo("fah-core")
@@ -1102,16 +1102,14 @@ class CliTest(unittest.TestCase):
         self.assertEqual(
             run_cli(text, drifting, ["--verify"], env={}),
             1,
-            "default mode is blocking",
+            "drift is blocking",
         )
-        report = FakeGitHub()
-        report.add_repo("fah-core")
-        report.set_repo_variable("fah-core", "FOO", "old")
-        self.assertEqual(
-            run_cli(text, report, ["--verify", "--mode", "report"], env={}),
-            0,
-            "explicit --mode report is report-only",
-        )
+        # P2/T21: мягкого режима больше нет — --mode отклоняется argparse'ом.
+        for value in ("report", "blocking"):
+            with self.assertRaises(SystemExit) as raised:
+                with contextlib.redirect_stderr(io.StringIO()):
+                    run_cli(text, drifting, ["--verify", "--mode", value], env={})
+            self.assertEqual(raised.exception.code, 2, value)
 
     def test_json_out_is_machine_readable_and_value_free(self) -> None:
         fake = FakeGitHub()
@@ -1299,7 +1297,7 @@ class DriftReportTest(unittest.TestCase):
     def test_report_never_contains_values(self) -> None:
         payload = self._payload("SuperSecretValue")
         body = reconcile.render_comment(
-            payload, marker=reconcile.report_marker(payload), mode="blocking"
+            payload, marker=reconcile.report_marker(payload)
         )
         self.assertNotIn("SuperSecretValue", body)
         self.assertNotIn("SuperSecretValue", reconcile.canonical_report(payload))
@@ -1326,7 +1324,7 @@ class DriftReportTest(unittest.TestCase):
         fake = FakeGitHub()
         old = self._payload("old")
         old_body = reconcile.render_comment(
-            old, marker=reconcile.report_marker(old), mode="blocking"
+            old, marker=reconcile.report_marker(old)
         )
         fake.add_comment(15, old_body, comment_id=1)
         fake.add_comment(15, old_body, comment_id=2)

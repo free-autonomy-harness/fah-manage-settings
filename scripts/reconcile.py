@@ -32,7 +32,7 @@ PR2: plan / apply / verify + drift report for the variables layer
 
 CLI: python3 scripts/reconcile.py --config harness.yml [--owner O]
      [--plan|--apply|--verify] [--report-to owner/repo#N]
-     [--mode blocking|report] [--json-out [PATH]]
+     [--json-out [PATH]]
 """
 from __future__ import annotations
 
@@ -152,9 +152,7 @@ class ReconcileResult:
     def blocking(self) -> bool:
         return any(item.klass in BLOCKING_CLASSES for item in self.items)
 
-    def exit_code(self, *, mode: str = "blocking") -> int:
-        if mode == "report":
-            return 0
+    def exit_code(self) -> int:
         if self.command == "plan":
             # plan — read-only предпросмотр для человека (спека §7.1).
             return 0
@@ -1068,15 +1066,13 @@ def report_marker(payload: Mapping[str, Any]) -> str:
     return f"{MARKER_PREFIX}{digest} -->"
 
 
-def render_comment(
-    payload: Mapping[str, Any], *, marker: str, mode: str
-) -> str:
+def render_comment(payload: Mapping[str, Any], *, marker: str) -> str:
     lines = [
         marker,
         "",
         "## harness.yml drift report",
         "",
-        f"- mode: `{payload['mode']}` ({mode})",
+        f"- mode: `{payload['mode']}`",
         f"- blocking: {'yes' if payload.get('blocking') else 'no'}",
         "- classes: "
         + (", ".join(f"{k}={v}" for k, v in payload["classes"].items()) or "none"),
@@ -1140,14 +1136,12 @@ def publish_report(
     api: Any,
     destination: tuple[str, str, int],
     payload: Mapping[str, Any],
-    *,
-    mode: str = "blocking",
 ) -> bool:
     """Опубликовать/обновить ОДИН drift-комментарий. Без значений."""
     owner, repo, number = destination
     base = f"/repos/{owner}/{repo}/issues/{number}/comments"
     marker = report_marker(payload)
-    body = render_comment(payload, marker=marker, mode=mode)
+    body = render_comment(payload, marker=marker)
     try:
         existing = _list_comments(api, base)
     except GitHubError as exc:
@@ -1258,12 +1252,6 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
         help="issue that receives the single drift comment",
     )
     parser.add_argument(
-        "--mode",
-        choices=("blocking", "report"),
-        default="blocking",
-        help="blocking (default): exit 1 on drift; report: exit 0",
-    )
-    parser.add_argument(
         "--json-out",
         nargs="?",
         const="-",
@@ -1308,12 +1296,7 @@ def main(
     payload = report_payload(result)
 
     if args.report_to is not None:
-        publish_report(
-            client,
-            args.report_to,
-            payload,
-            mode=args.mode,
-        )
+        publish_report(client, args.report_to, payload)
 
     if args.json_out == "-":
         _print_summary(result, stream=sys.stderr)
@@ -1336,7 +1319,7 @@ def main(
                 + "\n",
                 encoding="utf-8",
             )
-    return result.exit_code(mode=args.mode)
+    return result.exit_code()
 
 
 if __name__ == "__main__":

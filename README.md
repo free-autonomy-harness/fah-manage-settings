@@ -118,7 +118,7 @@ Exit 0 — валидно, 1 — CONFIG. `--strict` делает SKIP cross-chec
    публикуется в audit-issue из env `AUDIT_ISSUE` (переменная
    `HARNESS_AUDIT_ISSUE`, по умолчанию `free-autonomy-harness/fah-core#15`,
    формат `owner/repo#N`); exit reconcile-шага — финальный exit reconcile
-   (drift блокирующий, без `--mode`).
+   (drift всегда блокирующий).
 
 Запуск: вручную `workflow_dispatch` с input `command` (`verify` — default,
 read-only drift-check; `plan` — предпросмотр без записей; `apply` — записи,
