@@ -564,6 +564,8 @@ class ManifestTest(unittest.TestCase):
                 "core-266",
                 "core-298",
                 "fah-console-32",
+                "fah-console-33",
+                "fah-manage-settings-56",
                 "fah-connection-3",
                 "fah-docs-22",
                 "fah-shell-21",
@@ -3604,6 +3606,60 @@ class ManifestTest(unittest.TestCase):
             ),
         )
         self.assertEqual(len(console_32.allowed_paths or ()), 6)
+
+        console_33 = POLICIES["fah-console-33"]
+        self.assertTrue(console_33.enabled)
+        self.assertEqual(console_33.repository, "free-autonomy-harness/fah-console")
+        self.assertEqual(console_33.base_ref, "main")
+        self.assertEqual(console_33.head_ref, "feat/console-guest-mode")
+        self.assertEqual(console_33.pr, 33)
+        self.assertEqual(console_33.native_checks, ("test",))
+        self.assertIsNone(console_33.issue)
+        self.assertIsNone(console_33.issue_repo)
+        self.assertEqual(
+            console_33.allowed_paths,
+            (
+                "README.md",
+                "app.browser.e2e.ts",
+                "src/App.tsx",
+                "src/access.ts",
+                "src/components/ConsolePage.tsx",
+                "src/components/CreateRepositoryForm.tsx",
+                "src/components/DashboardProjects.tsx",
+                "src/components/DeviceCodePage.tsx",
+                "src/components/LoginPage.tsx",
+                "src/components/OAuthCallbackPage.tsx",
+                "src/components/RunsSection.tsx",
+                "src/components/StartNavigation.tsx",
+                "src/components/TestUserResults.tsx",
+                "src/consoleNav.ts",
+                "src/consoleUx.test.tsx",
+                "src/githubDashboard.ts",
+                "src/guestMode.test.tsx",
+                "src/repositoryTasks.ts",
+                "src/runs.ts",
+                "src/styles.css",
+                "src/testUser.ts",
+            ),
+        )
+        self.assertEqual(len(console_33.allowed_paths or ()), 21)
+
+        policy_self56 = POLICIES["fah-manage-settings-56"]
+        self.assertTrue(policy_self56.enabled)
+        self.assertEqual(
+            policy_self56.repository,
+            "free-autonomy-harness/fah-manage-settings",
+        )
+        self.assertEqual(policy_self56.base_ref, "main")
+        self.assertEqual(policy_self56.head_ref, "chore/policy-console-33")
+        self.assertEqual(policy_self56.pr, 56)
+        self.assertEqual(policy_self56.native_checks, ("test",))
+        self.assertIsNone(policy_self56.issue)
+        self.assertIsNone(policy_self56.issue_repo)
+        self.assertEqual(
+            policy_self56.allowed_paths,
+            ("manual-dev-channels.yml", "tests/test_manual_dev_merge.py"),
+        )
 
         policy_self46 = POLICIES["fah-manage-settings-46"]
         self.assertTrue(policy_self46.enabled)
