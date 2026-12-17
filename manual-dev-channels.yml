@@ -4226,8 +4226,8 @@ channels:
       - tests/test_target_register.py
 
   fah-shell-30:
-    # memory-publish stack PR-B; stacked on feat/shell-memory-f3 (#26).
-    # Verified head c5d407ef3ddb778954d0d1a122169057a78c5b04; native unit=success, parity=success.
+    # memory-publish stack PR-B; rebased on main after parent #26 merged.
+    # Verified head 2cb74550775d8039f580ab3a6019f2891208bcae; native unit=success, parity=success.
     enabled: true
     repository: free-autonomy-harness/fah-shell
     base_ref: main
@@ -4237,15 +4237,13 @@ channels:
     issue: null
     issue_repo: null
     allowed_paths:
-      - .github/workflows/memory-publish.yml
       - README.md
       - scripts/publish_lessons.py
-      - tests/test_memory_publish_workflow.py
       - tests/test_publish_lessons.py
 
   fah-shell-29:
-    # memory-publish stack PR-C; stacked on feat/shell-memory-f3 (#26).
-    # Verified head 1bbe70104161873644983627fb5e57588ef30b09; native unit=success, parity=success.
+    # memory-publish stack PR-C; rebased on main after parent #26 merged.
+    # Verified head aacf6c8fda2c8b21da66cb33585b8c2275cce280; native unit=success, parity=success.
     enabled: true
     repository: free-autonomy-harness/fah-shell
     base_ref: main
@@ -4256,7 +4254,6 @@ channels:
     issue_repo: null
     allowed_paths:
       - .github/workflows/memory-publish.yml
-      - README.md
       - tests/test_memory_publish_workflow.py
 
   fah-console-36:

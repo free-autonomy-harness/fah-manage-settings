@@ -4326,7 +4326,7 @@ class ManifestTest(unittest.TestCase):
             ),
         )
         self.assertEqual(len(core_318.allowed_paths or ()), 33)
-        # fah-shell-30: memory-publish stack PR-B; stacked on feat/shell-memory-f3 (#26): paths are the stacked-squash union.
+        # fah-shell-30: memory-publish stack PR-B; rebased on main after parent #26 merged.
         shell_30 = POLICIES["fah-shell-30"]
         self.assertTrue(shell_30.enabled)
         self.assertEqual(shell_30.repository, "free-autonomy-harness/fah-shell")
@@ -4339,15 +4339,13 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual(
             shell_30.allowed_paths,
             (
-                ".github/workflows/memory-publish.yml",
                 "README.md",
                 "scripts/publish_lessons.py",
-                "tests/test_memory_publish_workflow.py",
                 "tests/test_publish_lessons.py",
             ),
         )
-        self.assertEqual(len(shell_30.allowed_paths or ()), 5)
-        # fah-shell-29: memory-publish stack PR-C; stacked on feat/shell-memory-f3 (#26): paths are the stacked-squash union.
+        self.assertEqual(len(shell_30.allowed_paths or ()), 3)
+        # fah-shell-29: memory-publish stack PR-C; rebased on main after parent #26 merged.
         shell_29 = POLICIES["fah-shell-29"]
         self.assertTrue(shell_29.enabled)
         self.assertEqual(shell_29.repository, "free-autonomy-harness/fah-shell")
@@ -4361,11 +4359,10 @@ class ManifestTest(unittest.TestCase):
             shell_29.allowed_paths,
             (
                 ".github/workflows/memory-publish.yml",
-                "README.md",
                 "tests/test_memory_publish_workflow.py",
             ),
         )
-        self.assertEqual(len(shell_29.allowed_paths or ()), 3)
+        self.assertEqual(len(shell_29.allowed_paths or ()), 2)
         console_36 = POLICIES["fah-console-36"]
         self.assertTrue(console_36.enabled)
         self.assertEqual(console_36.repository, "free-autonomy-harness/fah-console")
