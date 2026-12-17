@@ -415,25 +415,28 @@ class ManifestTest(unittest.TestCase):
     def test_enabled_channels_are_exactly_the_current_open_wave(self) -> None:
         # Enabled-множество меняется только policy-PR'ами (merge PR сам канал
         # не выключает), поэтому в окне merge-волны оно детерминировано.
-        # Инвариант после P6: каждый enabled-канал указывает на open PR
-        # (live-аудит ветки), а merged/closed каналы выключены audit-записями.
-        # merged-каналы (self #60/#61, fah-docs-27) выключены (audit records);
-        # P2 добавляет 4 канала + self-62; P3 выключает self-62, добавляет 6
-        # каналов + self-64; P4 выключает 11 merged-enabled (self-64,
-        # core-197/206/310, fah-shell-25, fah-work-21/37/38/39/40, fah-docs-28)
-        # и добавляет 4 канала + self-66 → ровно 28 enabled; P5 выключает
-        # 3 closed/merged (core-260/262, self-66) и добавляет fah-work-42
-        # + self-68 → ровно 27 enabled; P6 выключает 2 merged (fah-verify-17,
-        # self-68), добавляет fah-verify-20 и self-69 → ровно 27 enabled;
-        # P7 выключает merged self-69 и добавляет fah-verify-23 → ровно
-        # 27 enabled, затем self-канал PR #70 → ровно 28 enabled.
+        # Инвариант после P8: каждый enabled-канал указывает на open PR
+        # (live-аудит ветки), а merged/closed/superseded каналы выключены
+        # audit-записями.
+        # История: P2 добавляет 4 канала + self-62; P3 выключает self-62,
+        # добавляет 6 каналов + self-64; P4 выключает 11 merged-enabled
+        # (self-64, core-197/206/310, fah-shell-25, fah-work-21/37/38/39/40,
+        # fah-docs-28) и добавляет 4 канала + self-66; P5 выключает 3
+        # closed/merged (core-260/262, self-66) и добавляет fah-work-42
+        # + self-68; P6 выключает 2 merged (fah-verify-17, self-68),
+        # добавляет fah-verify-20 и self-69; P7 выключает merged self-69 и
+        # добавляет fah-verify-23 + self-70.
+        # P8 выключает merged fah-work-42 и self-70, superseded core-298
+        # (split-стек fah-core-316/317/318), добавляет 9 каналов волны 8
+        # (fah-core-312/313/316/317/318, fah-shell-30/29, fah-console-36/37)
+        # → ровно 34 enabled; self-канал этого PR добавляется после создания
+        # PR → ровно 35 enabled.
         self.assertEqual(
             {cid for cid, p in POLICIES.items() if p.enabled},
             {
-                # 5 open на main (core-260/262 закрыты → P5 cleanup,
-                # fah-verify-17 merged → P6 cleanup)
+                # core-260/262 закрыты → P5 cleanup; fah-verify-17 merged → P6;
+                # core-298 superseded split-стеком → P8 cleanup
                 "core-282",
-                "core-298",
                 "core-302",
                 "fah-work-28",
                 "oauth-worker-tool-7",
@@ -460,14 +463,20 @@ class ManifestTest(unittest.TestCase):
                 "fah-shell-31",
                 "fah-manage-settings-63",
                 "fah-manage-settings-1",
-                # 1 канал P5
-                "fah-work-42",
-                # 1 канал P6 (+ self-канал PR #69)
+                # 1 канал P6
                 "fah-verify-20",
-                # 1 канал P7 (self-69 merged → P7 cleanup)
+                # 1 канал P7
                 "fah-verify-23",
-                # self-канал PR #70
-                "fah-manage-settings-70",
+                # 9 каналов P8
+                "fah-core-312",
+                "fah-core-313",
+                "fah-core-316",
+                "fah-core-317",
+                "fah-core-318",
+                "fah-shell-30",
+                "fah-shell-29",
+                "fah-console-36",
+                "fah-console-37",
             },
         )
 
@@ -703,10 +712,20 @@ class ManifestTest(unittest.TestCase):
                 "fah-manage-settings-69",
                 "fah-verify-23",
                 "fah-manage-settings-70",
+                # P8 wave 8
+                "fah-core-312",
+                "fah-core-313",
+                "fah-core-316",
+                "fah-core-317",
+                "fah-core-318",
+                "fah-shell-30",
+                "fah-shell-29",
+                "fah-console-36",
+                "fah-console-37",
             },
         )
-        self.assertEqual(len(POLICIES), 228)
-        self.assertEqual(sum(1 for policy in POLICIES.values() if policy.enabled), 28)
+        self.assertEqual(len(POLICIES), 237)
+        self.assertEqual(sum(1 for policy in POLICIES.values() if policy.enabled), 34)
         # P4 cleanup: merged-enabled channels are audit records now.
         for merged_channel in (
             "core-197",
@@ -3676,7 +3695,8 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual(len(core_266.allowed_paths or ()), 21)
 
         core_298 = POLICIES["core-298"]
-        self.assertTrue(core_298.enabled)
+        # P8 cleanup: superseded by core-298-a/b/c stack (fah-core-316/317/318).
+        self.assertFalse(core_298.enabled)
         self.assertEqual(core_298.repository, "free-autonomy-harness/fah-core")
         self.assertEqual(core_298.base_ref, "main")
         self.assertEqual(core_298.head_ref, "slice200-giveup")
@@ -4115,7 +4135,8 @@ class ManifestTest(unittest.TestCase):
         )
 
         policy_self70 = POLICIES["fah-manage-settings-70"]
-        self.assertTrue(policy_self70.enabled)
+        # PR #70 merged; P8 cleanup keeps it as an audit record.
+        self.assertFalse(policy_self70.enabled)
         self.assertEqual(
             policy_self70.repository, "free-autonomy-harness/fah-manage-settings"
         )
@@ -4128,6 +4149,271 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual(
             policy_self70.allowed_paths,
             ("manual-dev-channels.yml", "tests/test_manual_dev_merge.py"),
+        )
+
+        # P8 wave 8: 9 live open PRs, heads re-read from the pulls API.
+        core_312 = POLICIES["fah-core-312"]
+        self.assertTrue(core_312.enabled)
+        self.assertEqual(core_312.repository, "free-autonomy-harness/fah-core")
+        self.assertEqual(core_312.base_ref, "main")
+        self.assertEqual(core_312.head_ref, "fix/news-json-three-way-merge")
+        self.assertEqual(core_312.pr, 312)
+        self.assertEqual(core_312.native_checks, ("test",))
+        self.assertIsNone(core_312.issue)
+        self.assertIsNone(core_312.issue_repo)
+        self.assertEqual(
+            core_312.allowed_paths,
+            (
+                "publish/merge.py",
+                "tests/test_merge_robust.py",
+            ),
+        )
+        self.assertEqual(len(core_312.allowed_paths or ()), 2)
+        core_313 = POLICIES["fah-core-313"]
+        self.assertTrue(core_313.enabled)
+        self.assertEqual(core_313.repository, "free-autonomy-harness/fah-core")
+        self.assertEqual(core_313.base_ref, "main")
+        self.assertEqual(core_313.head_ref, "feat/depends-on-gate")
+        self.assertEqual(core_313.pr, 313)
+        self.assertEqual(core_313.native_checks, ("test",))
+        self.assertIsNone(core_313.issue)
+        self.assertIsNone(core_313.issue_repo)
+        self.assertEqual(
+            core_313.allowed_paths,
+            (
+                "publish/run.py",
+                "scripts/deps.py",
+                "scripts/dispatch.py",
+                "scripts/issues_cleanup.py",
+                "tests/test_deps.py",
+                "tests/test_dispatch_deps.py",
+                "tests/test_issues_cleanup.py",
+                "tests/test_publish_deps.py",
+            ),
+        )
+        self.assertEqual(len(core_313.allowed_paths or ()), 8)
+        # fah-core-316: split A/3 of core-298.
+        core_316 = POLICIES["fah-core-316"]
+        self.assertTrue(core_316.enabled)
+        self.assertEqual(core_316.repository, "free-autonomy-harness/fah-core")
+        self.assertEqual(core_316.base_ref, "main")
+        self.assertEqual(core_316.head_ref, "feat/298-split-a")
+        self.assertEqual(core_316.pr, 316)
+        self.assertEqual(core_316.native_checks, ("test",))
+        self.assertIsNone(core_316.issue)
+        self.assertIsNone(core_316.issue_repo)
+        self.assertEqual(
+            core_316.allowed_paths,
+            (
+                "scripts/common.py",
+                "scripts/dispatch.py",
+                "scripts/notify.py",
+                "scripts/resume.py",
+                "tests/test_common.py",
+                "tests/test_dispatch_comment_rescue.py",
+                "tests/test_dispatch_dry_run.py",
+                "tests/test_dispatch_extra_review.py",
+                "tests/test_dispatch_slots.py",
+                "tests/test_dispatch_triage.py",
+                "tests/test_flow.py",
+                "tests/test_freellmapi_llm.py",
+                "tests/test_idle_watchdog.py",
+                "tests/test_publish.py",
+                "tests/test_resume_publish.py",
+                "tests/test_resume_review_fixes.py",
+                "tests/test_safe_exit.py",
+                "tests/test_target_register.py",
+            ),
+        )
+        self.assertEqual(len(core_316.allowed_paths or ()), 18)
+        # fah-core-317: split B/3 of core-298; stacked on feats/298-split-a (#316): paths are the stacked-squash union.
+        core_317 = POLICIES["fah-core-317"]
+        self.assertTrue(core_317.enabled)
+        self.assertEqual(core_317.repository, "free-autonomy-harness/fah-core")
+        self.assertEqual(core_317.base_ref, "main")
+        self.assertEqual(core_317.head_ref, "feat/298-split-b")
+        self.assertEqual(core_317.pr, 317)
+        self.assertEqual(core_317.native_checks, ("test",))
+        self.assertIsNone(core_317.issue)
+        self.assertIsNone(core_317.issue_repo)
+        self.assertEqual(
+            core_317.allowed_paths,
+            (
+                ".github/workflows/give-up.yml",
+                ".github/workflows/publish.yml",
+                "publish/run.py",
+                "scripts/bootstrap_labels.py",
+                "scripts/common.py",
+                "scripts/dispatch.py",
+                "scripts/give_up.py",
+                "scripts/issues_cleanup.py",
+                "scripts/notify.py",
+                "scripts/progress_check.py",
+                "scripts/resume.py",
+                "tests/test_common.py",
+                "tests/test_dispatch_comment_rescue.py",
+                "tests/test_dispatch_dry_run.py",
+                "tests/test_dispatch_extra_review.py",
+                "tests/test_dispatch_slots.py",
+                "tests/test_dispatch_triage.py",
+                "tests/test_flow.py",
+                "tests/test_freellmapi_llm.py",
+                "tests/test_give_up_workflow.py",
+                "tests/test_idle_watchdog.py",
+                "tests/test_issues_cleanup.py",
+                "tests/test_kernel_auto_merge.py",
+                "tests/test_merge_robust.py",
+                "tests/test_merge_summary.py",
+                "tests/test_premerge_hardening_integration.py",
+                "tests/test_progress_check.py",
+                "tests/test_publish.py",
+                "tests/test_publish_stagnation.py",
+                "tests/test_resume_publish.py",
+                "tests/test_resume_review_fixes.py",
+                "tests/test_safe_exit.py",
+                "tests/test_target_register.py",
+            ),
+        )
+        self.assertEqual(len(core_317.allowed_paths or ()), 33)
+        # fah-core-318: split C/3 of core-298; stacked on feat/298-split-b (#317): paths are the stacked-squash union.
+        core_318 = POLICIES["fah-core-318"]
+        self.assertTrue(core_318.enabled)
+        self.assertEqual(core_318.repository, "free-autonomy-harness/fah-core")
+        self.assertEqual(core_318.base_ref, "main")
+        self.assertEqual(core_318.head_ref, "feat/298-split-c")
+        self.assertEqual(core_318.pr, 318)
+        self.assertEqual(core_318.native_checks, ("test",))
+        self.assertIsNone(core_318.issue)
+        self.assertIsNone(core_318.issue_repo)
+        self.assertEqual(
+            core_318.allowed_paths,
+            (
+                ".github/workflows/give-up.yml",
+                ".github/workflows/publish.yml",
+                "publish/run.py",
+                "scripts/bootstrap_labels.py",
+                "scripts/common.py",
+                "scripts/dispatch.py",
+                "scripts/give_up.py",
+                "scripts/issues_cleanup.py",
+                "scripts/notify.py",
+                "scripts/progress_check.py",
+                "scripts/resume.py",
+                "tests/test_common.py",
+                "tests/test_dispatch_comment_rescue.py",
+                "tests/test_dispatch_dry_run.py",
+                "tests/test_dispatch_extra_review.py",
+                "tests/test_dispatch_slots.py",
+                "tests/test_dispatch_triage.py",
+                "tests/test_flow.py",
+                "tests/test_freellmapi_llm.py",
+                "tests/test_give_up_workflow.py",
+                "tests/test_idle_watchdog.py",
+                "tests/test_issues_cleanup.py",
+                "tests/test_kernel_auto_merge.py",
+                "tests/test_merge_robust.py",
+                "tests/test_merge_summary.py",
+                "tests/test_premerge_hardening_integration.py",
+                "tests/test_progress_check.py",
+                "tests/test_publish.py",
+                "tests/test_publish_stagnation.py",
+                "tests/test_resume_publish.py",
+                "tests/test_resume_review_fixes.py",
+                "tests/test_safe_exit.py",
+                "tests/test_target_register.py",
+            ),
+        )
+        self.assertEqual(len(core_318.allowed_paths or ()), 33)
+        # fah-shell-30: memory-publish stack PR-B; stacked on feat/shell-memory-f3 (#26): paths are the stacked-squash union.
+        shell_30 = POLICIES["fah-shell-30"]
+        self.assertTrue(shell_30.enabled)
+        self.assertEqual(shell_30.repository, "free-autonomy-harness/fah-shell")
+        self.assertEqual(shell_30.base_ref, "main")
+        self.assertEqual(shell_30.head_ref, "feat/shell-memory-pr-b")
+        self.assertEqual(shell_30.pr, 30)
+        self.assertEqual(shell_30.native_checks, ("unit", "parity"))
+        self.assertIsNone(shell_30.issue)
+        self.assertIsNone(shell_30.issue_repo)
+        self.assertEqual(
+            shell_30.allowed_paths,
+            (
+                ".github/workflows/memory-publish.yml",
+                "README.md",
+                "scripts/publish_lessons.py",
+                "tests/test_memory_publish_workflow.py",
+                "tests/test_publish_lessons.py",
+            ),
+        )
+        self.assertEqual(len(shell_30.allowed_paths or ()), 5)
+        # fah-shell-29: memory-publish stack PR-C; stacked on feat/shell-memory-f3 (#26): paths are the stacked-squash union.
+        shell_29 = POLICIES["fah-shell-29"]
+        self.assertTrue(shell_29.enabled)
+        self.assertEqual(shell_29.repository, "free-autonomy-harness/fah-shell")
+        self.assertEqual(shell_29.base_ref, "main")
+        self.assertEqual(shell_29.head_ref, "feat/shell-memory-pr-c")
+        self.assertEqual(shell_29.pr, 29)
+        self.assertEqual(shell_29.native_checks, ("unit", "parity"))
+        self.assertIsNone(shell_29.issue)
+        self.assertIsNone(shell_29.issue_repo)
+        self.assertEqual(
+            shell_29.allowed_paths,
+            (
+                ".github/workflows/memory-publish.yml",
+                "README.md",
+                "tests/test_memory_publish_workflow.py",
+            ),
+        )
+        self.assertEqual(len(shell_29.allowed_paths or ()), 3)
+        console_36 = POLICIES["fah-console-36"]
+        self.assertTrue(console_36.enabled)
+        self.assertEqual(console_36.repository, "free-autonomy-harness/fah-console")
+        self.assertEqual(console_36.base_ref, "main")
+        self.assertEqual(console_36.head_ref, "feat/t85-console-const-dedup")
+        self.assertEqual(console_36.pr, 36)
+        self.assertEqual(console_36.native_checks, ("test",))
+        self.assertIsNone(console_36.issue)
+        self.assertIsNone(console_36.issue_repo)
+        self.assertEqual(
+            console_36.allowed_paths,
+            (
+                "src/repositoryTasks.test.ts",
+                "src/runs.test.ts",
+            ),
+        )
+        self.assertEqual(len(console_36.allowed_paths or ()), 2)
+        console_37 = POLICIES["fah-console-37"]
+        self.assertTrue(console_37.enabled)
+        self.assertEqual(console_37.repository, "free-autonomy-harness/fah-console")
+        self.assertEqual(console_37.base_ref, "main")
+        self.assertEqual(console_37.head_ref, "feat/console-logo-starfield")
+        self.assertEqual(console_37.pr, 37)
+        self.assertEqual(console_37.native_checks, ("test",))
+        self.assertIsNone(console_37.issue)
+        self.assertIsNone(console_37.issue_repo)
+        self.assertEqual(
+            console_37.allowed_paths,
+            (
+                "app.browser.e2e.ts",
+                "index.html",
+                "public/logo.svg",
+                "src/components/ConsolePage.tsx",
+                "src/components/LoginPage.tsx",
+                "src/main.tsx",
+                "src/space.css",
+            ),
+        )
+        self.assertEqual(len(console_37.allowed_paths or ()), 7)
+
+        work_42 = POLICIES["fah-work-42"]
+        # PR #42 merged; P8 cleanup keeps it as an audit record.
+        self.assertFalse(work_42.enabled)
+        self.assertEqual(work_42.repository, "free-autonomy-harness/fah-work")
+        self.assertEqual(work_42.head_ref, "fix/testuser-recreate-guard-followup")
+        self.assertEqual(work_42.pr, 42)
+        self.assertEqual(work_42.native_checks, ("test",))
+        self.assertEqual(
+            work_42.allowed_paths,
+            ("scripts/test_user_requests.py", "tests/test_test_user_requests.py"),
         )
 
         policy_self53 = POLICIES["fah-manage-settings-53"]
