@@ -420,7 +420,7 @@ class ManifestTest(unittest.TestCase):
         # P2 добавляет 4 канала + self-62; P3 выключает self-62, добавляет 6
         # каналов + self-64; P4 выключает 10 merged-enabled (self-64,
         # core-197/206/310, fah-shell-25, fah-work-21/37/38/39/40) и добавляет
-        # 4 канала → ровно 28 enabled (до self-канала P4).
+        # 4 канала + self-66 → ровно 29 enabled.
         self.assertEqual(
             {cid for cid, p in POLICIES.items() if p.enabled},
             {
@@ -457,6 +457,8 @@ class ManifestTest(unittest.TestCase):
                 "fah-shell-31",
                 "fah-manage-settings-63",
                 "fah-manage-settings-1",
+                # self-канал P4
+                "fah-manage-settings-66",
             },
         )
 
@@ -685,6 +687,7 @@ class ManifestTest(unittest.TestCase):
                 "fah-shell-31",
                 "fah-manage-settings-63",
                 "fah-manage-settings-1",
+                "fah-manage-settings-66",
             },
         )
         # P4 cleanup: merged-enabled channels are audit records now.
