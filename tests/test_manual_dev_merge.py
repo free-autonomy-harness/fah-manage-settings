@@ -415,12 +415,13 @@ class ManifestTest(unittest.TestCase):
     def test_enabled_channels_are_exactly_the_current_open_wave(self) -> None:
         # Enabled-множество меняется только policy-PR'ами (merge PR сам канал
         # не выключает), поэтому в окне merge-волны оно детерминировано.
-        # Live-аудит ветки: каждый enabled-канал указывает на open PR.
+        # Инвариант после P4: каждый enabled-канал указывает на open PR
+        # (live-аудит ветки), а merged/closed каналы выключены audit-записями.
         # merged-каналы (self #60/#61, fah-docs-27) выключены (audit records);
         # P2 добавляет 4 канала + self-62; P3 выключает self-62, добавляет 6
-        # каналов + self-64; P4 выключает 10 merged-enabled (self-64,
-        # core-197/206/310, fah-shell-25, fah-work-21/37/38/39/40) и добавляет
-        # 4 канала + self-66 → ровно 29 enabled.
+        # каналов + self-64; P4 выключает 11 merged-enabled (self-64,
+        # core-197/206/310, fah-shell-25, fah-work-21/37/38/39/40, fah-docs-28)
+        # и добавляет 4 канала + self-66 → ровно 28 enabled.
         self.assertEqual(
             {cid for cid, p in POLICIES.items() if p.enabled},
             {
@@ -445,13 +446,12 @@ class ManifestTest(unittest.TestCase):
                 "fah-console-34",
                 "fah-shell-27",
                 "fah-shell-28",
-                # 6 каналов P3 (self-62 выключен P3 cleanup)
+                # 5 каналов P3 (self-62 выключен P3 cleanup; docs-28 merged → P4)
                 "fah-shell-26",
                 "fah-verify-19",
                 "fah-console-35",
                 "fah-work-22",
                 "fah-core-210",
-                "fah-docs-28",
                 # 4 канала P4
                 "core-272",
                 "fah-shell-31",
@@ -702,6 +702,7 @@ class ManifestTest(unittest.TestCase):
             "fah-work-39",
             "fah-work-40",
             "fah-manage-settings-64",
+            "fah-docs-28",
         ):
             self.assertFalse(POLICIES[merged_channel].enabled, merged_channel)
         self.assertFalse(POLICIES["fah-shell-1"].enabled)

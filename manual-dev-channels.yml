@@ -3809,8 +3809,10 @@ channels:
 
   fah-docs-28:
     # Merge wave 2026-12-17: T59 safe-exit docs. Native docs=success on exact
-    # head f22a7e77228099c17782908aadea7221d5130a7a; PR #28 open, base main.
-    enabled: true
+    # head f22a7e77228099c17782908aadea7221d5130a7a; base main.
+    # fah-docs#28 merged 2026-12-17T11:59:02Z as b17117cd8646e50eecec61b9d33e61ad1da9513c;
+    # disabled by P4 cleanup (audit record).
+    enabled: false
     repository: free-autonomy-harness/fah-docs
     base_ref: main
     head_ref: feat/t59-safe-exit-docs
@@ -3847,7 +3849,8 @@ channels:
   # SHAs match, the native check-runs on that SHA are success, and
   # allowed_paths is the exact pulls/N/files set (alphabetical).
   core-272:
-    # Verified head 0e4fc2fa575223955eca456a52247f3f10174701; native test=success;
+    # Verified head 36fb77944ead2c7557f0bf4e89fb6f1d386f606d; native test=success;
+    # Files API path-set re-checked on this head: unchanged, 11 files == allowed_paths.
     # mergeable_state=blocked (PR gates, not conflict). Merge-order: after #310
     # (merged), before #298/#309; after #298 rebase + full re-audit of new head.
     enabled: true
