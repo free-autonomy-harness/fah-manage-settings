@@ -426,7 +426,7 @@ class ManifestTest(unittest.TestCase):
         # + self-68 → ровно 27 enabled; P6 выключает 2 merged (fah-verify-17,
         # self-68), добавляет fah-verify-20 и self-69 → ровно 27 enabled;
         # P7 выключает merged self-69 и добавляет fah-verify-23 → ровно
-        # 27 enabled.
+        # 27 enabled, затем self-канал PR #70 → ровно 28 enabled.
         self.assertEqual(
             {cid for cid, p in POLICIES.items() if p.enabled},
             {
@@ -466,6 +466,8 @@ class ManifestTest(unittest.TestCase):
                 "fah-verify-20",
                 # 1 канал P7 (self-69 merged → P7 cleanup)
                 "fah-verify-23",
+                # self-канал PR #70
+                "fah-manage-settings-70",
             },
         )
 
@@ -700,10 +702,11 @@ class ManifestTest(unittest.TestCase):
                 "fah-verify-20",
                 "fah-manage-settings-69",
                 "fah-verify-23",
+                "fah-manage-settings-70",
             },
         )
-        self.assertEqual(len(POLICIES), 227)
-        self.assertEqual(sum(1 for policy in POLICIES.values() if policy.enabled), 27)
+        self.assertEqual(len(POLICIES), 228)
+        self.assertEqual(sum(1 for policy in POLICIES.values() if policy.enabled), 28)
         # P4 cleanup: merged-enabled channels are audit records now.
         for merged_channel in (
             "core-197",
@@ -4108,6 +4111,22 @@ class ManifestTest(unittest.TestCase):
         self.assertIsNone(policy_self69.issue_repo)
         self.assertEqual(
             policy_self69.allowed_paths,
+            ("manual-dev-channels.yml", "tests/test_manual_dev_merge.py"),
+        )
+
+        policy_self70 = POLICIES["fah-manage-settings-70"]
+        self.assertTrue(policy_self70.enabled)
+        self.assertEqual(
+            policy_self70.repository, "free-autonomy-harness/fah-manage-settings"
+        )
+        self.assertEqual(policy_self70.base_ref, "main")
+        self.assertEqual(policy_self70.head_ref, "chore/policy-add-wave7")
+        self.assertEqual(policy_self70.pr, 70)
+        self.assertEqual(policy_self70.native_checks, ("test",))
+        self.assertIsNone(policy_self70.issue)
+        self.assertIsNone(policy_self70.issue_repo)
+        self.assertEqual(
+            policy_self70.allowed_paths,
             ("manual-dev-channels.yml", "tests/test_manual_dev_merge.py"),
         )
 
