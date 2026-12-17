@@ -417,8 +417,8 @@ class ManifestTest(unittest.TestCase):
         # не выключает), поэтому в окне merge-волны оно детерминировано.
         # Live-аудит ветки: каждый enabled-канал указывает на open PR.
         # merged-каналы (self #60/#61, fah-docs-27) выключены (audit records);
-        # P2 добавляет 4 канала + self-62; P3 выключает self-62 и добавляет 5
-        # → ровно 32 enabled.
+        # P2 добавляет 4 канала + self-62; P3 выключает self-62 и добавляет 6
+        # → ровно 33 enabled.
         self.assertEqual(
             {cid for cid, p in POLICIES.items() if p.enabled},
             {
@@ -452,12 +452,13 @@ class ManifestTest(unittest.TestCase):
                 "fah-console-34",
                 "fah-shell-27",
                 "fah-shell-28",
-                # 5 каналов P3 (self-62 выключен P3 cleanup)
+                # 6 каналов P3 (self-62 выключен P3 cleanup)
                 "fah-shell-26",
                 "fah-verify-19",
                 "fah-console-35",
                 "fah-work-22",
                 "fah-core-210",
+                "fah-docs-28",
             },
         )
 
@@ -680,6 +681,7 @@ class ManifestTest(unittest.TestCase):
                 "fah-console-35",
                 "fah-work-22",
                 "fah-core-210",
+                "fah-docs-28",
             },
         )
         self.assertFalse(POLICIES["fah-shell-1"].enabled)

@@ -3795,3 +3795,20 @@ channels:
     allowed_paths:
       - publish/apply.py
       - tests/test_push_branch_resume.py
+
+  fah-docs-28:
+    # Merge wave 2026-12-17: T59 safe-exit docs. Native docs=success on exact
+    # head f22a7e77228099c17782908aadea7221d5130a7a; PR #28 open, base main.
+    enabled: true
+    repository: free-autonomy-harness/fah-docs
+    base_ref: main
+    head_ref: feat/t59-safe-exit-docs
+    pr: 28
+    native_checks: [docs]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - architecture/architecture.md
+      - guides/agent-guide-core.md
+      - operations/operations.md
+      - runbooks/operator-runbook.md
