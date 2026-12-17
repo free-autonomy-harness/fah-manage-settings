@@ -429,8 +429,7 @@ class ManifestTest(unittest.TestCase):
         # P8 выключает merged fah-work-42 и self-70, superseded core-298
         # (split-стек fah-core-316/317/318), добавляет 9 каналов волны 8
         # (fah-core-312/313/316/317/318, fah-shell-30/29, fah-console-36/37)
-        # → ровно 34 enabled; self-канал этого PR добавляется после создания
-        # PR → ровно 35 enabled.
+        # + self-71 → ровно 35 enabled.
         self.assertEqual(
             {cid for cid, p in POLICIES.items() if p.enabled},
             {
@@ -477,6 +476,8 @@ class ManifestTest(unittest.TestCase):
                 "fah-shell-29",
                 "fah-console-36",
                 "fah-console-37",
+                # self-канал PR #71
+                "fah-manage-settings-71",
             },
         )
 
@@ -722,10 +723,11 @@ class ManifestTest(unittest.TestCase):
                 "fah-shell-29",
                 "fah-console-36",
                 "fah-console-37",
+                "fah-manage-settings-71",
             },
         )
-        self.assertEqual(len(POLICIES), 237)
-        self.assertEqual(sum(1 for policy in POLICIES.values() if policy.enabled), 34)
+        self.assertEqual(len(POLICIES), 238)
+        self.assertEqual(sum(1 for policy in POLICIES.values() if policy.enabled), 35)
         # P4 cleanup: merged-enabled channels are audit records now.
         for merged_channel in (
             "core-197",
@@ -4414,6 +4416,23 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual(
             work_42.allowed_paths,
             ("scripts/test_user_requests.py", "tests/test_test_user_requests.py"),
+        )
+
+        policy_self71 = POLICIES["fah-manage-settings-71"]
+        # Self-channel for this PR (#71).
+        self.assertTrue(policy_self71.enabled)
+        self.assertEqual(
+            policy_self71.repository, "free-autonomy-harness/fah-manage-settings"
+        )
+        self.assertEqual(policy_self71.base_ref, "main")
+        self.assertEqual(policy_self71.head_ref, "chore/policy-add-wave8")
+        self.assertEqual(policy_self71.pr, 71)
+        self.assertEqual(policy_self71.native_checks, ("test",))
+        self.assertIsNone(policy_self71.issue)
+        self.assertIsNone(policy_self71.issue_repo)
+        self.assertEqual(
+            policy_self71.allowed_paths,
+            ("manual-dev-channels.yml", "tests/test_manual_dev_merge.py"),
         )
 
         policy_self53 = POLICIES["fah-manage-settings-53"]
