@@ -13,6 +13,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 from urllib.parse import parse_qs, urlparse
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -77,6 +78,7 @@ def pull(
     merged_at: str | None = None,
     title: str = "PR title",
     body: str = "PR body",
+    issue: int | None = None,
 ) -> dict:
     return {
         "number": number,
@@ -89,6 +91,7 @@ def pull(
         "merged_at": merged_at,
         "title": title,
         "body": body,
+        "issue": issue,
     }
 
 
@@ -152,7 +155,7 @@ def channel_yaml(
     *,
     enabled: bool = True,
     repo: str = CORE,
-    pr: int = 1,
+    pr: object = 1,
     head_ref: str | None = None,
     base_ref: str = "main",
     native: str = "[test]",
@@ -325,6 +328,51 @@ class ScanTest(ChannelGenCase):
         self.assertEqual([c.verdict for c in candidates], ["duplicate-head"])
         self.assertIn("core-5", candidates[0].detail)
 
+    def test_scan_closed_or_merged_pr_is_not_candidate(self) -> None:
+        gh = FakeGH()
+        gen = self.generator(gh)
+        route_pr(gh, CORE, pull(20, state="closed"))
+        route_pr(
+            gh,
+            CORE,
+            pull(21, state="closed", merged_at="2026-12-17T09:40:50Z"),
+        )
+        candidates = gen.scan([CORE], [20, 21])
+        self.assertEqual(
+            [c.verdict for c in candidates], ["not-mergeable", "not-mergeable"]
+        )
+        self.assertIn("pr_state=closed", candidates[0].detail)
+
+    def test_scan_missing_context_requires_no_issue(self) -> None:
+        gh = FakeGH()
+        gen = self.generator(gh)
+        route_pr(gh, CORE, pull(30, title="", body=""))
+        route_pr(gh, CORE, pull(31, title="", body="", issue=123))
+        route_pr(gh, CORE, pull(32, title="Title", body="", issue=123))
+        route_pr(gh, CORE, pull(33, title="Title", body=""))
+        candidates = gen.scan([CORE], [30, 31, 32, 33])
+        self.assertEqual(
+            {c.pr: c.verdict for c in candidates},
+            {
+                30: "missing-context",
+                31: "candidate",
+                32: "candidate",
+                33: "missing-context",
+            },
+        )
+
+    def test_scan_id_collision_with_malformed_record(self) -> None:
+        gh = FakeGH()
+        # pr: ten не проходит строгую схему, но id core-10 уже занят записью.
+        manifest = manifest_text(
+            channel_yaml("core-10", enabled=False, pr="ten", head_ref="feat/bad")
+        )
+        gen = self.generator(gh, manifest=manifest)
+        route_pr(gh, CORE, pull(10, head_ref="feat/live"))
+        candidates = gen.scan([CORE], [10])
+        self.assertEqual(candidates[0].channel_id, "core-10")
+        self.assertIn("id-collision", candidates[0].warnings)
+
 
 class CheckStaticTest(ChannelGenCase):
     def test_check_reports_duplicate_channel_key(self) -> None:
@@ -405,6 +453,46 @@ class CheckStaticTest(ChannelGenCase):
         result = gen.check(offline=True)
         self.assertEqual(gh.calls, [])
         self.assertEqual(result.exit_code(), 0)
+
+    def test_paths_unsorted_only_for_enabled_or_all(self) -> None:
+        disabled = manifest_text(
+            channel_yaml("core-1", pr=1, enabled=False, paths=["b.py", "a.py"])
+        )
+        gen = self.generator(
+            FakeGH(), manifest=disabled, guard=guard_text({"core-1"}, set())
+        )
+        codes = [finding.code for finding in gen.check(offline=True).findings]
+        self.assertNotIn("W-PATHS-UNSORTED", codes)
+        # --all явно включает disabled audit-записи.
+        codes_all = [
+            finding.code
+            for finding in gen.check(offline=True, all_records=True).findings
+        ]
+        self.assertIn("W-PATHS-UNSORTED", codes_all)
+        enabled = manifest_text(
+            channel_yaml("core-2", pr=2, paths=["b.py", "a.py"])
+        )
+        gen_enabled = self.generator(
+            FakeGH(), manifest=enabled, guard=guard_text({"core-2"}, {"core-2"})
+        )
+        codes_enabled = [
+            finding.code for finding in gen_enabled.check(offline=True).findings
+        ]
+        self.assertIn("W-PATHS-UNSORTED", codes_enabled)
+
+    def test_guard_enabled_empty_literal_is_valid(self) -> None:
+        manifest = manifest_text(
+            channel_yaml("core-1", pr=1, enabled=False),
+            channel_yaml("core-2", pr=2, enabled=False),
+        )
+        guard_path = self.write(
+            "test_guard.py", guard_text({"core-1", "core-2"}, set())
+        )
+        guard = cg.GuardTest(guard_path)
+        self.assertEqual(guard.literal_ids(cg.ENABLED_GUARD_TEST), set())
+        gen = self.generator(FakeGH(), manifest=manifest, guard=guard.text)
+        codes = [finding.code for finding in gen.check(offline=True).findings]
+        self.assertNotIn("E-GUARD-ENABLED", codes)
 
 
 class CheckLiveTest(ChannelGenCase):
@@ -529,6 +617,30 @@ class CheckLiveTest(ChannelGenCase):
         self.assertTrue(gh.calls)
         self.assertEqual({method for method, _ in gh.calls}, {"get"})
 
+    def test_main_converts_network_runtime_error_to_exit_2(self) -> None:
+        gh = FakeGH()
+        manifest_path = self.write(
+            "manual-dev-channels.yml",
+            manifest_text(channel_yaml("core-1", pr=1)),
+        )
+        guard_path = self.write(
+            "test_guard.py", guard_text({"core-1"}, {"core-1"})
+        )
+        gh.route(
+            f"/repos/{CORE}/pulls/1",
+            RuntimeError("network error for https://api.github.com: boom"),
+        )
+        stderr = io.StringIO()
+        with (
+            mock.patch.object(cg, "_make_gh", return_value=gh),
+            contextlib.redirect_stderr(stderr),
+        ):
+            code = cg.main(
+                ["check", "--manifest", str(manifest_path), "--test", str(guard_path)]
+            )
+        self.assertEqual(code, 2)
+        self.assertIn("network error", stderr.getvalue())
+
     def test_dry_run_is_default_and_writes_nothing(self) -> None:
         gh = FakeGH()
         manifest_path = self.write(
@@ -594,6 +706,9 @@ class RealManifestSmokeTest(unittest.TestCase):
         self.assertNotIn("E-DUP-ID", codes)
         self.assertNotIn("E-GUARD-ID", codes)
         self.assertNotIn("E-GUARD-ENABLED", codes)
+        self.assertEqual(result.exit_code(), 0)
+        # --strict в PR3 CI должен быть зелёным: WARN на легаси-записях нет.
+        self.assertEqual(gen.check(offline=True, strict=True).exit_code(), 0)
         self.assertEqual(cg.DEFAULT_MANIFEST.read_text(encoding="utf-8"), before)
 
 

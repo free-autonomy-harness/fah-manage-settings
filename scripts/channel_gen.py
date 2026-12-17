@@ -474,8 +474,9 @@ class GuardTest:
                     group_start = None
         if best is None:
             return None
-        ids = set(QUOTED_RE.findall(best))
-        return ids or None
+        # Пустой литерал — легитимное значение (например, все каналы disabled):
+        # set() != None и не должен превращаться в «cannot parse».
+        return set(QUOTED_RE.findall(best))
 
 
 # ------------------------------------------------------------------ generator
@@ -524,9 +525,14 @@ class ChannelGen:
             head_ref = raw.get("head_ref")
             if not isinstance(repo, str):
                 continue
-            if isinstance(number, int) and not isinstance(number, bool) and number > 0:
+            valid_pr = (
+                isinstance(number, int) and not isinstance(number, bool) and number > 0
+            )
+            if valid_pr:
                 by_pr.setdefault((repo, number), channel_id)
-                by_id.setdefault(channel_id, (repo, number))
+            # by_id занимается и malformed-записью (sentinel -1): иначе live PR
+            # молча получил бы занятый id без предупреждения об id-collision.
+            by_id.setdefault(channel_id, (repo, number if valid_pr else -1))
             if isinstance(head_ref, str) and head_ref:
                 by_head.setdefault((repo, head_ref), []).append(channel_id)
         return by_pr, by_head, by_id
@@ -559,6 +565,9 @@ class ChannelGen:
         draft = bool(pr.get("draft"))
         title = str(pr.get("title") or "")
         body = str(pr.get("body") or "")
+        state = str(pr.get("state") or "")
+        issue = pr.get("issue")
+        has_issue = issue not in (None, "")
 
         warnings: list[str] = []
         if mergeable_state == "blocked":
@@ -595,10 +604,16 @@ class ChannelGen:
         elif failures:
             verdict = "missing-native"
             detail = ", ".join(failures)
-        elif mergeable is not True or mergeable_state in BLOCKED_MERGEABLE_STATES:
+        elif (
+            mergeable is not True
+            or mergeable_state in BLOCKED_MERGEABLE_STATES
+            or state != "open"
+        ):
             verdict = "not-mergeable"
             detail = f"mergeable={mergeable!r} state={mergeable_state}"
-        elif not title.strip() or not body.strip():
+            if state != "open":
+                detail += f" pr_state={state or 'missing'}"
+        elif not has_issue and (not title.strip() or not body.strip()):
             verdict = "missing-context"
             detail = "empty PR title/body and no issue"
         else:
@@ -751,7 +766,13 @@ class ChannelGen:
                     )
                 )
             paths = raw.get("allowed_paths")
-            if isinstance(paths, list) and all(isinstance(p, str) for p in paths):
+            # Disabled audit-записи — замороженная история: unsorted paths там
+            # не шумят в diff и не должны красить --strict CI (--all их включает).
+            if (
+                (enabled or all_records)
+                and isinstance(paths, list)
+                and all(isinstance(p, str) for p in paths)
+            ):
                 if list(paths) != sorted(set(paths)):
                     findings.append(
                         Finding(
@@ -1216,6 +1237,11 @@ def main(argv: list[str] | None = None) -> int:
             )
         return 2
     except ManualDevMergeError as exc:
+        print(f"channel_gen: {exc}", file=sys.stderr)
+        return 2
+    except RuntimeError as exc:
+        # gh.py бросает голый RuntimeError на network error/invalid JSON:
+        # это операционная ошибка §3.6 (exit 2), а не traceback.
         print(f"channel_gen: {exc}", file=sys.stderr)
         return 2
 
