@@ -63,7 +63,8 @@ def list_busy_review_streams(
 
     Lease = check run ``LEASE_CHECK_NAME`` на anchor-коммите, статус
     queued/in_progress, created_at внутри TTL, валидный ``stream=<N>`` в
-    title. Любая ошибка API/неожиданный payload → ``None`` (fail-soft:
+    ``output.title`` (так заголовок отдаёт live API check-runs). Любая
+    ошибка API/неожиданный payload → ``None`` (fail-soft:
     выбор потока не гейт; dispatch уйдёт без stream-полей).
     """
     if now_ts is None:
@@ -73,7 +74,8 @@ def list_busy_review_streams(
         try:
             data = gh.get(
                 f"/repos/{verify_repo}/commits/{LEASE_ANCHOR_SHA}/check-runs"
-                f"?check_name={LEASE_CHECK_NAME}&status={status}&per_page=100"
+                f"?check_name={LEASE_CHECK_NAME}&status={status}"
+                f"&filter=all&per_page=100"
             )
         except Exception:  # noqa: BLE001 — выбор потока не должен ронять dispatch
             return None
@@ -87,7 +89,9 @@ def list_busy_review_streams(
             created = _parse_created_at(run.get("created_at"))
             if created is None or (now_ts - created) > LEASE_TTL_SECONDS:
                 continue
-            match = _TITLE_STREAM_RE.search(str(run.get("title") or ""))
+            output = run.get("output")
+            title = output.get("title") if isinstance(output, dict) else None
+            match = _TITLE_STREAM_RE.search(str(title or ""))
             if match is None:
                 continue
             busy.add(int(match.group(1)))

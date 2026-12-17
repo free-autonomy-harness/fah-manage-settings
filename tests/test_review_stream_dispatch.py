@@ -39,7 +39,8 @@ def _lease_row(lease_id: int, stream: int, *, age_seconds: float = 0.0) -> dict:
         "name": LEASE_CHECK_NAME,
         "status": "in_progress",
         "created_at": created.isoformat().replace("+00:00", "Z"),
-        "title": f"stream={stream}",
+        # Live API check-runs: заголовок вложен в output.title.
+        "output": {"title": f"stream={stream}"},
         "external_id": "run",
     }
 
@@ -66,6 +67,28 @@ class ListBusyStreamsTest(unittest.TestCase):
         gh = _LeaseGH([_lease_row(100, 1), _lease_row(101, 3)])
         self.assertEqual(list_busy_review_streams(gh, "o/fah-verify"), [1, 3])
         self.assertIn("/commits/", gh.gets[0])
+
+    def test_stream_is_read_from_output_title_only(self) -> None:
+        # Live-форма API: заголовок в output.title. Top-level title
+        # (старая неверная форма) поток не занимает.
+        flat = _lease_row(100, 1)
+        flat["title"] = flat.pop("output")["title"]
+        self.assertEqual(list_busy_review_streams(_LeaseGH([flat]), "o/fah-verify"), [])
+        broken = _lease_row(101, 2)
+        broken["output"] = "stream=2"
+        self.assertEqual(
+            list_busy_review_streams(_LeaseGH([broken]), "o/fah-verify"), []
+        )
+
+    def test_lease_listing_requests_filter_all(self) -> None:
+        # Дефолт check-runs API — filter=latest: одновременные lease'ы с
+        # одинаковым именем были бы спрятаны. Параметр обязан уходить.
+        gh = _LeaseGH([])
+        list_busy_review_streams(gh, "o/fah-verify")
+        self.assertEqual(len(gh.gets), 2)
+        for path in gh.gets:
+            self.assertIn("filter=all", path)
+            self.assertIn("per_page=100", path)
 
     def test_completed_and_stale_do_not_hold_capacity(self) -> None:
         stale = _lease_row(102, 2, age_seconds=10_000)
