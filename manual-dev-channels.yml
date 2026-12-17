@@ -3154,7 +3154,8 @@ channels:
       - guides/CAPABILITIES.md
 
   fah-verify-17:
-    enabled: true
+    # fah-verify#17 merged f109c589c89e92d41f60cfd195bf4c9ef075b809 (2026-12-17T12:36:53Z); disabled by P6 cleanup (audit record).
+    enabled: false
     repository: free-autonomy-harness/fah-verify
     base_ref: main
     head_ref: feat/meta-review-diff-chunking
@@ -3958,7 +3959,8 @@ channels:
   fah-manage-settings-68:
     # Self-channel for PR #68 (P5 wave-5 add-list); head advances with each
     # push; re-GET before dispatch.
-    enabled: true
+    # fah-manage-settings#68 merged a8b0db4de7d005b18236210d3ed35049e373a2da; disabled by P6 cleanup (audit record).
+    enabled: false
     repository: free-autonomy-harness/fah-manage-settings
     base_ref: main
     head_ref: chore/policy-add-wave5
@@ -3969,3 +3971,34 @@ channels:
     allowed_paths:
       - manual-dev-channels.yml
       - tests/test_manual_dev_merge.py
+
+  # Policy wave 6 (P6, on main after P5 merge): 1 live open PR.
+  # Every entry below was re-read from the live pulls API, pulls/N/files and
+  # check-runs on the head SHA at policy time (2026-12-17): repository+PR and
+  # repository+head_ref are unique against all channels above, expected head
+  # SHAs match, the native check-runs on that SHA are success, and
+  # allowed_paths is the exact pulls/N/files set (alphabetical).
+  fah-verify-20:
+    # Verified head 501f820a1a863e8f8c95cdbb3cd83778a7a6298a; native test=success, verify=success.
+    enabled: true
+    repository: free-autonomy-harness/fah-verify
+    base_ref: main
+    head_ref: feat/review-streams
+    pr: 20
+    native_checks: [test, verify]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - .github/workflows/meta-review.yml
+      - scripts/meta_review.py
+      - scripts/review_streams.py
+      - scripts/stream_lease.py
+      - tests/test_meta_review.py
+      - tests/test_meta_review_workflow.py
+      - tests/test_review_streams.py
+      - tests/test_stream_lease.py
+
+  # TODO(P6): fah-verify-12 (PR #12, head 0e43495cd5195567a6ef5b9632419405268c4393)
+  # is still open and was not ready at policy time: fah-verify#20 must merge
+  # first. Add it in the next wave with native_checks [test, verify] and the
+  # live pulls/12/files allowed_paths.
