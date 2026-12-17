@@ -15,6 +15,7 @@ verify до шага с тестами — тот же паттерн, что в
 """
 from __future__ import annotations
 
+import re
 import unittest
 from pathlib import Path
 
@@ -24,6 +25,16 @@ ROOT = Path(__file__).resolve().parents[1]
 WF_DIR = ROOT / ".github" / "workflows"
 CI_YML = WF_DIR / "ci.yml"
 VERIFY_REPO = "free-autonomy-harness/fah-verify"
+GITLEAKS_VERSION = "8.30.1"
+# Публичный sha256 релизного archive'а (gitleaks_8.30.1_checksums.txt), не секрет.
+GITLEAKS_SHA256 = "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
+# Формы реальных токенов, которых не должно быть в ci.yml в открытом виде.
+_TOKEN_LIKE = (
+    r"ghp_[A-Za-z0-9]{20,}",
+    r"xox[baprs]-[0-9]",
+    r"AKIA[0-9A-Z]{16}",
+    r"sk-[A-Za-z0-9]{20,}",
+)
 
 
 class _StrictLoader(yaml.SafeLoader):
@@ -54,6 +65,18 @@ def _steps(doc: dict) -> list[dict]:
             if isinstance(step, dict):
                 steps.append(step)
     return steps
+
+
+def _step_run(step: dict) -> str:
+    run = step.get("run")
+    return run if isinstance(run, str) else ""
+
+
+def _find_step(steps: list[dict], needle: str) -> tuple[int | None, dict | None]:
+    for i, step in enumerate(steps):
+        if needle in _step_run(step):
+            return i, step
+    return None, None
 
 
 class ManageSettingsCiWorkflowTest(unittest.TestCase):
@@ -136,6 +159,103 @@ class ManageSettingsCiWorkflowTest(unittest.TestCase):
             [],
             "дубликаты ключей GitHub отвергает целиком: " + "; ".join(problems),
         )
+
+
+class ManageSettingsGitleaksCiTest(unittest.TestCase):
+    """gitleaks guard в ci.yml: pinned+sha256 install и скан added lines.
+
+    Секрет в manage-PR иначе ловится только глазами ревьюера: других
+    сканеров секретов в CI этого репо нет. Guard обязан падать (fail-closed),
+    а не скипаться, при отсутствии бинаря/битом archive/hash.
+    """
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.doc = yaml.safe_load(CI_YML.read_text(encoding="utf-8")) or {}
+        cls.steps = _steps(cls.doc)
+
+    def test_gitleaks_install_pinned_and_sha256_verified(self) -> None:
+        _, step = _find_step(self.steps, "gitleaks_${version}_linux_x64.tar.gz")
+        self.assertIsNotNone(step, "ci.yml: нет шага установки gitleaks")
+        run = _step_run(step)
+        self.assertIn(f'version="{GITLEAKS_VERSION}"', run, "ci.yml: версия gitleaks не запинена")
+        self.assertIn(f'sha256="{GITLEAKS_SHA256}"', run, "ci.yml: нет pinned sha256 archive'а")
+        self.assertIn("releases/download/v${version}/", run)
+        self.assertNotIn("latest", run, "ci.yml: gitleaks должен быть pinned, не latest")
+        # Скачивание в файл, а не pipe в tar: hash проверяется ДО распаковки.
+        self.assertRegex(run, r"curl[^\n]*-o\s")
+        self.assertNotRegex(run, r"curl[^\n]*\|\s*tar")
+        sha_pos = run.find("sha256sum --check --strict")
+        tar_pos = run.find("tar -xzf")
+        self.assertGreaterEqual(sha_pos, 0, "ci.yml: нет sha256sum --check --strict")
+        self.assertGreaterEqual(tar_pos, 0, "ci.yml: нет распаковки tar -xzf")
+        self.assertLess(sha_pos, tar_pos, "ci.yml: sha256 проверяется ПОСЛЕ распаковки")
+
+    def test_gitleaks_scan_only_added_lines(self) -> None:
+        _, step = _find_step(self.steps, "gitleaks detect")
+        self.assertIsNotNone(step, "ci.yml: нет шага gitleaks detect")
+        run = _step_run(step)
+        self.assertIn("--no-git", run)
+        self.assertIn("--redact", run)
+        self.assertIn("git diff -U0", run)
+        self.assertIn('"${base}...HEAD"', run, "ci.yml: diff не от merge-base")
+        env = step.get("env") or {}
+        base_expr = str(env.get("BASE_SHA") or "")
+        self.assertIn("github.event.pull_request.base.sha", base_expr)
+        self.assertIn("github.event.before", base_expr)
+        self.assertIn("HEAD^", run, "ci.yml: нет fallback при пустом/нулевом before")
+
+    def test_gitleaks_steps_order_install_scan_tests(self) -> None:
+        install_idx, _ = _find_step(self.steps, "gitleaks_${version}_linux_x64.tar.gz")
+        scan_idx, _ = _find_step(self.steps, "gitleaks detect")
+        test_idx, _ = _find_step(self.steps, "unittest discover")
+        self.assertIsNotNone(install_idx, "ci.yml: нет установки gitleaks")
+        self.assertIsNotNone(scan_idx, "ci.yml: нет скана gitleaks")
+        self.assertIsNotNone(test_idx, "ci.yml: нет шага unittest")
+        self.assertLess(install_idx, scan_idx, "ci.yml: скан gitleaks ДО установки")
+        self.assertLess(scan_idx, test_idx, "ci.yml: скан gitleaks не ДО тестов")
+
+    def test_gitleaks_fail_closed(self) -> None:
+        _, install = _find_step(self.steps, "gitleaks_${version}_linux_x64.tar.gz")
+        _, scan = _find_step(self.steps, "gitleaks detect")
+        for step in (install, scan):
+            self.assertIsNotNone(step)
+            self.assertNotIn(
+                "continue-on-error", step, "gitleaks-шаг не должен скипаться при ошибке"
+            )
+        install_run = _step_run(install)
+        self.assertIn("set -euo pipefail", install_run)
+        self.assertIn("curl -fsSL", install_run)  # -f: HTTP-ошибка валит шаг
+        scan_run = _step_run(scan)
+        self.assertIn("set -euo pipefail", scan_run)
+        self.assertIn("command -v gitleaks", scan_run, "ci.yml: нет fail-closed проверки бинаря")
+        self.assertIn("exit 1", scan_run)
+
+    def test_checkout_fetches_full_history_for_diff_base(self) -> None:
+        for step in self.steps:
+            uses = step.get("uses")
+            if not (isinstance(uses, str) and uses.startswith("actions/checkout@")):
+                continue
+            with_ = step.get("with") or {}
+            if str(with_.get("repository") or ""):
+                continue  # checkout fah-verify рядом с репо, история не нужна
+            self.assertEqual(
+                str(with_.get("fetch-depth", "")),
+                "0",
+                "ci.yml: shallow checkout не содержит base SHA для added-lines diff",
+            )
+            return
+        self.fail("ci.yml: нет checkout репозитория")
+
+    def test_no_plaintext_secrets_in_ci_workflow(self) -> None:
+        text = CI_YML.read_text(encoding="utf-8")
+        self.assertNotIn("secrets.", text, "ci.yml: gitleaks-guard не должен требовать секретов")
+        for pattern in _TOKEN_LIKE:
+            self.assertIsNone(
+                re.search(pattern, text),
+                f"ci.yml: похоже на токен в открытом виде ({pattern})",
+            )
+        self.assertRegex(GITLEAKS_SHA256, r"^[0-9a-f]{64}$")
 
 
 if __name__ == "__main__":
