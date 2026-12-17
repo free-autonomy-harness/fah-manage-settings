@@ -3524,7 +3524,8 @@ channels:
   fah-docs-27:
     # Verified head 57f86b98e3b663480ff15fa754a7eec310072d50; native docs=success.
     # Merge BEFORE core-282: #282 deletes core docs whose main deltas live here.
-    enabled: true
+    # PR merged 2026-12-17; disabled but kept as audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-docs
     base_ref: main
     head_ref: docs/migration-next-chunk
