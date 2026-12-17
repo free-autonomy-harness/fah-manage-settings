@@ -433,6 +433,7 @@ class ManifestTest(unittest.TestCase):
                 # 15 open из policy#60
                 "core-197",
                 "core-206",
+                "fah-manage-settings-61",
                 "core-209",
                 "core-265",
                 "core-308",
