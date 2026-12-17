@@ -3073,7 +3073,8 @@ channels:
 
   core-302:
     # Reviewed head 9b1c9e61619be4013b2c90e23e7ac43104f23683; native test verified before dispatch.
-    enabled: true
+    # Disabled: PR merged/closed 302; kept for audit.
+    enabled: false
     repository: free-autonomy-harness/fah-core
     base_ref: main
     head_ref: feat/ab-quality-core
@@ -3503,7 +3504,8 @@ channels:
 
   fah-connection-7:
     # Verified head 13faf214a09ecbe5cce2ac35ffb0b071736dcacb; native test=success.
-    enabled: true
+    # Disabled: PR merged/closed 7; kept for audit.
+    enabled: false
     repository: free-autonomy-harness/fah-connection
     base_ref: main
     head_ref: feat/event-store-module-registry
@@ -3664,7 +3666,8 @@ channels:
 
   fah-shell-27:
     # Verified head b7180f8c2c59d8babcd4d6b2f0bcb2dddff3ad0d; native unit=success, parity=success.
-    enabled: true
+    # Disabled: PR merged/closed 27; kept for audit.
+    enabled: false
     repository: free-autonomy-harness/fah-shell
     base_ref: main
     head_ref: feat/harness2-candidate-report
@@ -3678,7 +3681,8 @@ channels:
 
   fah-shell-28:
     # Verified head 7a2ca7a2c82defcf09e45ec5db57b95a238692ba; native unit=success, parity=success.
-    enabled: true
+    # Disabled: PR merged/closed 28; kept for audit.
+    enabled: false
     repository: free-autonomy-harness/fah-shell
     base_ref: main
     head_ref: feat/jobbench-adapter
@@ -3716,7 +3720,8 @@ channels:
   # exact pulls/N/files set (alphabetical).
   fah-shell-26:
     # Verified head beb18282bcd7c0976f2e60f6c9ba9a617a7fa5e7; native unit=success, parity=success.
-    enabled: true
+    # Disabled: PR merged/closed 26; kept for audit.
+    enabled: false
     repository: free-autonomy-harness/fah-shell
     base_ref: main
     head_ref: feat/shell-memory-f3
@@ -3745,7 +3750,8 @@ channels:
 
   fah-console-35:
     # Verified head 7076a7c7a28bc591bc4b5b972919f506060a04f2; native test=success.
-    enabled: true
+    # Disabled: PR merged/closed 35; kept for audit.
+    enabled: false
     repository: free-autonomy-harness/fah-console
     base_ref: main
     head_ref: chore/console-20-leftovers
@@ -3760,7 +3766,8 @@ channels:
       - src/styles.css
 
   fah-work-22:
-    # Verified head 574a0588f1871f5e0b9ed48f58422e0f250f66c0; native test=success.
+    # Verified head 25f046df05f0e435c5536022291deb872ef5ac7b; native test=success.
+    # Files API re-checked on this exact head: unchanged, 26 files == allowed_paths.
     enabled: true
     repository: free-autonomy-harness/fah-work
     base_ref: main
@@ -3880,7 +3887,8 @@ channels:
 
   fah-shell-31:
     # Verified head 4a33b18c31eedfae8ff5d4d05b46e83cddd94550; native unit=success, parity=success.
-    enabled: true
+    # Disabled: PR merged/closed 31; kept for audit.
+    enabled: false
     repository: free-autonomy-harness/fah-shell
     base_ref: main
     head_ref: chore/t82-parity-pin-bump
@@ -4029,7 +4037,8 @@ channels:
   # allowed_paths is the exact pulls/N/files set (alphabetical).
   fah-verify-23:
     # Verified head 6af565f43b38f3f25c58f16b219d0a4534f5cf94; native test=success, verify=success.
-    enabled: true
+    # Disabled: PR merged/closed 23; kept for audit.
+    enabled: false
     repository: free-autonomy-harness/fah-verify
     base_ref: main
     head_ref: fix/chunk-review-scope
@@ -4228,7 +4237,8 @@ channels:
   fah-shell-30:
     # memory-publish stack PR-B; rebased on main after parent #26 merged.
     # Verified head 2cb74550775d8039f580ab3a6019f2891208bcae; native unit=success, parity=success.
-    enabled: true
+    # Disabled: PR merged/closed 30; kept for audit.
+    enabled: false
     repository: free-autonomy-harness/fah-shell
     base_ref: main
     head_ref: feat/shell-memory-pr-b
@@ -4244,7 +4254,8 @@ channels:
   fah-shell-29:
     # memory-publish stack PR-C; rebased on main after parent #26 merged.
     # Verified head aacf6c8fda2c8b21da66cb33585b8c2275cce280; native unit=success, parity=success.
-    enabled: true
+    # Disabled: PR merged/closed 29; kept for audit.
+    enabled: false
     repository: free-autonomy-harness/fah-shell
     base_ref: main
     head_ref: feat/shell-memory-pr-c
@@ -4258,7 +4269,8 @@ channels:
 
   fah-console-36:
     # Verified head d28c72ee4006e500f3049395653b113fedf3a732; native test=success.
-    enabled: true
+    # Disabled: PR merged/closed 36; kept for audit.
+    enabled: false
     repository: free-autonomy-harness/fah-console
     base_ref: main
     head_ref: feat/t85-console-const-dedup
@@ -4272,7 +4284,8 @@ channels:
 
   fah-console-37:
     # Verified head f3e125ed749ee24e8077599f966eea4aec9a2fd4; native test=success.
-    enabled: true
+    # Disabled: PR merged/closed 37; kept for audit.
+    enabled: false
     repository: free-autonomy-harness/fah-console
     base_ref: main
     head_ref: feat/console-logo-starfield
@@ -4292,11 +4305,105 @@ channels:
   fah-manage-settings-71:
     # Self-channel for PR #71 (P8 wave-8); head advances with each push;
     # re-GET before dispatch.
-    enabled: true
+    # PR #71 merged; disabled by P9 cleanup (audit record).
+    enabled: false
     repository: free-autonomy-harness/fah-manage-settings
     base_ref: main
     head_ref: chore/policy-add-wave8
     pr: 71
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - manual-dev-channels.yml
+      - tests/test_manual_dev_merge.py
+
+  # Policy wave 9 (P9, on main after #71 merge): 5 live open PRs.
+  # Every entry below was re-read from the live pulls API, pulls/N/files and
+  # check-runs on the exact head SHA at policy time (2026-12-17): PR is open,
+  # base is main, and allowed_paths is the exact Files API set (alphabetical).
+  fah-core-319:
+    # Verified head 043e96220f87ae27e4f1beb6f3ea16cc9c394a12; native test=success.
+    enabled: true
+    repository: free-autonomy-harness/fah-core
+    base_ref: main
+    head_ref: fix/usage-cost-unknown
+    pr: 319
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - scripts/usage.py
+      - tests/test_usage.py
+
+  fah-work-45:
+    # Verified head 4e9e540cacb64739d9f7847699e4f49dd192c9ee; native test=success.
+    enabled: true
+    repository: free-autonomy-harness/fah-work
+    base_ref: main
+    head_ref: fix/t74-test-user-guard
+    pr: 45
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - scripts/test_user.py
+      - tests/test_test_user.py
+      - tests/test_test_user_requests.py
+
+  fah-docs-29:
+    # Verified head 0d99a2375378ba0a6cba90fe6acd951a732c0c35; native docs=success.
+    enabled: true
+    repository: free-autonomy-harness/fah-docs
+    base_ref: main
+    head_ref: docs/port-core-deltas-before-282
+    pr: 29
+    native_checks: [docs]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - runbooks/operator-runbook.md
+
+  fah-verify-25:
+    # Verified head e6c60508989de450ef568eb3314159bf58bc9174; native test=success, verify=success.
+    # Q2-only mapping: VERIFY_NVIDIA_API_KEY=Q2, without Q1 fallback.
+    enabled: true
+    repository: free-autonomy-harness/fah-verify
+    base_ref: main
+    head_ref: feat/verify-q2-key
+    pr: 25
+    native_checks: [test, verify]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - .github/workflows/meta-review.yml
+      - harness.keys.yml
+      - scripts/nvidia_key.py
+      - tests/test_nvidia_key.py
+
+  fah-console-40:
+    # Verified head 0be116e541face0306ab5cd2931f73f56afa7c54; native test=success.
+    enabled: true
+    repository: free-autonomy-harness/fah-console
+    base_ref: main
+    head_ref: feat/console-logo-jpg
+    pr: 40
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - index.html
+      - src/components/ConsolePage.tsx
+      - src/components/LoginPage.tsx
+
+  fah-manage-settings-72:
+    # Self-channel for PR #72 (P9 wave-9); head advances with each push;
+    # re-GET before dispatch.
+    enabled: true
+    repository: free-autonomy-harness/fah-manage-settings
+    base_ref: main
+    head_ref: chore/policy-add-wave9
+    pr: 72
     native_checks: [test]
     issue: null
     issue_repo: null
