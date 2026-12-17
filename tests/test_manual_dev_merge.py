@@ -415,19 +415,19 @@ class ManifestTest(unittest.TestCase):
     def test_enabled_channels_are_exactly_the_current_open_wave(self) -> None:
         # Enabled-множество меняется только policy-PR'ами (merge PR сам канал
         # не выключает), поэтому в окне merge-волны оно детерминировано.
-        # Инвариант после P4: каждый enabled-канал указывает на open PR
+        # Инвариант после P5: каждый enabled-канал указывает на open PR
         # (live-аудит ветки), а merged/closed каналы выключены audit-записями.
         # merged-каналы (self #60/#61, fah-docs-27) выключены (audit records);
         # P2 добавляет 4 канала + self-62; P3 выключает self-62, добавляет 6
         # каналов + self-64; P4 выключает 11 merged-enabled (self-64,
         # core-197/206/310, fah-shell-25, fah-work-21/37/38/39/40, fah-docs-28)
-        # и добавляет 4 канала + self-66 → ровно 28 enabled.
+        # и добавляет 4 канала + self-66 → ровно 28 enabled; P5 выключает
+        # 3 closed/merged (core-260/262, self-66) и добавляет fah-work-42
+        # → ровно 26 enabled.
         self.assertEqual(
             {cid for cid, p in POLICIES.items() if p.enabled},
             {
-                # 8 open на main
-                "core-260",
-                "core-262",
+                # 6 open на main (core-260/262 закрыты → P5 cleanup)
                 "core-282",
                 "core-298",
                 "core-302",
@@ -457,8 +457,8 @@ class ManifestTest(unittest.TestCase):
                 "fah-shell-31",
                 "fah-manage-settings-63",
                 "fah-manage-settings-1",
-                # self-канал P4
-                "fah-manage-settings-66",
+                # 1 канал P5
+                "fah-work-42",
             },
         )
 
@@ -688,6 +688,7 @@ class ManifestTest(unittest.TestCase):
                 "fah-manage-settings-63",
                 "fah-manage-settings-1",
                 "fah-manage-settings-66",
+                "fah-work-42",
             },
         )
         # P4 cleanup: merged-enabled channels are audit records now.
@@ -705,6 +706,13 @@ class ManifestTest(unittest.TestCase):
             "fah-docs-28",
         ):
             self.assertFalse(POLICIES[merged_channel].enabled, merged_channel)
+        # P5 cleanup: closed/merged-enabled channels are audit records now.
+        for closed_channel in (
+            "core-260",
+            "core-262",
+            "fah-manage-settings-66",
+        ):
+            self.assertFalse(POLICIES[closed_channel].enabled, closed_channel)
         self.assertFalse(POLICIES["fah-shell-1"].enabled)
         self.assertEqual(POLICIES["fah-shell-1"].repository, "free-autonomy-harness/fah-shell")
         self.assertEqual(POLICIES["fah-shell-1"].base_ref, "main")
@@ -1745,7 +1753,7 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual(len(core259.allowed_paths or ()), 2)
 
         core260 = POLICIES["core-260"]
-        self.assertTrue(core260.enabled)
+        self.assertFalse(core260.enabled)
         self.assertEqual(core260.repository, "free-autonomy-harness/fah-core")
         self.assertEqual(core260.base_ref, "main")
         self.assertEqual(core260.head_ref, "prep/core-docs-switch2")
@@ -1794,7 +1802,7 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual(len(core261.allowed_paths or ()), 13)
 
         core262 = POLICIES["core-262"]
-        self.assertTrue(core262.enabled)
+        self.assertFalse(core262.enabled)
         self.assertEqual(core262.repository, "free-autonomy-harness/fah-core")
         self.assertEqual(core262.base_ref, "main")
         self.assertEqual(core262.head_ref, "feat/target-register-combined")
