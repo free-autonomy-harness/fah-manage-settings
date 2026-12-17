@@ -4134,6 +4134,10 @@ class HappyPathTest(unittest.TestCase):
                     "channel_id": "core-239",
                     "issue_repo": "free-autonomy-harness/fah-core",
                     "issue_number": 194,
+                    # Свободных lease нет → lowest free = поток 1
+                    # (minimax → glm), fallback — остальные по возрастанию.
+                    "stream": 1,
+                    "fallback_streams": "2,3",
                 },
             },
         )

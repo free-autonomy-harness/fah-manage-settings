@@ -66,6 +66,10 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
 from gh import GitHub, GitHubError  # noqa: E402
+from review_stream_dispatch import (  # noqa: E402
+    select_review_stream,
+    stream_payload_fields,
+)
 
 OWNER = "free-autonomy-harness"
 VERIFY_REPO = "free-autonomy-harness/fah-verify"
@@ -1032,8 +1036,18 @@ def dispatch_meta_review(
     gh: Any,
     policy: ChannelPolicy,
     head_sha: str,
+    *,
+    stream: int | None = None,
+    assumed_busy: list[int] | None = None,
+    fallback_streams: str | None = None,
 ) -> None:
-    """Отправить manual-channel payload в fah-verify с issue-контекстом."""
+    """Отправить manual-channel payload в fah-verify с issue-контекстом.
+
+    ``stream``/``assumed_active``/``fallback_streams`` — опциональная
+    metadata параллельных потоков ревью (схема владельца 2026-12-17):
+    выбор свободного потока делает вызывающий код; при ``stream=None``
+    payload остаётся совместимым со старым ревьюером (полей нет).
+    """
     client_payload: dict[str, Any] = {
         "repo": policy.repository,
         "pr": policy.pr,
@@ -1047,6 +1061,9 @@ def dispatch_meta_review(
     if policy.issue is not None and policy.issue_repo is not None:
         client_payload["issue_repo"] = policy.issue_repo
         client_payload["issue_number"] = policy.issue
+    client_payload.update(
+        stream_payload_fields(stream, assumed_busy, fallback_streams)
+    )
     payload = {
         "event_type": REVIEW_CHECK_NAME,
         "client_payload": client_payload,
@@ -1194,7 +1211,26 @@ def merge_manual_dev_pr(
             result["review_run_id"] = _run_id(cached_latest)
             raise ManualDevMergeError(cached_reason)
 
-    dispatch_meta_review(gh, policy, head_sha)
+    # Выбор потока ревью (схема владельца 2026-12-17): свободный поток с
+    # наименьшим номером по live active meta-review runs. Сбой API —
+    # dispatch без stream-полей (ревьюер выберет поток сам); на cached
+    # reject/unavailable семантику и последовательность dispatch'es это
+    # не влияет.
+    stream, busy_streams, fallback_streams = select_review_stream(
+        gh, VERIFY_REPO
+    )
+    result["review_stream"] = stream
+    if stream is not None:
+        result["review_stream_assumed_busy"] = busy_streams
+        result["review_stream_fallbacks"] = fallback_streams
+    dispatch_meta_review(
+        gh,
+        policy,
+        head_sha,
+        stream=stream,
+        assumed_busy=busy_streams,
+        fallback_streams=fallback_streams,
+    )
     result["meta_review_dispatched"] = True
     result["meta_review_dispatch_count"] = 1
 
@@ -1216,7 +1252,24 @@ def merge_manual_dev_pr(
         result["review_unavailable_run_id"] = _run_id(first_unavailable)
         baseline_ids = set(baseline_ids)
         baseline_ids.add(_run_id(first_unavailable))
-        dispatch_meta_review(gh, policy, head_sha)
+        # Повторный dispatch — с тем же правилом выбора потока: свободный
+        # с наименьшим номером по свежему списку (к моменту unavailable
+        # занятость потоков могла измениться).
+        retry_stream, retry_busy, retry_fallbacks = select_review_stream(
+            gh, VERIFY_REPO
+        )
+        result["review_stream"] = retry_stream
+        if retry_stream is not None:
+            result["review_stream_assumed_busy"] = retry_busy
+            result["review_stream_fallbacks"] = retry_fallbacks
+        dispatch_meta_review(
+            gh,
+            policy,
+            head_sha,
+            stream=retry_stream,
+            assumed_busy=retry_busy,
+            fallback_streams=retry_fallbacks,
+        )
         result["meta_review_dispatch_count"] = 2
         ok, reason, review_run = wait_for_fresh_review(
             gh,
