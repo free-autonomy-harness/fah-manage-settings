@@ -599,6 +599,11 @@ class ManifestTest(unittest.TestCase):
                 "fah-manage-settings-42",
                 "fah-docs-24",
                 "fah-work-35",
+                "fah-manage-settings-57",
+                "fah-work-36",
+                "fah-work-37",
+                "fah-shell-23",
+                "fah-shell-24",
             },
         )
         self.assertFalse(POLICIES["fah-shell-1"].enabled)
