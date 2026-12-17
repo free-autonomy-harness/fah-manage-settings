@@ -3596,3 +3596,80 @@ channels:
     allowed_paths:
       - manual-dev-channels.yml
       - tests/test_manual_dev_merge.py
+
+  # Policy wave 2 (P2, stacked on P1): live open PR queue.
+  # Every entry below was re-read from the live pulls API, pulls/N/files and
+  # check-runs on the head SHA at policy time (2026-12-17): repository+PR and
+  # repository+head_ref are unique against all channels above, expected head
+  # SHAs match, the native check-runs on that SHA are success, and
+  # allowed_paths is the exact pulls/N/files set (alphabetical).
+  fah-work-41:
+    # Verified head 304b5df36ce52a098cb24e586ede60ccf47ea4fe; native test=success.
+    enabled: true
+    repository: free-autonomy-harness/fah-work
+    base_ref: main
+    head_ref: test/testuser-real-shape-fixtures
+    pr: 41
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - tests/fixtures/testuser_real/fah-core-180.json
+      - tests/fixtures/testuser_real/fah-core-182.json
+      - tests/fixtures/testuser_real/fah-core-244.json
+      - tests/fixtures/testuser_real/fah-core-25.json
+      - tests/fixtures/testuser_real/fah-core-286.json
+      - tests/fixtures/testuser_real/fah-core-48.json
+      - tests/fixtures/testuser_real/fah-core-64.json
+      - tests/fixtures/testuser_real/fah-core-92.json
+      - tests/fixtures/testuser_real/fah-core-93.json
+      - tests/fixtures/testuser_real/fah-core-94.json
+      - tests/fixtures/testuser_real/fah-core-95.json
+      - tests/fixtures/testuser_real/fah-core-96.json
+      - tests/fixtures/testuser_real/fah-core-97.json
+      - tests/fixtures/testuser_real/fah-core-98.json
+      - tests/fixtures/testuser_real/fah-core-99.json
+      - tests/test_test_user_fixtures.py
+
+  fah-console-34:
+    # Verified head 9d9a4774ab31786b084e14e56e3be81b4ac8e670; native test=success.
+    enabled: true
+    repository: free-autonomy-harness/fah-console
+    base_ref: main
+    head_ref: feat/console-dashboard-p4
+    pr: 34
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - src/githubDashboard.test.ts
+      - src/githubDashboard.ts
+
+  fah-shell-27:
+    # Verified head b7180f8c2c59d8babcd4d6b2f0bcb2dddff3ad0d; native unit=success, parity=success.
+    enabled: true
+    repository: free-autonomy-harness/fah-shell
+    base_ref: main
+    head_ref: feat/harness2-candidate-report
+    pr: 27
+    native_checks: [unit, parity]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - scripts/candidate_report.py
+      - tests/test_candidate_report.py
+
+  fah-shell-28:
+    # Verified head 7a2ca7a2c82defcf09e45ec5db57b95a238692ba; native unit=success, parity=success.
+    enabled: true
+    repository: free-autonomy-harness/fah-shell
+    base_ref: main
+    head_ref: feat/jobbench-adapter
+    pr: 28
+    native_checks: [unit, parity]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - benchmarks/jobbench-v1/tasks.json
+      - scripts/harness_bench.py
+      - tests/test_harness_bench.py
