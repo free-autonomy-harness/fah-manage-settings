@@ -617,6 +617,8 @@ class ManifestTest(unittest.TestCase):
                 "fah-connection-7",
                 "fah-manage-settings-59",
                 "fah-docs-27",
+                "fah-work-40",
+                "core-206",
             },
         )
         self.assertFalse(POLICIES["fah-shell-1"].enabled)

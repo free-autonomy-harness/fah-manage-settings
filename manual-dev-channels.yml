@@ -3523,6 +3523,7 @@ channels:
 
   fah-docs-27:
     # Verified head 57f86b98e3b663480ff15fa754a7eec310072d50; native docs=success.
+    # Merge BEFORE core-282: #282 deletes core docs whose main deltas live here.
     enabled: true
     repository: free-autonomy-harness/fah-docs
     base_ref: main
@@ -3535,3 +3536,34 @@ channels:
       - architecture/architecture.md
       - guides/security.md
       - operations/operations.md
+
+  fah-work-40:
+    # Verified head 2eedddee238b3fd12ab368c2556346912e6721bf; native test=success.
+    enabled: true
+    repository: free-autonomy-harness/fah-work
+    base_ref: main
+    head_ref: feat/testuser-recreate-guard
+    pr: 40
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - scripts/test_user_requests.py
+      - tests/test_test_user_requests.py
+
+  core-206:
+    # Verified head 868b609a631dcbf225b761a8721f0b822a3b4e03; native test=success.
+    # Merge BEFORE core-282 (both touch docs/architecture.md and docs/operations.md).
+    enabled: true
+    repository: free-autonomy-harness/fah-core
+    base_ref: main
+    head_ref: docs/harness-safe-exit
+    pr: 206
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - docs/agent-guide.md
+      - docs/architecture.md
+      - docs/operations.md
+      - docs/operator-runbook.md
