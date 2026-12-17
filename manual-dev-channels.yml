@@ -3864,7 +3864,8 @@ channels:
     # Files API path-set re-checked on this head: unchanged, 11 files == allowed_paths.
     # mergeable_state=blocked (PR gates, not conflict). Merge-order: after #310
     # (merged), before #298/#309; after #298 rebase + full re-audit of new head.
-    enabled: true
+    # Disabled: PR merged/closed 272; kept for audit.
+    enabled: false
     repository: free-autonomy-harness/fah-core
     base_ref: main
     head_ref: fix/publish-pr-hardening
@@ -3900,7 +3901,7 @@ channels:
       - .github/workflows/test.yml
 
   fah-manage-settings-63:
-    # Verified head 3b19a81dca969d32e9214d5bf713af798b8866ce; native test=success.
+    # Verified head 7d38c6f56200995f4b4959270f9dc8d0ee8ccad7; native test=success.
     enabled: true
     repository: free-autonomy-harness/fah-manage-settings
     base_ref: main
@@ -3912,6 +3913,35 @@ channels:
     allowed_paths:
       - .github/workflows/ci.yml
       - tests/test_ci_workflow.py
+
+  fah-manage-settings-67:
+    # Verified head 7b4195ac731aaa91f3030be518a690ca3b593baf; native test=success.
+    enabled: true
+    repository: free-autonomy-harness/fah-manage-settings
+    base_ref: main
+    head_ref: feat/channel-gen-mvp
+    pr: 67
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - scripts/channel_gen.py
+      - tests/test_channel_gen.py
+
+  fah-manage-settings-73:
+    # Self-channel for PR #73 (P10 wave-10); head advances with each push;
+    # re-GET before dispatch.
+    enabled: true
+    repository: free-autonomy-harness/fah-manage-settings
+    base_ref: main
+    head_ref: chore/policy-add-wave10
+    pr: 73
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - manual-dev-channels.yml
+      - tests/test_manual_dev_merge.py
 
   fah-manage-settings-1:
     # Verified head 37b9c54c8c179116da04844a16051ae46f48fcb4; native test=success.
@@ -4351,6 +4381,22 @@ channels:
       - tests/test_test_user.py
       - tests/test_test_user_requests.py
 
+  fah-work-49:
+    # Verified head cd0067f83f011365a52b53cdc15638e966ad8bd5; native test=success (run 50163937789).
+    enabled: true
+    repository: free-autonomy-harness/fah-work
+    base_ref: main
+    head_ref: feat/dynamic-q2-test-user
+    pr: 49
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - .github/workflows/test-user.yml
+      - fah.config.yml
+      - scripts/key_slots.py
+      - tests/test_key_slots.py
+
   fah-docs-29:
     # Verified head 0d99a2375378ba0a6cba90fe6acd951a732c0c35; native docs=success.
     enabled: true
@@ -4365,7 +4411,7 @@ channels:
       - runbooks/operator-runbook.md
 
   fah-verify-25:
-    # Verified head e6c60508989de450ef568eb3314159bf58bc9174; native test=success, verify=success.
+    # Verified head 944f3e11aab4e52928b3f2bc5aabb7afc60c19a9 (re-GET); native test=success, verify=success.
     # Q2-only mapping: VERIFY_NVIDIA_API_KEY=Q2, without Q1 fallback.
     enabled: true
     repository: free-autonomy-harness/fah-verify
@@ -4377,13 +4423,14 @@ channels:
     issue_repo: null
     allowed_paths:
       - .github/workflows/meta-review.yml
-      - harness.keys.yml
+      - fah.config.yml
       - scripts/nvidia_key.py
       - tests/test_nvidia_key.py
 
   fah-console-40:
     # Verified head 0be116e541face0306ab5cd2931f73f56afa7c54; native test=success.
-    enabled: true
+    # Disabled: PR merged/closed 40; kept for audit.
+    enabled: false
     repository: free-autonomy-harness/fah-console
     base_ref: main
     head_ref: feat/console-logo-jpg
@@ -4399,7 +4446,8 @@ channels:
   fah-manage-settings-72:
     # Self-channel for PR #72 (P9 wave-9); head advances with each push;
     # re-GET before dispatch.
-    enabled: true
+    # Disabled: PR merged/closed 72; kept for audit.
+    enabled: false
     repository: free-autonomy-harness/fah-manage-settings
     base_ref: main
     head_ref: chore/policy-add-wave9
