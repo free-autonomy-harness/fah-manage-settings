@@ -2901,7 +2901,8 @@ channels:
   fah-work-37:
     # Merge wave 2026-12-17: T39 browser-driven test-user. Native test=success
     # on exact head 1db2916b51f1bc56491682e75f4b750a6b297d97.
-    enabled: true
+    # fah-work#37 merged 5f67b3ffac553e98875443ad8dff6295c1d44054; disabled by P4 cleanup (audit record).
+    enabled: false
     repository: free-autonomy-harness/fah-work
     base_ref: main
     head_ref: feat/test-user-browser-loop
@@ -3332,7 +3333,8 @@ channels:
   # is the exact pulls/N/files set (alphabetical).
   fah-work-38:
     # Verified head ce53933c2ee2612aebbab5f3fd9be21e1b9a30d4; native test=success.
-    enabled: true
+    # fah-work#38 merged 3520368dd31823e95c012aba2536ef47c371b1bb; disabled by P4 cleanup (audit record).
+    enabled: false
     repository: free-autonomy-harness/fah-work
     base_ref: main
     head_ref: feat/test-user-findings-counters-claude
@@ -3346,7 +3348,8 @@ channels:
 
   fah-work-39:
     # Verified head 700c9cced73cc1afbe765ef25d0a89d216d82293; native test=success.
-    enabled: true
+    # fah-work#39 merged 4f7d153093348aafd68094b0ce642470e273cc05; disabled by P4 cleanup (audit record).
+    enabled: false
     repository: free-autonomy-harness/fah-work
     base_ref: main
     head_ref: feat/seed-plumbing-claude
@@ -3363,7 +3366,8 @@ channels:
 
   fah-work-21:
     # Verified head 2d5198793f02d036f524dcde9c9021c92f5fc5ac; native test=success.
-    enabled: true
+    # fah-work#21 merged f3a7bfc1067fc5b0906fa954fd4c95cbc255356a; disabled by P4 cleanup (audit record).
+    enabled: false
     repository: free-autonomy-harness/fah-work
     base_ref: main
     head_ref: feat/test-user-ledger-module3
@@ -3377,7 +3381,8 @@ channels:
 
   fah-shell-25:
     # Verified head 60ea275c425767e7a10ca80c3c0a31eef868ab66; native unit=success.
-    enabled: true
+    # fah-shell#25 merged 8a89df136749917f1ee1d859e914c71fefe35679; disabled by P4 cleanup (audit record).
+    enabled: false
     repository: free-autonomy-harness/fah-shell
     base_ref: main
     head_ref: feat/shell-ab-quality-claude
@@ -3410,7 +3415,8 @@ channels:
   core-310:
     # Verified head 208ffb9f7ea366247290163dcbc46717c9ace063; native test=success.
     # allowed_paths is the live pulls/310/files set (10 files).
-    enabled: true
+    # fah-core#310 merged eca2da9698e502f62e42bb46cb24f40b9849005a; disabled by P4 cleanup (audit record).
+    enabled: false
     repository: free-autonomy-harness/fah-core
     base_ref: main
     head_ref: fix/publish-pr-head-sync-claude
@@ -3462,7 +3468,8 @@ channels:
 
   core-197:
     # Verified head 1a079fe5fbe351a22df501bf334ecc57b04c4fef; native test=success.
-    enabled: true
+    # fah-core#197 merged 0a380656260af2a95e617f3075c23bde4b0fcb31; disabled by P4 cleanup (audit record).
+    enabled: false
     repository: free-autonomy-harness/fah-core
     base_ref: main
     head_ref: docs/runbook-target-public-default
@@ -3540,7 +3547,8 @@ channels:
 
   fah-work-40:
     # Verified head 2eedddee238b3fd12ab368c2556346912e6721bf; native test=success.
-    enabled: true
+    # fah-work#40 merged 5e894736fdce348d5424dc7b2ab691893306b053; disabled by P4 cleanup (audit record).
+    enabled: false
     repository: free-autonomy-harness/fah-work
     base_ref: main
     head_ref: feat/testuser-recreate-guard
@@ -3555,7 +3563,8 @@ channels:
   core-206:
     # Verified head 868b609a631dcbf225b761a8721f0b822a3b4e03; native test=success.
     # Merge BEFORE core-282 (both touch docs/architecture.md and docs/operations.md).
-    enabled: true
+    # fah-core#206 merged a0b00d3e51be9d2c91f4b85aa0ae8011f9cb65f3; disabled by P4 cleanup (audit record).
+    enabled: false
     repository: free-autonomy-harness/fah-core
     base_ref: main
     head_ref: docs/harness-safe-exit
@@ -3818,7 +3827,8 @@ channels:
   fah-manage-settings-64:
     # Self-channel for PR #64 (P3 wave-3 add-list); head advances with each
     # push; re-GET before dispatch.
-    enabled: true
+    # fah-manage-settings#64 merged 44ebf64d98c77c06db4d7242a9aaa31bed0f5bc0; disabled by P4 cleanup (audit record).
+    enabled: false
     repository: free-autonomy-harness/fah-manage-settings
     base_ref: main
     head_ref: chore/policy-add-wave3
@@ -3829,3 +3839,77 @@ channels:
     allowed_paths:
       - manual-dev-channels.yml
       - tests/test_manual_dev_merge.py
+
+  # Policy wave 4 (P4, stacked on P3): 4 live open PRs.
+  # Every entry below was re-read from the live pulls API, pulls/N/files and
+  # check-runs on the head SHA at policy time (2026-12-17): repository+PR and
+  # repository+head_ref are unique against all channels above, expected head
+  # SHAs match, the native check-runs on that SHA are success, and
+  # allowed_paths is the exact pulls/N/files set (alphabetical).
+  core-272:
+    # Verified head 0e4fc2fa575223955eca456a52247f3f10174701; native test=success;
+    # mergeable_state=blocked (PR gates, not conflict). Merge-order: after #310
+    # (merged), before #298/#309; after #298 rebase + full re-audit of new head.
+    enabled: true
+    repository: free-autonomy-harness/fah-core
+    base_ref: main
+    head_ref: fix/publish-pr-hardening
+    pr: 272
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - publish/merge.py
+      - publish/pr.py
+      - publish/revert.py
+      - publish/run.py
+      - scripts/common.py
+      - tests/test_common.py
+      - tests/test_premerge_direct_review.py
+      - tests/test_pr_head_sync.py
+      - tests/test_publish.py
+      - tests/test_publish_pr_hardening.py
+      - tests/test_update_branch.py
+
+  fah-shell-31:
+    # Verified head 4a33b18c31eedfae8ff5d4d05b46e83cddd94550; native unit=success, parity=success.
+    enabled: true
+    repository: free-autonomy-harness/fah-shell
+    base_ref: main
+    head_ref: chore/t82-parity-pin-bump
+    pr: 31
+    native_checks: [unit, parity]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - .github/workflows/test.yml
+
+  fah-manage-settings-63:
+    # Verified head 3b19a81dca969d32e9214d5bf713af798b8866ce; native test=success.
+    enabled: true
+    repository: free-autonomy-harness/fah-manage-settings
+    base_ref: main
+    head_ref: feat/manage-ci-gitleaks-guard
+    pr: 63
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - .github/workflows/ci.yml
+      - tests/test_ci_workflow.py
+
+  fah-manage-settings-1:
+    # Verified head 37b9c54c8c179116da04844a16051ae46f48fcb4; native test=success.
+    enabled: true
+    repository: free-autonomy-harness/fah-manage-settings
+    base_ref: main
+    head_ref: fix/producer-bootstrap-result
+    pr: 1
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - .github/workflows/repo-new.yml
+      - README.md
+      - scripts/repo_bootstrap.py
+      - tests/test_repo_bootstrap.py
