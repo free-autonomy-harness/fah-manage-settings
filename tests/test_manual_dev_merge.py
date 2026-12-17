@@ -415,7 +415,7 @@ class ManifestTest(unittest.TestCase):
     def test_enabled_channels_are_exactly_the_current_open_wave(self) -> None:
         # Enabled-множество меняется только policy-PR'ами (merge PR сам канал
         # не выключает), поэтому в окне merge-волны оно детерминировано.
-        # Инвариант после P9: каждый enabled-канал указывает на open PR
+        # Инвариант после P10: каждый enabled-канал указывает на open PR
         # (live-аудит ветки), а merged/closed/superseded каналы выключены
         # audit-записями.
         # История: P2 добавляет 4 канала + self-62; P3 выключает self-62,
@@ -435,11 +435,16 @@ class ManifestTest(unittest.TestCase):
         # fah-verify-23, self-71) и добавляет 5 каналов волны 9
         # (fah-core-319, fah-work-45, fah-docs-29, fah-verify-25,
         # fah-console-40) + self-72 → ровно 28 enabled.
+        # P10 выключает merged core-272, fah-console-40 и self-72,
+        # обновляет fah-verify-25 (head 944f3e11, paths −harness.keys.yml
+        # +fah.config.yml) и fah-manage-settings-63 (head 7d38c6f5),
+        # добавляет fah-manage-settings-67 и fah-work-49.
         self.assertEqual(
             {cid for cid, p in POLICIES.items() if p.enabled},
             {
                 # core-260/262 закрыты → P5 cleanup; fah-verify-17 merged → P6;
-                # core-298 superseded split-стеком → P8 cleanup
+                # core-298 superseded split-стеком → P8 cleanup;
+                # core-272, fah-console-40 merged → P10 cleanup
                 "core-282",
                 "fah-work-28",
                 "oauth-worker-tool-7",
@@ -456,8 +461,7 @@ class ManifestTest(unittest.TestCase):
                 "fah-verify-19",
                 "fah-work-22",
                 "fah-core-210",
-                # 3 still-open канала P4
-                "core-272",
+                # 2 still-open канала P4 (core-272 merged → P10 cleanup)
                 "fah-manage-settings-63",
                 "fah-manage-settings-1",
                 # 1 канал P6
@@ -468,14 +472,14 @@ class ManifestTest(unittest.TestCase):
                 "fah-core-316",
                 "fah-core-317",
                 "fah-core-318",
-                # 5 каналов P9
+                # 4 канала P9 (fah-console-40 merged → P10 cleanup)
                 "fah-core-319",
                 "fah-work-45",
                 "fah-docs-29",
                 "fah-verify-25",
-                "fah-console-40",
-                # self-канал PR #72
-                "fah-manage-settings-72",
+                # 2 канала P10
+                "fah-manage-settings-67",
+                "fah-work-49",
             },
         )
 
@@ -729,10 +733,13 @@ class ManifestTest(unittest.TestCase):
                 "fah-verify-25",
                 "fah-console-40",
                 "fah-manage-settings-72",
+                # P10 wave 10
+                "fah-manage-settings-67",
+                "fah-work-49",
             },
         )
-        self.assertEqual(len(POLICIES), 244)
-        self.assertEqual(sum(1 for policy in POLICIES.values() if policy.enabled), 28)
+        self.assertEqual(len(POLICIES), 246)
+        self.assertEqual(sum(1 for policy in POLICIES.values() if policy.enabled), 27)
         # P4 cleanup: merged-enabled channels are audit records now.
         for merged_channel in (
             "core-197",
@@ -763,6 +770,13 @@ class ManifestTest(unittest.TestCase):
             self.assertFalse(POLICIES[merged_channel].enabled, merged_channel)
         # P7 cleanup: merged-enabled self-channel is an audit record now.
         self.assertFalse(POLICIES["fah-manage-settings-69"].enabled)
+        # P10 cleanup: merged-enabled channels are audit records now.
+        for merged_channel in (
+            "core-272",
+            "fah-console-40",
+            "fah-manage-settings-72",
+        ):
+            self.assertFalse(POLICIES[merged_channel].enabled, merged_channel)
         self.assertFalse(POLICIES["fah-shell-1"].enabled)
         self.assertEqual(POLICIES["fah-shell-1"].repository, "free-autonomy-harness/fah-shell")
         self.assertEqual(POLICIES["fah-shell-1"].base_ref, "main")
@@ -4650,7 +4664,7 @@ class ManifestTest(unittest.TestCase):
             verify_25.allowed_paths,
             (
                 ".github/workflows/meta-review.yml",
-                "harness.keys.yml",
+                "fah.config.yml",
                 "scripts/nvidia_key.py",
                 "tests/test_nvidia_key.py",
             ),
@@ -4658,7 +4672,8 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual(len(verify_25.allowed_paths or ()), 4)
 
         console_40 = POLICIES["fah-console-40"]
-        self.assertTrue(console_40.enabled)
+        # PR #40 merged; P10 cleanup keeps it as an audit record.
+        self.assertFalse(console_40.enabled)
         self.assertEqual(console_40.repository, "free-autonomy-harness/fah-console")
         self.assertEqual(console_40.base_ref, "main")
         self.assertEqual(console_40.head_ref, "feat/console-logo-jpg")
@@ -4677,7 +4692,8 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual(len(console_40.allowed_paths or ()), 3)
 
         policy_self72 = POLICIES["fah-manage-settings-72"]
-        self.assertTrue(policy_self72.enabled)
+        # PR #72 merged; P10 cleanup keeps it as an audit record.
+        self.assertFalse(policy_self72.enabled)
         self.assertEqual(
             policy_self72.repository, "free-autonomy-harness/fah-manage-settings"
         )
@@ -4691,6 +4707,44 @@ class ManifestTest(unittest.TestCase):
             policy_self72.allowed_paths,
             ("manual-dev-channels.yml", "tests/test_manual_dev_merge.py"),
         )
+
+        # P10 wave 10: live open PRs re-read from pulls/files/check-runs.
+        manage_67 = POLICIES["fah-manage-settings-67"]
+        self.assertTrue(manage_67.enabled)
+        self.assertEqual(
+            manage_67.repository, "free-autonomy-harness/fah-manage-settings"
+        )
+        self.assertEqual(manage_67.base_ref, "main")
+        self.assertEqual(manage_67.head_ref, "feat/channel-gen-mvp")
+        self.assertEqual(manage_67.pr, 67)
+        self.assertEqual(manage_67.native_checks, ("test",))
+        self.assertIsNone(manage_67.issue)
+        self.assertIsNone(manage_67.issue_repo)
+        self.assertEqual(
+            manage_67.allowed_paths,
+            ("scripts/channel_gen.py", "tests/test_channel_gen.py"),
+        )
+        self.assertEqual(len(manage_67.allowed_paths or ()), 2)
+
+        work_49 = POLICIES["fah-work-49"]
+        self.assertTrue(work_49.enabled)
+        self.assertEqual(work_49.repository, "free-autonomy-harness/fah-work")
+        self.assertEqual(work_49.base_ref, "main")
+        self.assertEqual(work_49.head_ref, "feat/dynamic-q2-test-user")
+        self.assertEqual(work_49.pr, 49)
+        self.assertEqual(work_49.native_checks, ("test",))
+        self.assertIsNone(work_49.issue)
+        self.assertIsNone(work_49.issue_repo)
+        self.assertEqual(
+            work_49.allowed_paths,
+            (
+                ".github/workflows/test-user.yml",
+                "fah.config.yml",
+                "scripts/key_slots.py",
+                "tests/test_key_slots.py",
+            ),
+        )
+        self.assertEqual(len(work_49.allowed_paths or ()), 4)
 
         policy_self53 = POLICIES["fah-manage-settings-53"]
         self.assertFalse(policy_self53.enabled)
