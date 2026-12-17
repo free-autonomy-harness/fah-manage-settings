@@ -41,6 +41,13 @@ jobs:
       # предсуществующие фейк-секреты в базе не должны валить PR, который их
       # не трогал. Секрет в добавленной строке → exit 1. Нет бинаря, битый
       # base или неполученный diff → exit 1 (fail-closed, не skip).
+      # False-positive handling: если finding настоящий, секрет надо
+      # revoke/rotate и удалить. Для подтверждённого non-secret fixture лучше
+      # собирать token-shaped значение в runtime (как в tests/test_ci_workflow.py),
+      # чтобы literal не был added line. Если unavoidable, только точечный
+      # inline `gitleaks:allow` на этой строке с объяснением в PR; нельзя
+      # отключать step, добавлять broad allowlist или использовать
+      # continue-on-error.
       - name: Gitleaks (added lines only)
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}

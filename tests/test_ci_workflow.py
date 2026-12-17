@@ -15,7 +15,10 @@ verify до шага с тестами — тот же паттерн, что в
 """
 from __future__ import annotations
 
+import os
 import re
+import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -35,6 +38,10 @@ _TOKEN_LIKE = (
     r"AKIA[0-9A-Z]{16}",
     r"sk-[A-Za-z0-9]{20,}",
 )
+# Synthetic AWS-shaped value used only in temporary test repositories. Keeping
+# the two parts separate means this test file itself has no token-like literal
+# for the very gitleaks guard it exercises.
+_FAKE_SECRET = "AKIA" + "ABCDEFGHIJKLMNOP"
 
 
 class _StrictLoader(yaml.SafeLoader):
@@ -256,6 +263,188 @@ class ManageSettingsGitleaksCiTest(unittest.TestCase):
                 f"ci.yml: похоже на токен в открытом виде ({pattern})",
             )
         self.assertRegex(GITLEAKS_SHA256, r"^[0-9a-f]{64}$")
+
+
+class ManageSettingsGitleaksBehaviorTest(unittest.TestCase):
+    """The CI step itself scans added lines and fails closed.
+
+    These tests execute the exact shell block from ``ci.yml`` against a tiny
+    temporary git repository. A fake gitleaks keeps the test hermetic while
+    still proving the important boundary: unchanged/deleted secret-like text
+    is not scanned, an added secret-like line is scanned, and the finding
+    fails the step without echoing the value.
+    """
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        doc = yaml.safe_load(CI_YML.read_text(encoding="utf-8")) or {}
+        _, scan_step = _find_step(_steps(doc), "gitleaks detect")
+        if scan_step is None:
+            raise AssertionError("ci.yml: нет шага gitleaks detect")
+        cls.scan_run = _step_run(scan_step)
+
+    def _git(self, repo: Path, *args: str) -> str:
+        proc = subprocess.run(
+            ["git", *args],
+            cwd=repo,
+            text=True,
+            capture_output=True,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        return proc.stdout.strip()
+
+    def _make_repo(self, root: Path) -> Path:
+        repo = root / "repo"
+        repo.mkdir()
+        self._git(repo, "init", "-q")
+        self._git(repo, "config", "user.name", "CI test")
+        self._git(repo, "config", "user.email", "ci-test@example.invalid")
+        self._git(repo, "config", "commit.gpgsign", "false")
+        return repo
+
+    def _commit(self, repo: Path, content: str, message: str) -> str:
+        (repo / "fixture.txt").write_text(content, encoding="utf-8")
+        self._git(repo, "add", "fixture.txt")
+        self._git(repo, "commit", "-q", "-m", message)
+        return self._git(repo, "rev-parse", "HEAD")
+
+    def _install_fake_gitleaks(self, root: Path) -> Path:
+        bindir = root / "fake-bin"
+        bindir.mkdir()
+        script = bindir / "gitleaks"
+        script.write_text(
+            "#!/bin/sh\n"
+            'source_path=""\n'
+            'while [ "$#" -gt 0 ]; do\n'
+            '  if [ "$1" = "--source" ]; then source_path="$2"; shift 2; continue; fi\n'
+            "  shift\n"
+            "done\n"
+            f"if grep -qF '{_FAKE_SECRET}' \"$source_path\"; then\n"
+            '  echo "leaks found: 1 REDACTED" >&2\n'
+            "  exit 1\n"
+            "fi\n"
+            "exit 0\n",
+            encoding="utf-8",
+        )
+        script.chmod(0o755)
+        return bindir
+
+    def _run_scan(
+        self,
+        repo: Path,
+        runner_temp: Path,
+        base: str,
+        bindir: Path | None = None,
+        path_override: str | None = None,
+    ) -> subprocess.CompletedProcess[str]:
+        env = os.environ.copy()
+        env["BASE_SHA"] = base
+        env["RUNNER_TEMP"] = str(runner_temp)
+        if path_override is not None:
+            env["PATH"] = path_override
+        elif bindir is not None:
+            env["PATH"] = f"{bindir}{os.pathsep}{env.get('PATH', '')}"
+        return subprocess.run(
+            ["/bin/bash", "-c", self.scan_run],
+            cwd=repo,
+            env=env,
+            text=True,
+            capture_output=True,
+        )
+
+    def test_context_and_removed_secret_like_lines_do_not_block(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="manage-gitleaks-") as tmp:
+            root = Path(tmp)
+            repo = self._make_repo(root)
+            runner_temp = root / "runner"
+            runner_temp.mkdir()
+            bindir = self._install_fake_gitleaks(root)
+
+            base = self._commit(
+                repo,
+                f'context = "{_FAKE_SECRET}"\nremoved = "{_FAKE_SECRET}"\n',
+                "base fixture",
+            )
+            self._commit(
+                repo,
+                f'context = "{_FAKE_SECRET}"\nsafe = true\n',
+                "remove secret-like line and add safe line",
+            )
+
+            proc = self._run_scan(repo, runner_temp, base, bindir)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            added_lines = (runner_temp / "added-lines.txt").read_text(encoding="utf-8")
+            self.assertNotIn(_FAKE_SECRET, added_lines)
+            self.assertNotIn("+++ ", added_lines)
+            self.assertIn("safe = true", added_lines)
+
+    def test_added_secret_like_line_fails_without_echoing_secret(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="manage-gitleaks-") as tmp:
+            root = Path(tmp)
+            repo = self._make_repo(root)
+            runner_temp = root / "runner"
+            runner_temp.mkdir()
+            bindir = self._install_fake_gitleaks(root)
+
+            base = self._commit(repo, "safe = true\n", "base fixture")
+            self._commit(
+                repo,
+                f'safe = true\nadded = "{_FAKE_SECRET}"\n',
+                "add secret-like line",
+            )
+
+            proc = self._run_scan(repo, runner_temp, base, bindir)
+            self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+            output = proc.stdout + proc.stderr
+            self.assertIn("REDACTED", output)
+            self.assertNotIn(_FAKE_SECRET, output)
+
+    def test_missing_gitleaks_binary_fails_closed(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="manage-gitleaks-") as tmp:
+            root = Path(tmp)
+            repo = self._make_repo(root)
+            runner_temp = root / "runner"
+            runner_temp.mkdir()
+            empty_bin = root / "empty-bin"
+            empty_bin.mkdir()
+
+            proc = self._run_scan(
+                repo,
+                runner_temp,
+                "HEAD",
+                path_override=str(empty_bin),
+            )
+            self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+            self.assertIn("gitleaks binary missing", proc.stdout + proc.stderr)
+
+    def test_unavailable_base_fails_closed(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="manage-gitleaks-") as tmp:
+            root = Path(tmp)
+            repo = self._make_repo(root)
+            runner_temp = root / "runner"
+            runner_temp.mkdir()
+            bindir = self._install_fake_gitleaks(root)
+            self._commit(repo, "safe = true\n", "base fixture")
+
+            proc = self._run_scan(repo, runner_temp, "0" * 40, bindir)
+            self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+            self.assertIn("is not available", proc.stdout + proc.stderr)
+
+    def test_false_positive_handling_is_documented(self) -> None:
+        text = CI_YML.read_text(encoding="utf-8")
+        lowered = text.lower()
+        self.assertIn("false-positive", lowered)
+        self.assertIn("gitleaks:allow", text)
+        self.assertIn("revoke", lowered)
+        self.assertIn("runtime", lowered)
+
+    def test_no_plaintext_secret_in_committed_test_fixture(self) -> None:
+        text = Path(__file__).read_text(encoding="utf-8")
+        for pattern in _TOKEN_LIKE:
+            self.assertIsNone(
+                re.search(pattern, text),
+                f"test fixture: похоже на токен в открытом виде ({pattern})",
+            )
 
 
 if __name__ == "__main__":
