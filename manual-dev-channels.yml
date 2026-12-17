@@ -3323,3 +3323,215 @@ channels:
     allowed_paths:
       - manual-dev-channels.yml
       - tests/test_manual_dev_merge.py
+
+  # Policy wave 2: live open PR queue (work/shell/core/connection/docs/manage).
+  # Every entry below was re-read from the live pulls API, pulls/N/files and
+  # check-runs on the head SHA at policy time (2026-12-17): repository+PR and
+  # repository+head_ref are unique against all channels above, expected head
+  # SHAs match, the native check-run on that SHA is success, and allowed_paths
+  # is the exact pulls/N/files set (alphabetical).
+  fah-work-38:
+    # Verified head ce53933c2ee2612aebbab5f3fd9be21e1b9a30d4; native test=success.
+    enabled: true
+    repository: free-autonomy-harness/fah-work
+    base_ref: main
+    head_ref: feat/test-user-findings-counters-claude
+    pr: 38
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - scripts/test_user.py
+      - tests/test_test_user.py
+
+  fah-work-39:
+    # Verified head 700c9cced73cc1afbe765ef25d0a89d216d82293; native test=success.
+    enabled: true
+    repository: free-autonomy-harness/fah-work
+    base_ref: main
+    head_ref: feat/seed-plumbing-claude
+    pr: 39
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - .github/workflows/agent.yml
+      - scripts/run_chain.py
+      - tests/test_agent_seed.py
+      - tests/test_chain.py
+      - tests/test_key_slots.py
+
+  fah-work-21:
+    # Verified head 2d5198793f02d036f524dcde9c9021c92f5fc5ac; native test=success.
+    enabled: true
+    repository: free-autonomy-harness/fah-work
+    base_ref: main
+    head_ref: feat/test-user-ledger-module3
+    pr: 21
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - scripts/test_user_requests.py
+      - tests/test_test_user_requests.py
+
+  fah-shell-25:
+    # Verified head 60ea275c425767e7a10ca80c3c0a31eef868ab66; native unit=success.
+    enabled: true
+    repository: free-autonomy-harness/fah-shell
+    base_ref: main
+    head_ref: feat/shell-ab-quality-claude
+    pr: 25
+    native_checks: [unit]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - scripts/ab_compare.py
+      - scripts/ab_quality.py
+      - scripts/ab_report.py
+      - tests/test_ab_compare.py
+      - tests/test_ab_quality.py
+      - tests/test_ab_report.py
+
+  core-308:
+    # Verified head f1195a3f5a5700b523376eb1162bc7059db9d29a; native test=success.
+    enabled: true
+    repository: free-autonomy-harness/fah-core
+    base_ref: main
+    head_ref: feat/repo-new-homepage-claude
+    pr: 308
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - scripts/repo_new.py
+      - tests/test_repo_new.py
+
+  core-310:
+    # Verified head 208ffb9f7ea366247290163dcbc46717c9ace063; native test=success.
+    # allowed_paths is the live pulls/310/files set (10 files).
+    enabled: true
+    repository: free-autonomy-harness/fah-core
+    base_ref: main
+    head_ref: fix/publish-pr-head-sync-claude
+    pr: 310
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - publish/merge.py
+      - publish/pr.py
+      - publish/run.py
+      - scripts/premerge_gate.py
+      - tests/test_kernel_auto_merge.py
+      - tests/test_pr_head_sync.py
+      - tests/test_publish_deploy_gate.py
+      - tests/test_publish_stagnation.py
+      - tests/test_push_branch_resume.py
+      - tests/test_update_branch.py
+
+  core-265:
+    # Verified head 80ac928211e39e3ecb35a537e807a031441ff944; native test=success.
+    enabled: true
+    repository: free-autonomy-harness/fah-core
+    base_ref: main
+    head_ref: fix/issues-cleanup-guards
+    pr: 265
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - scripts/common.py
+      - scripts/issues_cleanup.py
+      - tests/test_common.py
+      - tests/test_issues_cleanup.py
+
+  core-209:
+    # Verified head b0af9df68232aed9e3daa1d4ab840bacf37eb163; native test=success.
+    enabled: true
+    repository: free-autonomy-harness/fah-core
+    base_ref: main
+    head_ref: fix/target-register-loop
+    pr: 209
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - .github/workflows/target-register.yml
+      - tests/test_target_register.py
+
+  core-197:
+    # Verified head 1a079fe5fbe351a22df501bf334ecc57b04c4fef; native test=success.
+    enabled: true
+    repository: free-autonomy-harness/fah-core
+    base_ref: main
+    head_ref: docs/runbook-target-public-default
+    pr: 197
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - docs/operator-runbook.md
+
+  core-chronicle-v2:
+    # Live PR resolved by head_ref at policy time: fah-core#311 (open).
+    # Verified head 0b63cd2cec65c85d38ebb5bcaf776c2d7fc25868; native test=success.
+    enabled: true
+    repository: free-autonomy-harness/fah-core
+    base_ref: main
+    head_ref: feat/chronicle-v2
+    pr: 311
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - .github/workflows/chronicle.yml
+      - scripts/chronicle.py
+      - tests/test_chronicle.py
+      - tests/test_chronicle_workflow.py
+
+  fah-connection-7:
+    # Verified head 13faf214a09ecbe5cce2ac35ffb0b071736dcacb; native test=success.
+    enabled: true
+    repository: free-autonomy-harness/fah-connection
+    base_ref: main
+    head_ref: feat/event-store-module-registry
+    pr: 7
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - fah_connection/event_store.py
+      - fah_connection/event_store.schema.json
+      - tests/test_event_store.py
+      - tests/test_repository_dispatch.py
+
+  fah-manage-settings-59:
+    # Verified head 201afd6a20bec48e4eec9b448ea46d7e587df8b2; native test=success.
+    enabled: true
+    repository: free-autonomy-harness/fah-manage-settings
+    base_ref: main
+    head_ref: feat/config-p2-drift-blocking
+    pr: 59
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - README.md
+      - scripts/reconcile.py
+      - tests/test_reconcile.py
+
+  fah-docs-27:
+    # Verified head 57f86b98e3b663480ff15fa754a7eec310072d50; native docs=success.
+    enabled: true
+    repository: free-autonomy-harness/fah-docs
+    base_ref: main
+    head_ref: docs/migration-next-chunk
+    pr: 27
+    native_checks: [docs]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - architecture/architecture.md
+      - guides/security.md
+      - operations/operations.md
