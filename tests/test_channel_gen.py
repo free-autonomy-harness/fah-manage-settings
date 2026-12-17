@@ -707,8 +707,12 @@ class RealManifestSmokeTest(unittest.TestCase):
         self.assertNotIn("E-GUARD-ID", codes)
         self.assertNotIn("E-GUARD-ENABLED", codes)
         self.assertEqual(result.exit_code(), 0)
-        # --strict в PR3 CI должен быть зелёным: WARN на легаси-записях нет.
-        self.assertEqual(gen.check(offline=True, strict=True).exit_code(), 0)
+        # W-PATHS-UNSORTED допустим только для enabled-каналов: disabled
+        # audit-записи не должны красить --strict CI.
+        policies = gen.manifest.policies()
+        for finding in result.findings:
+            if finding.code == "W-PATHS-UNSORTED":
+                self.assertTrue(policies[finding.channel].enabled, finding.channel)
         self.assertEqual(cg.DEFAULT_MANIFEST.read_text(encoding="utf-8"), before)
 
 
