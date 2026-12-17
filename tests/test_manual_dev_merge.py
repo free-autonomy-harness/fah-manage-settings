@@ -423,7 +423,7 @@ class ManifestTest(unittest.TestCase):
         # core-197/206/310, fah-shell-25, fah-work-21/37/38/39/40, fah-docs-28)
         # и добавляет 4 канала + self-66 → ровно 28 enabled; P5 выключает
         # 3 closed/merged (core-260/262, self-66) и добавляет fah-work-42
-        # → ровно 26 enabled.
+        # + self-68 → ровно 27 enabled.
         self.assertEqual(
             {cid for cid, p in POLICIES.items() if p.enabled},
             {
@@ -459,6 +459,8 @@ class ManifestTest(unittest.TestCase):
                 "fah-manage-settings-1",
                 # 1 канал P5
                 "fah-work-42",
+                # self-канал P5
+                "fah-manage-settings-68",
             },
         )
 
@@ -689,6 +691,7 @@ class ManifestTest(unittest.TestCase):
                 "fah-manage-settings-1",
                 "fah-manage-settings-66",
                 "fah-work-42",
+                "fah-manage-settings-68",
             },
         )
         # P4 cleanup: merged-enabled channels are audit records now.
