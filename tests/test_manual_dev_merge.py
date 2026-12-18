@@ -451,8 +451,7 @@ class ManifestTest(unittest.TestCase):
         # (fah-core-193, fah-work-50, fah-manage-settings-75,
         # fah-core-326) + self-76 → ровно 29 enabled.
         # P13 добавляет 4 канала волны 13 (fah-core-328, fah-verify-24,
-        # fah-manage-settings-77, fah-verify-27) → ровно 33 enabled
-        # (self-канал добавится отдельным коммитом → 34).
+        # fah-manage-settings-77, fah-verify-27) + self-79 → ровно 34 enabled.
         self.assertEqual(
             {cid for cid, p in POLICIES.items() if p.enabled},
             {
@@ -505,6 +504,8 @@ class ManifestTest(unittest.TestCase):
                 "fah-verify-24",
                 "fah-manage-settings-77",
                 "fah-verify-27",
+                # self-79: this policy PR's self channel
+                "fah-manage-settings-79",
             },
         )
 
@@ -779,10 +780,11 @@ class ManifestTest(unittest.TestCase):
                 "fah-verify-24",
                 "fah-manage-settings-77",
                 "fah-verify-27",
+                "fah-manage-settings-79",
             },
         )
-        self.assertEqual(len(POLICIES), 261)
-        self.assertEqual(sum(1 for policy in POLICIES.values() if policy.enabled), 33)
+        self.assertEqual(len(POLICIES), 262)
+        self.assertEqual(sum(1 for policy in POLICIES.values() if policy.enabled), 34)
         # P4 cleanup: merged-enabled channels are audit records now.
         for merged_channel in (
             "core-197",
