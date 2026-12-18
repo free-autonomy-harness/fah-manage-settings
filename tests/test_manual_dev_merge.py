@@ -12,6 +12,7 @@ import base64
 import io
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -6130,6 +6131,70 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(gate["env"]["OPERATOR"], "${{ vars.HARNESS_OPERATOR }}")
         self.assertIn('if [ -z "$OPERATOR" ]; then', gate["run"])
         self.assertIn('if [ "$ACTOR" != "$OPERATOR" ]; then', gate["run"])
+
+    def test_operator_gate_trusted_bot_actor_is_exact_not_wildcard(self) -> None:
+        gate = self._step(self._doc(), "Operator gate")
+        self.assertEqual(
+            gate["env"]["MERGER_BOT_ACTOR"],
+            "free-autonomy-harness-settings[bot]",
+        )
+        self.assertNotIn(
+            "*",
+            gate["env"]["MERGER_BOT_ACTOR"],
+            "bot actor должен быть явным login'ом, без wildcard",
+        )
+
+    def _run_gate(
+        self, *, actor: str, operator: str | None
+    ) -> subprocess.CompletedProcess[str]:
+        gate = self._step(self._doc(), "Operator gate")
+        env = {
+            key: value
+            for key, value in os.environ.items()
+            if key not in {"ACTOR", "OPERATOR", "MERGER_BOT_ACTOR"}
+        }
+        env["ACTOR"] = actor
+        env["MERGER_BOT_ACTOR"] = gate["env"]["MERGER_BOT_ACTOR"]
+        if operator is not None:
+            env["OPERATOR"] = operator
+        return subprocess.run(
+            ["/bin/bash", "-c", gate["run"]],
+            env=env,
+            text=True,
+            capture_output=True,
+        )
+
+    def test_operator_gate_allows_human_operator(self) -> None:
+        proc = self._run_gate(actor="beassaf01", operator="beassaf01")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+
+    def test_operator_gate_allows_trusted_merger_bot_without_operator_var(self) -> None:
+        # Merge-train dispatch идёт от App, поэтому bot разрешён и без
+        # HARNESS_OPERATOR; пустая var блокирует только людей.
+        proc = self._run_gate(
+            actor="free-autonomy-harness-settings[bot]", operator=None
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+
+    def test_operator_gate_rejects_foreign_actor(self) -> None:
+        proc = self._run_gate(actor="evil[bot]", operator="beassaf01")
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("не является HARNESS_OPERATOR", proc.stdout)
+
+    def test_operator_gate_rejects_other_harness_bot(self) -> None:
+        proc = self._run_gate(
+            actor="free-autonomy-harness-bot[bot]", operator="beassaf01"
+        )
+        self.assertNotEqual(proc.returncode, 0)
+
+    def test_operator_gate_rejects_wildcard_bot_actor(self) -> None:
+        proc = self._run_gate(actor="*[bot]", operator="beassaf01")
+        self.assertNotEqual(proc.returncode, 0)
+
+    def test_operator_gate_fails_closed_without_operator_var(self) -> None:
+        proc = self._run_gate(actor="beassaf01", operator=None)
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("HARNESS_OPERATOR", proc.stdout)
 
     def test_app_preflight_and_token_scope(self) -> None:
         doc = self._doc()

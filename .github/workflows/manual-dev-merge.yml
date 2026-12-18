@@ -6,7 +6,10 @@ name: manage / manual-dev-merge
 # policy лежит в manual-dev-channels.yml.
 #
 # Контур:
-#   1) actor gate: вручную запускать может только HARNESS_OPERATOR;
+#   1) actor gate: запускать может только HARNESS_OPERATOR (человек) или
+#      trusted merger bot merge-train'а (App free-autonomy-harness-settings,
+#      actor "free-autonomy-harness-settings[bot]"); любой другой actor,
+#      включая wildcard "*[bot]", — fail-closed;
 #   2) fresh manual-channel meta-review в fah-verify от REVIEWER_APP_ID;
 #   3) native check(и) канала = success на exact SHA, App reviewer/manager не
 #      могут выдавать native verdict;
@@ -51,19 +54,27 @@ jobs:
       - name: Install dependencies
         run: python3 -m pip install -r requirements.txt
 
-      # Manual workflow запускает только оператор. Пустая/неизвестная var —
-      # fail-closed, а не тихий skip.
+      # Вручную запускает только оператор, автоматически (merge-train) —
+      # только trusted merger bot, ровно один явный login App'а
+      # free-autonomy-harness-settings; wildcard "*[bot]" не принимается.
+      # Пустая/неизвестная var и любой другой actor — fail-closed, а не
+      # тихий skip.
       - name: Operator gate
         env:
           ACTOR: ${{ github.actor }}
           OPERATOR: ${{ vars.HARNESS_OPERATOR }}
+          MERGER_BOT_ACTOR: "free-autonomy-harness-settings[bot]"
         run: |
+          if [ -n "$MERGER_BOT_ACTOR" ] && [ "$ACTOR" = "$MERGER_BOT_ACTOR" ]; then
+            echo "actor '$ACTOR' — trusted merger bot"
+            exit 0
+          fi
           if [ -z "$OPERATOR" ]; then
-            echo "::error::var HARNESS_OPERATOR не задана — actor gate fail-closed"
+            echo "::error::var HARNESS_OPERATOR не задана и actor '$ACTOR' не trusted merger bot ('$MERGER_BOT_ACTOR') — actor gate fail-closed"
             exit 1
           fi
           if [ "$ACTOR" != "$OPERATOR" ]; then
-            echo "::error::actor '$ACTOR' не является HARNESS_OPERATOR ('$OPERATOR')"
+            echo "::error::actor '$ACTOR' не является HARNESS_OPERATOR ('$OPERATOR') и не trusted merger bot ('$MERGER_BOT_ACTOR')"
             exit 1
           fi
 
