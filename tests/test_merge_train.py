@@ -1620,6 +1620,10 @@ class WorkflowTest(unittest.TestCase):
             "github.event_name != 'workflow_dispatch' "
             "|| github.ref == 'refs/heads/main'",
         )
+        # Жёсткая граница помимо guard'а: environment с branch policy
+        # «только main» (настраивается владельцем); без неё ветка могла бы
+        # убрать guard и получить App-ключ.
+        self.assertEqual(job.get("environment"), "merge-train")
         steps = [str(step.get("name") or "") for step in job["steps"]]
         self.assertIn("Admin App token", steps)
         self.assertIn("Run merge train", steps)
