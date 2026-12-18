@@ -49,7 +49,7 @@ GitHub `fah-manage-settings` (декларативная настройка ор
    токен-шагом `reconcile-token` (`continue-on-error`; ровно
    `variables: write`, `issues: write` — пустой токен ловится guard'ом
    reconcile-шага, `exit 1` без fallback) и reconcile-шагом без
-   `continue-on-error` (финальный `exec`, exit из drift-report; отчёт — в
+   `continue-on-error` (финальный `exec`, exit блокирующий; отчёт — в
    audit-issue из `AUDIT_ISSUE`, default `free-autonomy-harness/fah-core#15`).
 
 Запуск: `workflow_dispatch` с input `command` (`verify` — default, `plan` —
