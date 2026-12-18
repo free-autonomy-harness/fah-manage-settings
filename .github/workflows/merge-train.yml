@@ -105,6 +105,10 @@ jobs:
           DRY_RUN_INPUT: ${{ inputs.dry_run }}
         run: |
           set -euo pipefail
+          # actor dispatch'а = login App'а, которым создан токен (app-slug).
+          # Merger gate (#81) пропускает trusted bot ДО проверки
+          # HARNESS_OPERATOR, поэтому здесь нельзя подставлять github.actor
+          # или статичное имя: только runtime slug этого App'а.
           dispatch_actor=""
           if [ -n "${APP_SLUG:-}" ]; then
             dispatch_actor="${APP_SLUG}[bot]"

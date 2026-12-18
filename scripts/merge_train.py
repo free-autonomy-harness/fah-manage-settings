@@ -159,9 +159,18 @@ def operator_gate_compatible(operator: str, dispatch_actor: str) -> bool:
     """Пропустит ли operator gate merger'а dispatch от этого actor'а.
 
     Merger разрешает ровно два случая (#81): trusted bot ``MERGER_BOT_ACTOR``
-    (merge-train) и ручной ``HARNESS_OPERATOR``. Пустой operator не совместим с
-    произвольным actor'ом: иначе train будил бы merger, который гарантированно
-    падает на своём gate.
+    (merge-train) и ручной ``HARNESS_OPERATOR``. Bot проверяется ПЕРВЫМ и
+    пропускается до сверки с оператором, поэтому штатный кейс
+    ``HARNESS_OPERATOR=beassaf01`` (человек) + dispatch от App
+    ``free-autonomy-harness-settings`` (``dispatch_actor =
+    "free-autonomy-harness-settings[bot]"``) совместим именно через
+    bot-ветку; значение оператора в этом кейсе роли не играет (в т.ч.
+    пустое).
+
+    ``dispatch_actor`` обязан быть реальным login'ом App'а
+    (``<app-slug>[bot]`` из create-github-app-token), а не ``github.actor``
+    или статичной догадкой. Пустой actor не совместим ни с чем: это значит,
+    что workflow его не передал, и merger гарантированно упадёт на gate.
     """
     if not dispatch_actor:
         return False
@@ -1427,8 +1436,10 @@ def run_train(
         plan["reason"] = (
             f"operator gate merger'а не пропустит dispatcher: "
             f"HARNESS_OPERATOR={operator!r}, actor dispatch={dispatch_actor!r}; "
-            f"допускается trusted bot {MERGER_BOT_ACTOR!r} или точное "
-            "совпадение HARNESS_OPERATOR с actor'ом."
+            f"нужен ровно trusted bot {MERGER_BOT_ACTOR!r} (merge-train "
+            "диспатчит App-токеном, workflow обязан передать '<app-slug>[bot]', "
+            "а не github.actor или статичное имя) либо точное совпадение "
+            "HARNESS_OPERATOR с actor'ом."
         )
         print(f"merge_train: {plan['reason']}", file=sys.stderr)
         emit()

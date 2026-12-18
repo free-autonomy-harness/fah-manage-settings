@@ -946,6 +946,22 @@ class EventModeTest(MergeTrainTestCase):
         self.assertTrue(gate["compatible"])
         self.assertEqual(gate["merger_bot_actor"], mt.MERGER_BOT_ACTOR)
 
+    def test_bot_actor_compatible_even_when_operator_is_human(self) -> None:
+        # Точный кейс meta-review reject на fde89f4b: HARNESS_OPERATOR --
+        # человек, а dispatch делает App free-autonomy-harness-settings, т.е.
+        # actor = free-autonomy-harness-settings[bot]. Merger gate (#81)
+        # пропускает bot ДО проверки оператора, поэтому train обязан считать
+        # такой dispatch совместимым, а не отказываться от apply.
+        self.assertTrue(
+            mt.operator_gate_compatible("beassaf01", mt.MERGER_BOT_ACTOR)
+        )
+        # Bot-ветка не зависит от значения оператора, в т.ч. пустого.
+        self.assertTrue(mt.operator_gate_compatible("", mt.MERGER_BOT_ACTOR))
+        # Контроль: тот же оператор с чужим bot-актором не совместим.
+        self.assertFalse(
+            mt.operator_gate_compatible("beassaf01", "other-bot[bot]")
+        )
+
     def test_operator_gate_allows_exact_operator_actor_match(self) -> None:
         self.assertTrue(
             mt.operator_gate_compatible("beassaf01", "beassaf01")
@@ -1452,6 +1468,21 @@ class WorkflowTest(unittest.TestCase):
     def test_workflow_run_does_not_watch_itself(self) -> None:
         workflows = (self.on.get("workflow_run") or {}).get("workflows") or []
         self.assertNotIn("manage / merge-train", workflows)
+
+    def test_dispatch_actor_is_runtime_app_slug_bot(self) -> None:
+        # Actor dispatch'а должен быть login'ом App'а из токена, а не
+        # github.actor и не статичной строкой: иначе operator gate merger'а
+        # получит не того actor'а.
+        steps = {
+            str(step.get("name") or ""): step
+            for step in self.doc["jobs"]["train"]["steps"]
+        }
+        step = steps["Run merge train"]
+        self.assertEqual(
+            step["env"]["APP_SLUG"], "${{ steps.app.outputs.app-slug }}"
+        )
+        self.assertIn('dispatch_actor="${APP_SLUG}[bot]"', step["run"])
+        self.assertNotIn("${{ github.actor }}", step["run"])
 
 
 if __name__ == "__main__":
