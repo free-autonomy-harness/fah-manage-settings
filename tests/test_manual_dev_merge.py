@@ -447,6 +447,9 @@ class ManifestTest(unittest.TestCase):
         # (head a05dc877 после rebase, paths без изменений), добавляет
         # 4 канала волны 11 (core-207, core-264, fah-docs-30,
         # fah-manage-settings-55) + self-74 → ровно 25 enabled.
+        # P12 выключает merged self-74 и добавляет 4 канала волны 12
+        # (fah-core-193, fah-work-50, fah-manage-settings-75,
+        # fah-core-326) → ровно 28 enabled.
         self.assertEqual(
             {cid for cid, p in POLICIES.items() if p.enabled},
             {
@@ -487,8 +490,11 @@ class ManifestTest(unittest.TestCase):
                 "core-264",
                 "fah-docs-30",
                 "fah-manage-settings-55",
-                # self-канал PR #74
-                "fah-manage-settings-74",
+                # 4 канала P12 (self-74 merged → P12 cleanup)
+                "fah-core-193",
+                "fah-work-50",
+                "fah-manage-settings-75",
+                "fah-core-326",
             },
         )
 
@@ -752,10 +758,15 @@ class ManifestTest(unittest.TestCase):
                 "fah-docs-30",
                 "fah-manage-settings-55",
                 "fah-manage-settings-74",
+                # P12 wave 12
+                "fah-core-193",
+                "fah-work-50",
+                "fah-manage-settings-75",
+                "fah-core-326",
             },
         )
-        self.assertEqual(len(POLICIES), 252)
-        self.assertEqual(sum(1 for policy in POLICIES.values() if policy.enabled), 25)
+        self.assertEqual(len(POLICIES), 256)
+        self.assertEqual(sum(1 for policy in POLICIES.values() if policy.enabled), 28)
         # P4 cleanup: merged-enabled channels are audit records now.
         for merged_channel in (
             "core-197",
@@ -805,6 +816,8 @@ class ManifestTest(unittest.TestCase):
             "fah-manage-settings-73",
         ):
             self.assertFalse(POLICIES[merged_channel].enabled, merged_channel)
+        # P12 cleanup: merged-enabled self-channel is an audit record now.
+        self.assertFalse(POLICIES["fah-manage-settings-74"].enabled)
         self.assertFalse(POLICIES["fah-shell-1"].enabled)
         self.assertEqual(POLICIES["fah-shell-1"].repository, "free-autonomy-harness/fah-shell")
         self.assertEqual(POLICIES["fah-shell-1"].base_ref, "main")
@@ -4859,7 +4872,8 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual(len(manage_55.allowed_paths or ()), 4)
 
         policy_self74 = POLICIES["fah-manage-settings-74"]
-        self.assertTrue(policy_self74.enabled)
+        # PR #74 merged; P12 cleanup keeps it as an audit record.
+        self.assertFalse(policy_self74.enabled)
         self.assertEqual(
             policy_self74.repository, "free-autonomy-harness/fah-manage-settings"
         )
@@ -4873,6 +4887,79 @@ class ManifestTest(unittest.TestCase):
             policy_self74.allowed_paths,
             ("manual-dev-channels.yml", "tests/test_manual_dev_merge.py"),
         )
+
+        # P12 wave 12: live open PRs re-read from pulls/files/check-runs.
+        core_193 = POLICIES["fah-core-193"]
+        self.assertTrue(core_193.enabled)
+        self.assertEqual(core_193.repository, "free-autonomy-harness/fah-core")
+        self.assertEqual(core_193.base_ref, "main")
+        self.assertEqual(core_193.head_ref, "fix/repo-create-hardening")
+        self.assertEqual(core_193.pr, 193)
+        self.assertEqual(core_193.native_checks, ("test",))
+        self.assertIsNone(core_193.issue)
+        self.assertIsNone(core_193.issue_repo)
+        self.assertEqual(
+            core_193.allowed_paths,
+            (
+                "scripts/dispatch.py",
+                "tests/test_dispatch_extra_review.py",
+                "tests/test_dispatch_triage.py",
+                "tests/test_target_register.py",
+            ),
+        )
+        self.assertEqual(len(core_193.allowed_paths or ()), 4)
+
+        work_50 = POLICIES["fah-work-50"]
+        self.assertTrue(work_50.enabled)
+        self.assertEqual(work_50.repository, "free-autonomy-harness/fah-work")
+        self.assertEqual(work_50.base_ref, "main")
+        self.assertEqual(work_50.head_ref, "fix/a29-freellmapi-transcript-mode")
+        self.assertEqual(work_50.pr, 50)
+        self.assertEqual(work_50.native_checks, ("test",))
+        self.assertIsNone(work_50.issue)
+        self.assertIsNone(work_50.issue_repo)
+        self.assertEqual(
+            work_50.allowed_paths,
+            ("scripts/run_chain.py", "tests/test_chain.py"),
+        )
+        self.assertEqual(len(work_50.allowed_paths or ()), 2)
+
+        manage_75 = POLICIES["fah-manage-settings-75"]
+        self.assertTrue(manage_75.enabled)
+        self.assertEqual(
+            manage_75.repository, "free-autonomy-harness/fah-manage-settings"
+        )
+        self.assertEqual(manage_75.base_ref, "main")
+        self.assertEqual(manage_75.head_ref, "feat/channel-gen-pr2")
+        self.assertEqual(manage_75.pr, 75)
+        self.assertEqual(manage_75.native_checks, ("test",))
+        self.assertIsNone(manage_75.issue)
+        self.assertIsNone(manage_75.issue_repo)
+        self.assertEqual(
+            manage_75.allowed_paths,
+            ("scripts/channel_gen.py", "tests/test_channel_gen.py"),
+        )
+        self.assertEqual(len(manage_75.allowed_paths or ()), 2)
+
+        core_326 = POLICIES["fah-core-326"]
+        self.assertTrue(core_326.enabled)
+        self.assertEqual(core_326.repository, "free-autonomy-harness/fah-core")
+        self.assertEqual(core_326.base_ref, "main")
+        self.assertEqual(core_326.head_ref, "fix/dispatch-unlabelled-intake")
+        self.assertEqual(core_326.pr, 326)
+        self.assertEqual(core_326.native_checks, ("test",))
+        self.assertIsNone(core_326.issue)
+        self.assertIsNone(core_326.issue_repo)
+        self.assertEqual(
+            core_326.allowed_paths,
+            (
+                ".github/workflows/dispatch.yml",
+                "scripts/intake_untriaged.py",
+                "tests/test_intake_untriaged.py",
+                "tests/test_dispatch_triggers.py",
+            ),
+        )
+        self.assertEqual(len(core_326.allowed_paths or ()), 4)
 
         policy_self53 = POLICIES["fah-manage-settings-53"]
         self.assertFalse(policy_self53.enabled)
