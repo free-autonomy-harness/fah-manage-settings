@@ -51,7 +51,7 @@ import subprocess
 import sys
 import urllib.parse
 from collections import Counter
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any, Sequence
 
@@ -107,7 +107,9 @@ VERIFIED_HEAD_RE = re.compile(r"Verified head\s+([0-9a-f]{7,40})")
 # head`` до ``enabled:``; на этих якорях run заканчивается (чужие
 # комментарии после аудита не затираются).
 AUDIT_RUN_STOP_RE = re.compile(r"#\s*(Disabled:|enabled-on-merged:)")
-QUOTED_RE = re.compile(r'"([^"]+)"')
+# Сегменты аудит-комментария (§5.2) начинаются с этих префиксов; иначе
+# строка считается продолжением только при жёстком переносе (ровно budget).
+AUDIT_SEGMENT_PREFIXES = ("Verified head ", "native ", "mergeable_state=", "added ")
 LEGACY_REPO_PREFIX = "harness-"
 
 BLOCKED_MERGEABLE_STATES = frozenset({"dirty", "unknown"})
@@ -488,6 +490,11 @@ def render_channel_block(
     if allowed_paths is None:
         lines.append("    allowed_paths: null")
     else:
+        if not allowed_paths:
+            raise ChannelGenError(
+                "allowed_paths пуст: strict schema принимает только непустой "
+                "список или null; пустой Files API = отказ (fail-closed)"
+            )
         lines.append("    allowed_paths:")
         lines.extend(f"      - {path}" for path in allowed_paths)
     return "\n".join(lines)
@@ -522,18 +529,40 @@ def comment_line_count(text: str) -> int:
 
 
 def git_dirty_lines(paths: Sequence[Path]) -> list[str]:
-    """Строки ``git status --porcelain`` для файлов; вне git-репо — пусто."""
+    """Строки ``git status --porcelain`` для файлов.
+
+    Проверка обязательна перед записью: вне git-репозитория или при сбое git
+    состояние файлов неизвестно, поэтому это отказ (fail-closed), а не «чисто».
+    """
+    resolved = [Path(path).resolve() for path in paths]
+    if not resolved:
+        return []
+    # Репозиторий определяется от каталога файлов, а не от cwd процесса:
+    # иначе чужая cwd даёт «outside repository» даже для файлов внутри git.
+    try:
+        common = Path(os.path.commonpath([path.parent for path in resolved]))
+    except ValueError as exc:  # разные диски и т.п.
+        raise ChannelGenError(
+            f"cannot verify worktree state (no common parent): {exc}"
+        ) from exc
     try:
         proc = subprocess.run(
-            ["git", "status", "--porcelain", "--", *[str(path) for path in paths]],
+            ["git", "status", "--porcelain", "--", *[str(path) for path in resolved]],
+            cwd=str(common),
             capture_output=True,
             text=True,
             timeout=30,
         )
-    except (OSError, subprocess.SubprocessError):
-        return []
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise ChannelGenError(
+            f"cannot verify worktree state (git failed): {exc}"
+        ) from exc
     if proc.returncode != 0:
-        return []
+        reason = (proc.stderr or proc.stdout or "").strip().splitlines()
+        raise ChannelGenError(
+            "cannot verify worktree state (git status failed): "
+            + (reason[0] if reason else f"exit {proc.returncode}")
+        )
     return [line for line in proc.stdout.splitlines() if line.strip()]
 
 
@@ -702,6 +731,36 @@ class PolicyManifest:
             return self.text
         return self.with_appended_block("\n\n".join(blocks))
 
+    @staticmethod
+    def _audit_run_end(lines: list[str], start: int, stop: int) -> int:
+        """Последняя строка аудит-комментария (включительно), начиная с start.
+
+        Продолжением считаются только жёстко перенесённые строки (предыдущая
+        ровно по бюджету §5.2) или строки, начинающиеся с известного сегмента
+        аудита.  Посторонний комментарий (например, заметка владельца после
+        аудита) завершает run и не удаляется.
+        """
+        budget = AUDIT_LINE_LIMIT - len("    # ")
+        end = start
+        previous = lines[start].lstrip()[1:].lstrip()
+        for index in range(start + 1, stop):
+            line = lines[index]
+            stripped = line.lstrip()
+            if not stripped.startswith("#") or AUDIT_RUN_STOP_RE.search(line):
+                break
+            content = stripped[1:].lstrip()
+            # Жёсткий перенос: предыдущая строка или сама текущая ровно по
+            # бюджету §5.2; иначе продолжаем только известный сегмент аудита.
+            if (
+                len(previous) != budget
+                and len(content) != budget
+                and not content.startswith(AUDIT_SEGMENT_PREFIXES)
+            ):
+                break
+            end = index
+            previous = content
+        return end
+
     def with_verified_comment(
         self, channel_id: str, comment_lines: Sequence[str]
     ) -> str:
@@ -709,10 +768,10 @@ class PolicyManifest:
 
         Аудит-комментарий — непрерывный run ``#``-строк от строки с
         ``Verified head`` (включая строки-продолжения переполнения, §5.2) до
-        ``enabled:``/чужого якоря (``Disabled:``/``enabled-on-merged:``).
-        Прочие комментарии, порядок полей и соседние блоки сохраняются
-        байт-в-байт (§3.5, I6).  Нет строки Verified head → вставка перед
-        ``enabled:``.
+        ``enabled:``/чужого якоря (``Disabled:``/``enabled-on-merged:``) или
+        постороннего комментария.  Прочие комментарии, порядок полей и
+        соседние блоки сохраняются байт-в-байт (§3.5, I6).  Нет строки
+        Verified head → вставка перед ``enabled:``.
         """
         block = self.block(channel_id)
         if block is None:
@@ -733,14 +792,7 @@ class PolicyManifest:
             )
         verified_end = verified_start
         if verified_start is not None:
-            verified_end = verified_start
-            for index in range(verified_start + 1, enabled_index):
-                line = lines[index]
-                if not line.lstrip().startswith("#"):
-                    break
-                if AUDIT_RUN_STOP_RE.search(line):
-                    break
-                verified_end = index
+            verified_end = self._audit_run_end(lines, verified_start, enabled_index)
         inserted = False
         out: list[str] = []
         for index, line in enumerate(lines):
@@ -774,6 +826,58 @@ class PolicyManifest:
         raise ChannelGenError(
             f"channel {channel_id!r}: head_ref line not found; refusing to edit"
         )
+
+
+def duplicate_findings(manifest: PolicyManifest) -> list[Finding]:
+    """E-DUP-ID/PR/HEAD по сырому тексту манифеста (без live API).
+
+    ``E-DUP-ID``: повтор ключа (PyYAML молча оставляет последний).
+    ``E-DUP-PR``/``E-DUP-HEAD``: разные каналы на один repository+pr/head_ref.
+    """
+    findings: list[Finding] = []
+    for channel_id, count in sorted(Counter(manifest.raw_ids()).items()):
+        if count > 1:
+            findings.append(
+                Finding(
+                    "E-DUP-ID",
+                    channel_id,
+                    f"channel key repeated {count} times in raw text "
+                    "(PyYAML keeps the last one)",
+                )
+            )
+    by_pr: dict[tuple[str, int], list[str]] = {}
+    by_head: dict[tuple[str, str], list[str]] = {}
+    for channel_id, raw in sorted(manifest.lenient_channels().items()):
+        repo = raw.get("repository")
+        number = raw.get("pr")
+        head_ref = raw.get("head_ref")
+        if not isinstance(repo, str):
+            continue
+        if isinstance(number, int) and not isinstance(number, bool):
+            by_pr.setdefault((repo, number), []).append(channel_id)
+        if isinstance(head_ref, str) and head_ref:
+            by_head.setdefault((repo, head_ref), []).append(channel_id)
+    for (repo, number), ids in sorted(by_pr.items()):
+        if len(ids) > 1:
+            findings.append(
+                Finding(
+                    "E-DUP-PR",
+                    ids[0],
+                    f"channels {', '.join(sorted(ids))} share "
+                    f"repository={repo} pr={number}",
+                )
+            )
+    for (repo, head_ref), ids in sorted(by_head.items()):
+        if len(ids) > 1:
+            findings.append(
+                Finding(
+                    "E-DUP-HEAD",
+                    ids[0],
+                    f"channels {', '.join(sorted(ids))} share "
+                    f"repository={repo} head_ref={head_ref}",
+                )
+            )
+    return findings
 
 
 # ------------------------------------------------------------------ guard test
@@ -1235,52 +1339,10 @@ class ChannelGen:
             findings.append(Finding("E-SCHEMA", "-", str(exc)))
             policies = None
 
-        # E-DUP-ID: дубликат ключа в сыром тексте; PyYAML молча оставляет
-        # последний, поэтому load_policy его не увидит.
-        for channel_id, count in sorted(Counter(manifest.raw_ids()).items()):
-            if count > 1:
-                findings.append(
-                    Finding(
-                        "E-DUP-ID",
-                        channel_id,
-                        f"channel key repeated {count} times in raw text "
-                        "(PyYAML keeps the last one)",
-                    )
-                )
-
+        # E-DUP-ID/PR/HEAD по сырому тексту: PyYAML молча оставляет последний
+        # дубль ключа, поэтому load_policy их не увидит.
+        findings.extend(duplicate_findings(manifest))
         lenient = manifest.lenient_channels()
-        by_pr: dict[tuple[str, int], list[str]] = {}
-        by_head: dict[tuple[str, str], list[str]] = {}
-        for channel_id, raw in sorted(lenient.items()):
-            repo = raw.get("repository")
-            number = raw.get("pr")
-            head_ref = raw.get("head_ref")
-            if not isinstance(repo, str):
-                continue
-            if isinstance(number, int) and not isinstance(number, bool):
-                by_pr.setdefault((repo, number), []).append(channel_id)
-            if isinstance(head_ref, str) and head_ref:
-                by_head.setdefault((repo, head_ref), []).append(channel_id)
-        for (repo, number), ids in sorted(by_pr.items()):
-            if len(ids) > 1:
-                findings.append(
-                    Finding(
-                        "E-DUP-PR",
-                        ids[0],
-                        f"channels {', '.join(sorted(ids))} share "
-                        f"repository={repo} pr={number}",
-                    )
-                )
-        for (repo, head_ref), ids in sorted(by_head.items()):
-            if len(ids) > 1:
-                findings.append(
-                    Finding(
-                        "E-DUP-HEAD",
-                        ids[0],
-                        f"channels {', '.join(sorted(ids))} share "
-                        f"repository={repo} head_ref={head_ref}",
-                    )
-                )
 
         for channel_id, raw in sorted(lenient.items()):
             enabled = raw.get("enabled") is True
@@ -1793,12 +1855,20 @@ class ChannelGen:
         guard = self._require_guard()
         native_checks = self.native_for(repo)
         by_pr, by_head, by_id = self._manifest_index()
+        # Снимок до батча: _preflight_toc классифицирует по манифесту на диске
+        # (индекс мутируется по ходу батча, см. ниже).
+        initial_index = (
+            dict(by_pr),
+            {key: list(value) for key, value in by_head.items()},
+            dict(by_id),
+        )
         lenient = self.manifest.lenient_channels()
         actions: list[MutateAction] = []
         notes: list[str] = []
         refused = False
         fresh_blocks: list[tuple[str, Candidate]] = []
-        for number in prs:
+        fresh_ids: set[str] = set()
+        for number in dict.fromkeys(prs):  # повтор --pr N не даёт N блоков
             pr_data = get_pull(self.api, repo, number)
             candidate = self._classify(
                 repo, pr_data, native_checks, by_pr, by_head, by_id
@@ -1838,18 +1908,6 @@ class ChannelGen:
                 if action == "refused":
                     refused = True
                 continue
-            if candidate.verdict != "candidate":
-                refused = True
-                actions.append(
-                    MutateAction(
-                        "refused",
-                        channel_id,
-                        repo,
-                        number,
-                        f"verdict={candidate.verdict} ({candidate.detail})",
-                    )
-                )
-                continue
             holders = [
                 channel
                 for channel in by_head.get((repo, candidate.head_ref), [])
@@ -1859,8 +1917,39 @@ class ChannelGen:
                 channel
                 for channel in holders
                 if lenient.get(channel, {}).get("enabled") is True
+                or channel in fresh_ids
             ]
-            if holders and (enabled_holders or not allow_reused_head_ref):
+            reused_ok = bool(allow_reused_head_ref and holders and not enabled_holders)
+            if candidate.verdict == "duplicate-head" and reused_ok:
+                # --allow-reused-head-ref: head_ref занят только disabled
+                # audit-записями; осознанное исключение из duplicate-head.
+                candidate = replace(candidate, verdict="candidate", detail="")
+            if candidate.verdict != "candidate":
+                refused = True
+                detail = f"verdict={candidate.verdict} ({candidate.detail})"
+                if candidate.verdict == "duplicate-head" and holders:
+                    detail += (
+                        "; pass --allow-reused-head-ref only for disabled "
+                        "audit records"
+                    )
+                actions.append(
+                    MutateAction("refused", channel_id, repo, number, detail)
+                )
+                continue
+            if not candidate.allowed_paths:
+                refused = True
+                actions.append(
+                    MutateAction(
+                        "refused",
+                        channel_id,
+                        repo,
+                        number,
+                        "Files API returned no files: allowed_paths would be "
+                        "empty/null (unrestricted); refusing (fail-closed)",
+                    )
+                )
+                continue
+            if holders and not reused_ok:
                 refused = True
                 actions.append(
                     MutateAction(
@@ -1877,6 +1966,12 @@ class ChannelGen:
                 )
                 continue
             fresh_blocks.append((channel_id, candidate))
+            fresh_ids.add(channel_id)
+            # Индекс обновляется сразу: следующий PR батча видит этот блок,
+            # поэтому E-DUP-PR/HEAD не проскакивают в итоговый манифест.
+            by_pr[(repo, number)] = channel_id
+            by_head.setdefault((repo, candidate.head_ref), []).append(channel_id)
+            by_id[channel_id] = (repo, number)
             actions.append(MutateAction("append", channel_id, repo, number, ""))
         if refused:
             return MutateOutcome(actions=actions, changed=False, refused=True)
@@ -1909,6 +2004,7 @@ class ChannelGen:
                 for channel_id, candidate in fresh_blocks
             ]
         )
+        self._assert_fresh_blocks_unique(manifest_text, fresh_blocks)
         guard_text = guard.text or ""
         for channel_id, _ in fresh_blocks:
             guard_text = guard_add_id(guard_text, ID_GUARD_TEST, channel_id)
@@ -1926,7 +2022,13 @@ class ChannelGen:
             else ""
         )
         if write:
-            self._preflight_toc(repo, fresh_blocks, native_checks, by_pr, by_head, by_id)
+            self._preflight_toc(
+                repo,
+                fresh_blocks,
+                native_checks,
+                *initial_index,
+                allow_reused_head_ref=allow_reused_head_ref,
+            )
             self._apply_mutation(
                 manifest_text=manifest_text,
                 guard_text=guard_text,
@@ -1943,6 +2045,52 @@ class ChannelGen:
             notes=notes,
         )
 
+    def _assert_fresh_blocks_unique(
+        self, manifest_text: str, fresh_blocks: Sequence[tuple[str, Candidate]]
+    ) -> None:
+        """Финальный fail-closed: fresh-блоки не дублируют id/repo+PR/head_ref.
+
+        Проверка идёт по итоговому тексту манифеста (E-DUP-ID/PR/HEAD из
+        ``duplicate_findings``), а не только по индексу до батча.  Совпадение
+        fresh-канала с уже существующей disabled audit-записью по head_ref
+        легально только как явный ``--allow-reused-head-ref`` (там в группе
+        один fresh id) и здесь не блокируется.
+        """
+        final = PolicyManifest.from_text(manifest_text, self.manifest.path)
+        final_lenient = final.lenient_channels()
+        raw_counts = Counter(final.raw_ids())
+        by_pr: dict[tuple[str, int], list[str]] = {}
+        by_head: dict[tuple[str, str], list[str]] = {}
+        for channel_id, raw in final_lenient.items():
+            repo = raw.get("repository")
+            number = raw.get("pr")
+            head_ref = raw.get("head_ref")
+            if not isinstance(repo, str):
+                continue
+            if isinstance(number, int) and not isinstance(number, bool):
+                by_pr.setdefault((repo, number), []).append(channel_id)
+            if isinstance(head_ref, str) and head_ref:
+                by_head.setdefault((repo, head_ref), []).append(channel_id)
+        fresh_ids = {channel_id for channel_id, _ in fresh_blocks}
+        problems: list[str] = []
+        for channel_id, candidate in fresh_blocks:
+            if raw_counts[channel_id] > 1:
+                problems.append(
+                    f"E-DUP-ID {channel_id} repeated {raw_counts[channel_id]} times"
+                )
+            pr_group = by_pr.get((candidate.repo, candidate.pr), [])
+            head_group = by_head.get((candidate.repo, candidate.head_ref), [])
+            for code, group in (("E-DUP-PR", pr_group), ("E-DUP-HEAD", head_group)):
+                if len(group) > 1 and len(set(group) & fresh_ids) > 1:
+                    problems.append(
+                        f"{code} {channel_id}: {', '.join(sorted(group))}"
+                    )
+        if problems:
+            raise ChannelGenError(
+                "итоговый манифест содержал бы дубликаты каналов: "
+                + "; ".join(problems)
+            )
+
     def _preflight_toc(
         self,
         repo: str,
@@ -1951,13 +2099,28 @@ class ChannelGen:
         by_pr: dict[tuple[str, int], str],
         by_head: dict[tuple[str, str], list[str]],
         by_id: dict[str, tuple[str, int]],
+        *,
+        allow_reused_head_ref: bool = False,
     ) -> None:
         """Повторный live-GET перед записью: drift → отказ (TOCTOU, §3.1)."""
         fresh = self._fresh()
+        lenient = fresh.manifest.lenient_channels()
         for _, candidate in blocks:
             pr_data = get_pull(fresh.api, repo, candidate.pr)
             again = fresh._classify(repo, pr_data, native_checks, by_pr, by_head, by_id)
-            if again.verdict != "candidate":
+            verdict = again.verdict
+            if verdict == "duplicate-head" and allow_reused_head_ref:
+                holders = [
+                    channel
+                    for channel in by_head.get((repo, again.head_ref), [])
+                    if by_id.get(channel, (repo, -1))[1] != again.pr
+                ]
+                if holders and all(
+                    lenient.get(channel, {}).get("enabled") is not True
+                    for channel in holders
+                ):
+                    verdict = "candidate"
+            if verdict != "candidate":
                 raise ChannelGenError(
                     f"TOCTOU: {repo}#{candidate.pr} verdict changed to "
                     f"{again.verdict} before write; nothing written"
@@ -2064,6 +2227,54 @@ class ChannelGen:
         existing_raw = lenient.get(channel_id)
         notes: list[str] = []
         update_head_ref = False
+        # Дубликаты по ВСЕМ каналам, не только по совпадению id: второй канал
+        # на тот же repo+PR или head_ref ломает манифест (E-DUP-PR/HEAD).
+        other_pr = [
+            other
+            for other, raw in lenient.items()
+            if other != channel_id
+            and raw.get("repository") == repo
+            and isinstance(raw.get("pr"), int)
+            and not isinstance(raw.get("pr"), bool)
+            and raw.get("pr") == pr
+        ]
+        if other_pr:
+            return MutateOutcome(
+                actions=[
+                    MutateAction(
+                        "refused",
+                        channel_id,
+                        repo,
+                        pr,
+                        f"channel(s) {', '.join(sorted(other_pr))} already "
+                        f"cover {repo}#{pr}",
+                    )
+                ],
+                changed=False,
+                refused=True,
+            )
+        other_head = [
+            other
+            for other, raw in lenient.items()
+            if other != channel_id
+            and raw.get("repository") == repo
+            and raw.get("head_ref") == live_head_ref
+        ]
+        if other_head:
+            return MutateOutcome(
+                actions=[
+                    MutateAction(
+                        "refused",
+                        channel_id,
+                        repo,
+                        pr,
+                        f"head_ref {live_head_ref!r} already used by "
+                        f"{', '.join(sorted(other_head))}",
+                    )
+                ],
+                changed=False,
+                refused=True,
+            )
         if existing_raw is not None:
             if (
                 existing_raw.get("repository") != repo
@@ -2105,9 +2316,12 @@ class ChannelGen:
                         refused=True,
                     )
                 update_head_ref = True
-            if recorded_paths is not None and list(recorded_paths) != list(
+            if recorded_paths is None or list(recorded_paths) != list(
                 POLICY_PR_PATHS
             ):
+                recorded = (
+                    "null" if recorded_paths is None else sorted(recorded_paths)
+                )
                 return MutateOutcome(
                     actions=[
                         MutateAction(
@@ -2116,7 +2330,7 @@ class ChannelGen:
                             repo,
                             pr,
                             "allowed_paths drift: manifest "
-                            f"{sorted(recorded_paths)} != {sorted(POLICY_PR_PATHS)}",
+                            f"{recorded} != {sorted(POLICY_PR_PATHS)}",
                         )
                     ],
                     changed=False,
@@ -2479,87 +2693,6 @@ def main(argv: list[str] | None = None) -> int:
             return report_mutation(
                 outcome, command=args.command, json_output=args.json, write=args.write
             )
-
-        if args.command == "scan":
-            if args.write or args.dry_run:
-                print(
-                    "channel_gen: scan is read-only; --write/--dry-run ignored",
-                    file=sys.stderr,
-                )
-            if args.pr and not args.repo:
-                raise ChannelGenError("--pr требует хотя бы один --repo")
-            generator = ChannelGen(
-                ApiCache(_make_gh()),
-                manifest,
-                guard,
-                native_override=args.native_check,
-                channel_id_override=args.channel_id,
-            )
-            repos = args.repo or list(DEFAULT_REPOS)
-            candidates = generator.scan(repos, args.pr, limit=args.limit)
-            if args.json:
-                print(
-                    json.dumps(
-                        [candidate.as_json() for candidate in candidates],
-                        ensure_ascii=False,
-                        indent=2,
-                    )
-                )
-            else:
-                print(format_scan(candidates))
-            return 0
-
-        # check
-        if args.write or args.dry_run:
-            print(
-                "channel_gen: check is read-only; --write/--dry-run ignored",
-                file=sys.stderr,
-            )
-        api = None if args.offline else ApiCache(_make_gh())
-        generator = ChannelGen(
-            api,
-            manifest,
-            guard,
-            native_override=args.native_check,
-            channel_id_override=args.channel_id,
-        )
-        result = generator.check(
-            offline=args.offline,
-            strict=args.strict,
-            all_records=args.all_records,
-            require_guard=args.require_guard,
-            repos=args.repo,
-            prs=args.pr,
-        )
-        if args.json:
-            print(json.dumps(result.as_json(), ensure_ascii=False, indent=2))
-        else:
-            print(format_check(result))
-        return result.exit_code()
-    except ChannelGenError as exc:
-        print(f"channel_gen: {exc}", file=sys.stderr)
-        return 2
-    except GitHubError as exc:
-        print(
-            f"channel_gen: GitHub API error {exc.status} for {exc.url}: "
-            f"{exc.body[:300]}",
-            file=sys.stderr,
-        )
-        if exc.status in (403, 429):
-            print(
-                "channel_gen: rate limit не ретраится; проверьте "
-                "X-RateLimit-Reset и лимиты токена",
-                file=sys.stderr,
-            )
-        return 2
-    except ManualDevMergeError as exc:
-        print(f"channel_gen: {exc}", file=sys.stderr)
-        return 2
-    except RuntimeError as exc:
-        # gh.py бросает голый RuntimeError на network error/invalid JSON:
-        # это операционная ошибка §3.6 (exit 2), а не traceback.
-        print(f"channel_gen: {exc}", file=sys.stderr)
-        return 2
 
         if args.command == "scan":
             if args.write or args.dry_run:
