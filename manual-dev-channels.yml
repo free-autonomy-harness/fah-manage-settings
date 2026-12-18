@@ -4526,8 +4526,9 @@ channels:
       - tests/test_target_register.py
 
   fah-work-50:
-    # Verified head 2805f5ae6e3c24de3f1383d32bd96df36fb43a0e; native test=success.
-    # A-29 FreeLLMAPI main-turn fix: transcript mode for base_url routes.
+    # Verified head 7c5954f8bf3e31d01d402e08ced65dc80f3dc3c7; native test=success;
+    # live pulls/50/files == allowed_paths (2 paths). A-29 FreeLLMAPI main-turn
+    # fix: transcript mode for base_url routes.
     enabled: true
     repository: free-autonomy-harness/fah-work
     base_ref: main
@@ -4541,8 +4542,9 @@ channels:
       - tests/test_chain.py
 
   fah-manage-settings-75:
-    # Self-channel for PR #75 (A-27 channel_gen PR2); head advances with each push;
-    # re-GET before dispatch.
+    # Self-channel for PR #75 (A-27 channel_gen PR2); verified head
+    # 25ec43fdb497f067173a9d8e8affe42c21604d67; native test=success;
+    # live pulls/75/files == allowed_paths (2 paths); re-GET before dispatch.
     enabled: true
     repository: free-autonomy-harness/fah-manage-settings
     base_ref: main
@@ -4556,9 +4558,9 @@ channels:
       - tests/test_channel_gen.py
 
   fah-core-326:
-    # Self-channel for PR #326 (intake unlabelled issues #322); head advances
-    # with each push (pending rebase+test-fix adds tests/test_dispatch_triggers.py,
-    # 4 files); re-GET head before dispatch.
+    # Self-channel for PR #326 (intake unlabelled issues #322); verified head
+    # 4e44a02e0b4d37405018086c1742824bc789b520; native test=success;
+    # live pulls/326/files == allowed_paths (4 paths); re-GET head before dispatch.
     enabled: true
     repository: free-autonomy-harness/fah-core
     base_ref: main
