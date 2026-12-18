@@ -1214,6 +1214,31 @@ class ProducerTest(MergeTrainTestCase):
         self.assertEqual(plan["producer_ready"], ["core-318"])
         self.assertEqual(plan["ready"], [])
         self.assertEqual(plan["dispatched"]["kind"], "producer")
+        # Audit-лог dispatch'а producer'а (stderr), не merger'а.
+        self.assertIn(
+            "merge_train: dispatched producer verify-pr.yml", stderr
+        )
+
+    def test_dispatch_producer_rejects_foreign_repository(self) -> None:
+        spec = mt.PRODUCERS["free-autonomy-harness/fah-verify"]
+        self.assertIsNotNone(spec)
+        decision = mt.Decision(
+            channel_id="core-318",
+            action="dispatch_producer",
+            reason="test",
+            # Repository канала -- fah-core, а producer spec -- из fah-verify:
+            # запускать чужой workflow запрещено.
+            repository="free-autonomy-harness/fah-core",
+            pr=318,
+            head_sha=HEAD_SHA,
+            dispatch_ref="main",
+            producer=mt.ProducerState(
+                kind="missing", reason="test", spec=spec
+            ),
+        )
+        with self.assertRaises(mt.MergeTrainError):
+            mt.dispatch_producer(self.gh, decision)
+        self.assertEqual(self.gh.posts, [])
 
     def test_pending_producer_skips_both(self) -> None:
         policy = self.core_channel()
