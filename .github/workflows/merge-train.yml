@@ -35,9 +35,11 @@ on:
   schedule:
     - cron: "*/15 * * * *"
 
+# Все Actions-вызовы (workflow_dispatch, runs, artifacts) идут App-токеном
+# (GH_TOKEN), поэтому GITHUB_TOKEN нужен только checkout'у -- без лишнего
+# actions: write.
 permissions:
   contents: read
-  actions: write
 
 concurrency:
   group: manage-merge-train
