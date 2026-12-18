@@ -23,6 +23,9 @@ concurrency:
 
 jobs:
   apply:
+    # Dispatch только с main: job берёт Admin App token. Schedule всегда идёт
+    # с default branch; reconcile-шаги сохраняют свои step-level guard'ы.
+    if: ${{ github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
