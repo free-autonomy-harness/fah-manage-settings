@@ -6297,6 +6297,7 @@ class WorkflowTest(unittest.TestCase):
     def test_app_preflight_and_token_scope(self) -> None:
         doc = self._doc()
         preflight = self._step(doc, "Preflight App identities")
+        self.assertNotIn("secrets.APP_ID", WORKFLOW.read_text(encoding="utf-8"))
         self.assertEqual(preflight["env"]["REVIEW_APP_ID"], "${{ secrets.REVIEWER_APP_ID }}")
         self.assertEqual(preflight["env"]["MANAGE_APP_ID"], "${{ secrets.MANAGE_APP_ID }}")
         self.assertIn('if [ "$REVIEW_APP_ID" = "$MANAGE_APP_ID" ]; then', preflight["run"])
