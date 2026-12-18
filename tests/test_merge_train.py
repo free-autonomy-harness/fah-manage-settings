@@ -267,6 +267,15 @@ class MergeTrainTestCase(unittest.TestCase):
             {"workflow_runs": []},
         )
         self._temp_files: list[str] = []
+        # Детерминизм: ambient env GitHub Actions не должен менять режим
+        # запуска или упираться в dispatch-ref guard. Конкретные тесты
+        # переопределяют GITHUB_REF/GITHUB_EVENT_NAME через patch.dict сами.
+        patcher = mock.patch.dict(
+            os.environ,
+            {"GITHUB_EVENT_NAME": "", "GITHUB_REF": "refs/heads/main"},
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def tearDown(self) -> None:
         for path in self._temp_files:
@@ -992,6 +1001,97 @@ class EventModeTest(MergeTrainTestCase):
         self.assertFalse(mt.operator_gate_compatible("", ""))
 
 
+# ------------------------------------------------------------- dispatch ref
+class DispatchRefGuardTest(MergeTrainTestCase):
+    """workflow_dispatch с non-main ref не доходит до GitHub-вызовов.
+
+    Dispatch с ветки исполняет workflow И скрипт из этого ref'а с секретами
+    и App-токеном; job-guard в merge-train.yml закрывает это на уровне
+    workflow, enforce_dispatch_ref -- defense in depth в скрипте.
+    """
+
+    def test_guard_allows_default_branch_dispatch(self) -> None:
+        mt.enforce_dispatch_ref("workflow_dispatch", "refs/heads/main")
+
+    def test_guard_rejects_branch_tag_and_missing_ref(self) -> None:
+        for ref in (
+            "refs/heads/feat/merge-train-automation",
+            "refs/tags/v1",
+            "",
+        ):
+            with self.subTest(ref=ref):
+                with self.assertRaises(mt.MergeTrainError):
+                    mt.enforce_dispatch_ref("workflow_dispatch", ref)
+
+    def test_guard_is_noop_for_event_and_schedule(self) -> None:
+        # workflow_run и schedule GitHub исполняет из default branch;
+        # guard не должен ломать event-driven путь и cron-watchdog.
+        mt.enforce_dispatch_ref("workflow_run", "refs/heads/main")
+        mt.enforce_dispatch_ref("schedule", "refs/heads/main")
+        mt.enforce_dispatch_ref("workflow_run", "")
+
+    def test_branch_dispatch_fails_closed_before_any_gh_call(self) -> None:
+        policy = channel()
+        self.setup_channel(policy)
+        manifest = self.write_manifest(policy)
+        with mock.patch.dict(
+            os.environ, {"GITHUB_REF": "refs/heads/feat/merge-train-automation"}
+        ):
+            code, stdout, stderr = self.run_cli(
+                self.base_argv(manifest)
+                + ["--event-name", "workflow_dispatch", "--apply"]
+            )
+        self.assertEqual(code, 2)
+        self.assertEqual(stdout, "")
+        self.assertIn("refs/heads/main", stderr)
+        # Fail-closed до любого обращения к GitHub: ни чтений, ни dispatch'а.
+        self.assertEqual(self.gh.gets, [])
+        self.assertEqual(self.gh.posts, [])
+
+    def test_main_dispatch_still_plans(self) -> None:
+        policy = channel()
+        self.setup_channel(policy)
+        manifest = self.write_manifest(policy)
+        with mock.patch.dict(os.environ, {"GITHUB_REF": "refs/heads/main"}):
+            code, stdout, stderr = self.run_cli(
+                self.base_argv(manifest)
+                + ["--event-name", "workflow_dispatch", "--dry-run"]
+            )
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual(self.gh.posts, [])
+        self.assertEqual(json.loads(stdout)["mode"], "dry_run")
+
+    def test_event_and_schedule_paths_ignore_ref(self) -> None:
+        policy = channel()
+        self.setup_channel(policy)
+        manifest = self.write_manifest(policy)
+        event_path = self.write_event(
+            {
+                "workflow_run": {
+                    "id": 900,
+                    "name": "manage / manual-dev-merge",
+                    "path": ".github/workflows/manual-dev-merge.yml",
+                    "status": "completed",
+                    "conclusion": "success",
+                }
+            }
+        )
+        branch = {"GITHUB_REF": "refs/heads/feat/merge-train-automation"}
+        cases = (
+            ["--event-name", "workflow_run", "--event-path", event_path],
+            ["--event-name", "schedule"],
+        )
+        for case in cases:
+            with self.subTest(event=case[1]):
+                with mock.patch.dict(os.environ, branch):
+                    code, stdout, stderr = self.run_cli(
+                        self.base_argv(manifest) + case + ["--dry-run"]
+                    )
+                self.assertEqual(code, 0, stderr)
+                self.assertEqual(json.loads(stdout)["mode"], "dry_run")
+        self.assertEqual(self.gh.posts, [])
+
+
 # ---------------------------------------------------------------- producers
 class ProducerTest(MergeTrainTestCase):
     def core_channel(self, channel_id: str = "core-318", pr: int = 318) -> mdm.ChannelPolicy:
@@ -1468,6 +1568,22 @@ class WorkflowTest(unittest.TestCase):
     def test_workflow_run_does_not_watch_itself(self) -> None:
         workflows = (self.on.get("workflow_run") or {}).get("workflows") or []
         self.assertNotIn("manage / merge-train", workflows)
+
+    def test_workflow_dispatch_pinned_to_default_branch(self) -> None:
+        job = self.doc["jobs"]["train"]
+        # Guard job-level (не шаговый): на dispatch с ветки job не стартует
+        # вообще, поэтому ни секреты, ни App-токен не выдаются. Для
+        # workflow_run/schedule левая часть `!=` истинна -- event-driven
+        # путь и cron не ограничены.
+        self.assertEqual(
+            job.get("if"),
+            "github.event_name != 'workflow_dispatch' "
+            "|| github.ref == 'refs/heads/main'",
+        )
+        steps = [str(step.get("name") or "") for step in job["steps"]]
+        self.assertIn("Admin App token", steps)
+        self.assertIn("Run merge train", steps)
+        self.assertLess(steps.index("Admin App token"), steps.index("Run merge train"))
 
     def test_dispatch_actor_is_runtime_app_slug_bot(self) -> None:
         # Actor dispatch'а должен быть login'ом App'а из токена, а не

@@ -47,6 +47,14 @@ concurrency:
 
 jobs:
   train:
+    # workflow_dispatch можно запустить на любой ветке, и тогда GitHub
+    # исполняет workflow/скрипт ИЗ ЭТОЙ ветки с секретами и App-токеном --
+    # ветка могла бы подменить шаги и забрать MANAGE_APP_PRIVATE_KEY.
+    # Поэтому job с секретами стартует на dispatch только с default branch;
+    # workflow_run и schedule GitHub по дизайну исполняет из default branch,
+    # для них guard всегда истинен. Тот же запрет продублирован fail-closed
+    # в scripts/merge_train.py (defense in depth).
+    if: github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:

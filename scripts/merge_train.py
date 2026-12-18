@@ -21,7 +21,9 @@ dispatch'и бессмысленны и опасны, поэтому train са�
   продолжение цепочки; default = apply;
 * ``schedule`` */15 -- fallback-watchdog; workflow явно передаёт --apply;
 * ``workflow_dispatch`` -- ручной запуск; default = dry-run, реальный
-  dispatch только при явном ``dry_run=false``.
+  dispatch только при явном ``dry_run=false``. Разрешён только с default
+  branch (``refs/heads/main``): dispatch с ветки исполнял бы её код с
+  секретами, поэтому такой запуск fail-closed (плюс job-guard в workflow).
 
 Готовность канала (fail-closed, всё перечисленное обязательно):
 
@@ -121,6 +123,11 @@ MAX_RUN_PAGES = 10
 DEFAULT_RUN_HISTORY = 30
 DEFAULT_WAIT_TIMEOUT = 1800.0
 DEFAULT_POLL_INTERVAL = 15.0
+
+# Default branch ref, с которого разрешён ручной workflow_dispatch. Dispatch с
+# любой другой ветки/tag исполняет workflow и скрипт из этого ref'а с секретами
+# и App-токеном, поэтому такой запуск запрещён (см. enforce_dispatch_ref).
+DEFAULT_BRANCH_REF = "refs/heads/main"
 
 
 class MergeTrainError(RuntimeError):
@@ -443,6 +450,28 @@ def resolve_mode(
     if dry_run:
         return "dry_run"
     return "apply" if event_name == "workflow_run" else "dry_run"
+
+
+def enforce_dispatch_ref(event_name: str, ref: str) -> None:
+    """Ручной workflow_dispatch разрешён только с default branch.
+
+    workflow_dispatch можно запустить на произвольной ветке (UI/API ``ref``),
+    и GitHub исполняет workflow И скрипты из этого ref'а, выдавая им секреты и
+    App-токен: ветка могла бы подменить шаги и забрать
+    ``MANAGE_APP_PRIVATE_KEY``. ``merge-train.yml`` уже ограничивает dispatch
+    job-guard'ом; здесь defense in depth -- fail-closed до любых GitHub-
+    вызовов. ``workflow_run`` и ``schedule`` GitHub по дизайну исполняет из
+    default branch, их не трогаем. Пустой REF для dispatch тоже отказ: это
+    значит, что окружение не подтвердило default branch.
+    """
+    if event_name != "workflow_dispatch":
+        return
+    if ref != DEFAULT_BRANCH_REF:
+        raise MergeTrainError(
+            "workflow_dispatch разрешён только с "
+            f"{DEFAULT_BRANCH_REF}, GITHUB_REF={ref or 'missing'}: "
+            "dispatch с ветки исполняет её workflow/скрипт с секретами"
+        )
 
 
 # --------------------------------------------------------------------- runs
@@ -1624,6 +1653,7 @@ def main(
 ) -> int:
     args = build_parser().parse_args(argv)
     try:
+        enforce_dispatch_ref(args.event_name, os.environ.get("GITHUB_REF", ""))
         event = read_event(args.event_name, args.event_path)
         mode = resolve_mode(
             event_name=event.name,
