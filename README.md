@@ -423,7 +423,7 @@ Workflow `.github/workflows/repo-new.yml` запускается только в
 `mode` (`test`, `create`, `delete`), `name`, `alias`, `template`
 (`vite` или `leaf`, без default: обязателен для `mode=create` — пустой/неизвестный
 шаблон отклоняется до любых изменений; для `mode=test` и `mode=delete` не нужен),
-`description`, `private` (по умолчанию `true`). Он чекаутит `fah-core` в `core-checkout` и вызывает
+`description`, `private` (по умолчанию `false`). Он чекаутит `fah-core` в `core-checkout` и вызывает
 `scripts/repo_bootstrap.py`; библиотека создания репо находится в core
 (`core-checkout/scripts/repo_new.py`) и подключается через `--core-scripts`.
 
