@@ -446,7 +446,7 @@ class ManifestTest(unittest.TestCase):
         # 19 файлов B вместо union-стека) и перепроверяет core-282
         # (head a05dc877 после rebase, paths без изменений), добавляет
         # 4 канала волны 11 (core-207, core-264, fah-docs-30,
-        # fah-manage-settings-55) → ровно 24 enabled.
+        # fah-manage-settings-55) + self-74 → ровно 25 enabled.
         self.assertEqual(
             {cid for cid, p in POLICIES.items() if p.enabled},
             {
@@ -487,6 +487,8 @@ class ManifestTest(unittest.TestCase):
                 "core-264",
                 "fah-docs-30",
                 "fah-manage-settings-55",
+                # self-канал PR #74
+                "fah-manage-settings-74",
             },
         )
 
@@ -749,10 +751,11 @@ class ManifestTest(unittest.TestCase):
                 "core-264",
                 "fah-docs-30",
                 "fah-manage-settings-55",
+                "fah-manage-settings-74",
             },
         )
-        self.assertEqual(len(POLICIES), 251)
-        self.assertEqual(sum(1 for policy in POLICIES.values() if policy.enabled), 24)
+        self.assertEqual(len(POLICIES), 252)
+        self.assertEqual(sum(1 for policy in POLICIES.values() if policy.enabled), 25)
         # P4 cleanup: merged-enabled channels are audit records now.
         for merged_channel in (
             "core-197",
@@ -4854,6 +4857,22 @@ class ManifestTest(unittest.TestCase):
             ),
         )
         self.assertEqual(len(manage_55.allowed_paths or ()), 4)
+
+        policy_self74 = POLICIES["fah-manage-settings-74"]
+        self.assertTrue(policy_self74.enabled)
+        self.assertEqual(
+            policy_self74.repository, "free-autonomy-harness/fah-manage-settings"
+        )
+        self.assertEqual(policy_self74.base_ref, "main")
+        self.assertEqual(policy_self74.head_ref, "chore/policy-wave11")
+        self.assertEqual(policy_self74.pr, 74)
+        self.assertEqual(policy_self74.native_checks, ("test",))
+        self.assertIsNone(policy_self74.issue)
+        self.assertIsNone(policy_self74.issue_repo)
+        self.assertEqual(
+            policy_self74.allowed_paths,
+            ("manual-dev-channels.yml", "tests/test_manual_dev_merge.py"),
+        )
 
         policy_self53 = POLICIES["fah-manage-settings-53"]
         self.assertFalse(policy_self53.enabled)
