@@ -440,19 +440,26 @@ class ManifestTest(unittest.TestCase):
         # +fah.config.yml) и fah-manage-settings-63 (head 7d38c6f5),
         # добавляет fah-manage-settings-67 и fah-work-49
         # + self-73 → ровно 28 enabled.
+        # P11 выключает 8 merged-каналов (core-308, core-312, fah-core-316,
+        # fah-core-319, fah-docs-29, fah-verify-25, fah-work-49, self-73),
+        # обновляет fah-core-317 (rebase после merge #316: head 9dbb3bfa,
+        # 19 файлов B вместо union-стека) и перепроверяет core-282
+        # (head a05dc877 после rebase, paths без изменений), добавляет
+        # 4 канала волны 11 (core-207, core-264, fah-docs-30,
+        # fah-manage-settings-55) + self-74 → ровно 25 enabled.
         self.assertEqual(
             {cid for cid, p in POLICIES.items() if p.enabled},
             {
                 # core-260/262 закрыты → P5 cleanup; fah-verify-17 merged → P6;
                 # core-298 superseded split-стеком → P8 cleanup;
-                # core-272, fah-console-40 merged → P10 cleanup
+                # core-272, fah-console-40 merged → P10 cleanup;
+                # core-308 merged → P11 cleanup
                 "core-282",
                 "fah-work-28",
                 "oauth-worker-tool-7",
-                # 5 still-open из policy#60 (остальные merged → P4/P9 cleanup)
+                # 5 still-open из policy#60 (остальные merged → P4/P9/P11 cleanup)
                 "core-209",
                 "core-265",
-                "core-308",
                 "core-chronicle-v2",
                 "fah-manage-settings-59",
                 # 2 still-open канала P2
@@ -467,22 +474,21 @@ class ManifestTest(unittest.TestCase):
                 "fah-manage-settings-1",
                 # 1 канал P6
                 "fah-verify-20",
-                # 5 still-open каналов P8
-                "fah-core-312",
+                # still-open каналы P8 (core-312/316 merged → P11 cleanup)
                 "fah-core-313",
-                "fah-core-316",
                 "fah-core-317",
                 "fah-core-318",
-                # 4 канала P9 (fah-console-40 merged → P10 cleanup)
-                "fah-core-319",
+                # 1 still-open канал P9 (319/29/25 merged → P11 cleanup)
                 "fah-work-45",
-                "fah-docs-29",
-                "fah-verify-25",
-                # 2 канала P10
+                # 1 канал P10 (work-49 и self-73 merged → P11 cleanup)
                 "fah-manage-settings-67",
-                "fah-work-49",
-                # self-канал PR #73
-                "fah-manage-settings-73",
+                # 4 канала P11
+                "core-207",
+                "core-264",
+                "fah-docs-30",
+                "fah-manage-settings-55",
+                # self-канал PR #74
+                "fah-manage-settings-74",
             },
         )
 
@@ -740,10 +746,16 @@ class ManifestTest(unittest.TestCase):
                 "fah-manage-settings-67",
                 "fah-work-49",
                 "fah-manage-settings-73",
+                # P11 wave 11
+                "core-207",
+                "core-264",
+                "fah-docs-30",
+                "fah-manage-settings-55",
+                "fah-manage-settings-74",
             },
         )
-        self.assertEqual(len(POLICIES), 247)
-        self.assertEqual(sum(1 for policy in POLICIES.values() if policy.enabled), 28)
+        self.assertEqual(len(POLICIES), 252)
+        self.assertEqual(sum(1 for policy in POLICIES.values() if policy.enabled), 25)
         # P4 cleanup: merged-enabled channels are audit records now.
         for merged_channel in (
             "core-197",
@@ -779,6 +791,18 @@ class ManifestTest(unittest.TestCase):
             "core-272",
             "fah-console-40",
             "fah-manage-settings-72",
+        ):
+            self.assertFalse(POLICIES[merged_channel].enabled, merged_channel)
+        # P11 cleanup: merged-enabled channels are audit records now.
+        for merged_channel in (
+            "core-308",
+            "fah-core-312",
+            "fah-core-316",
+            "fah-core-319",
+            "fah-docs-29",
+            "fah-verify-25",
+            "fah-work-49",
+            "fah-manage-settings-73",
         ):
             self.assertFalse(POLICIES[merged_channel].enabled, merged_channel)
         self.assertFalse(POLICIES["fah-shell-1"].enabled)
@@ -4180,7 +4204,8 @@ class ManifestTest(unittest.TestCase):
 
         # P8 wave 8: 9 live open PRs, heads re-read from the pulls API.
         core_312 = POLICIES["fah-core-312"]
-        self.assertTrue(core_312.enabled)
+        # PR #312 merged; P11 cleanup keeps it as an audit record.
+        self.assertFalse(core_312.enabled)
         self.assertEqual(core_312.repository, "free-autonomy-harness/fah-core")
         self.assertEqual(core_312.base_ref, "main")
         self.assertEqual(core_312.head_ref, "fix/news-json-three-way-merge")
@@ -4220,8 +4245,9 @@ class ManifestTest(unittest.TestCase):
         )
         self.assertEqual(len(core_313.allowed_paths or ()), 8)
         # fah-core-316: split A/3 of core-298.
+        # PR #316 merged; P11 cleanup keeps it as an audit record.
         core_316 = POLICIES["fah-core-316"]
-        self.assertTrue(core_316.enabled)
+        self.assertFalse(core_316.enabled)
         self.assertEqual(core_316.repository, "free-autonomy-harness/fah-core")
         self.assertEqual(core_316.base_ref, "main")
         self.assertEqual(core_316.head_ref, "feat/298-split-a")
@@ -4253,7 +4279,9 @@ class ManifestTest(unittest.TestCase):
             ),
         )
         self.assertEqual(len(core_316.allowed_paths or ()), 18)
-        # fah-core-317: split B/3 of core-298; stacked on feats/298-split-a (#316): paths are the stacked-squash union.
+        # fah-core-317: split B/3 of core-298; rebased on main after #316
+        # merged: paths are the exact Files API set on head 9dbb3bfa (19
+        # files; the stacked-squash union A-files are removed by P11).
         core_317 = POLICIES["fah-core-317"]
         self.assertTrue(core_317.enabled)
         self.assertEqual(core_317.repository, "free-autonomy-harness/fah-core")
@@ -4271,37 +4299,23 @@ class ManifestTest(unittest.TestCase):
                 "publish/run.py",
                 "scripts/bootstrap_labels.py",
                 "scripts/common.py",
-                "scripts/dispatch.py",
                 "scripts/give_up.py",
                 "scripts/issues_cleanup.py",
-                "scripts/notify.py",
                 "scripts/progress_check.py",
-                "scripts/resume.py",
                 "tests/test_common.py",
-                "tests/test_dispatch_comment_rescue.py",
-                "tests/test_dispatch_dry_run.py",
-                "tests/test_dispatch_extra_review.py",
-                "tests/test_dispatch_slots.py",
-                "tests/test_dispatch_triage.py",
                 "tests/test_flow.py",
-                "tests/test_freellmapi_llm.py",
                 "tests/test_give_up_workflow.py",
-                "tests/test_idle_watchdog.py",
                 "tests/test_issues_cleanup.py",
                 "tests/test_kernel_auto_merge.py",
                 "tests/test_merge_robust.py",
                 "tests/test_merge_summary.py",
                 "tests/test_premerge_hardening_integration.py",
                 "tests/test_progress_check.py",
-                "tests/test_publish.py",
                 "tests/test_publish_stagnation.py",
-                "tests/test_resume_publish.py",
-                "tests/test_resume_review_fixes.py",
                 "tests/test_safe_exit.py",
-                "tests/test_target_register.py",
             ),
         )
-        self.assertEqual(len(core_317.allowed_paths or ()), 33)
+        self.assertEqual(len(core_317.allowed_paths or ()), 19)
         # fah-core-318: split C/3 of core-298; stacked on feat/298-split-b (#317): paths are the stacked-squash union.
         core_318 = POLICIES["fah-core-318"]
         self.assertTrue(core_318.enabled)
@@ -4607,7 +4621,8 @@ class ManifestTest(unittest.TestCase):
 
         # P9 wave 9: four live open PRs re-read from pulls/files/check-runs.
         core_319 = POLICIES["fah-core-319"]
-        self.assertTrue(core_319.enabled)
+        # PR #319 merged; P11 cleanup keeps it as an audit record.
+        self.assertFalse(core_319.enabled)
         self.assertEqual(core_319.repository, "free-autonomy-harness/fah-core")
         self.assertEqual(core_319.base_ref, "main")
         self.assertEqual(core_319.head_ref, "fix/usage-cost-unknown")
@@ -4641,7 +4656,8 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual(len(work_45.allowed_paths or ()), 3)
 
         docs_29 = POLICIES["fah-docs-29"]
-        self.assertTrue(docs_29.enabled)
+        # PR #29 merged; P11 cleanup keeps it as an audit record.
+        self.assertFalse(docs_29.enabled)
         self.assertEqual(docs_29.repository, "free-autonomy-harness/fah-docs")
         self.assertEqual(docs_29.base_ref, "main")
         self.assertEqual(docs_29.head_ref, "docs/port-core-deltas-before-282")
@@ -4656,7 +4672,8 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual(len(docs_29.allowed_paths or ()), 1)
 
         verify_25 = POLICIES["fah-verify-25"]
-        self.assertTrue(verify_25.enabled)
+        # PR #25 merged; P11 cleanup keeps it as an audit record.
+        self.assertFalse(verify_25.enabled)
         self.assertEqual(verify_25.repository, "free-autonomy-harness/fah-verify")
         self.assertEqual(verify_25.base_ref, "main")
         self.assertEqual(verify_25.head_ref, "feat/verify-q2-key")
@@ -4731,7 +4748,8 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual(len(manage_67.allowed_paths or ()), 2)
 
         work_49 = POLICIES["fah-work-49"]
-        self.assertTrue(work_49.enabled)
+        # PR #49 merged; P11 cleanup keeps it as an audit record.
+        self.assertFalse(work_49.enabled)
         self.assertEqual(work_49.repository, "free-autonomy-harness/fah-work")
         self.assertEqual(work_49.base_ref, "main")
         self.assertEqual(work_49.head_ref, "feat/dynamic-q2-test-user")
@@ -4751,7 +4769,8 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual(len(work_49.allowed_paths or ()), 4)
 
         policy_self73 = POLICIES["fah-manage-settings-73"]
-        self.assertTrue(policy_self73.enabled)
+        # PR #73 merged; P11 cleanup keeps it as an audit record.
+        self.assertFalse(policy_self73.enabled)
         self.assertEqual(
             policy_self73.repository, "free-autonomy-harness/fah-manage-settings"
         )
@@ -4763,6 +4782,95 @@ class ManifestTest(unittest.TestCase):
         self.assertIsNone(policy_self73.issue_repo)
         self.assertEqual(
             policy_self73.allowed_paths,
+            ("manual-dev-channels.yml", "tests/test_manual_dev_merge.py"),
+        )
+
+        # P11 wave 11: live open PRs re-read from pulls/files/check-runs.
+        core_207 = POLICIES["core-207"]
+        self.assertTrue(core_207.enabled)
+        self.assertEqual(core_207.repository, "free-autonomy-harness/fah-core")
+        self.assertEqual(core_207.base_ref, "main")
+        self.assertEqual(core_207.head_ref, "feat/bench-manifest-schema")
+        self.assertEqual(core_207.pr, 207)
+        self.assertEqual(core_207.native_checks, ("test",))
+        self.assertIsNone(core_207.issue)
+        self.assertIsNone(core_207.issue_repo)
+        self.assertEqual(
+            core_207.allowed_paths,
+            ("scripts/bench_manifest.py", "tests/test_bench_manifest.py"),
+        )
+        self.assertEqual(len(core_207.allowed_paths or ()), 2)
+
+        core_264 = POLICIES["core-264"]
+        self.assertTrue(core_264.enabled)
+        self.assertEqual(core_264.repository, "free-autonomy-harness/fah-core")
+        self.assertEqual(core_264.base_ref, "main")
+        self.assertEqual(core_264.head_ref, "feat/ab-quality-score2")
+        self.assertEqual(core_264.pr, 264)
+        self.assertEqual(core_264.native_checks, ("test",))
+        self.assertIsNone(core_264.issue)
+        self.assertIsNone(core_264.issue_repo)
+        self.assertEqual(
+            core_264.allowed_paths,
+            (
+                "scripts/quality.py",
+                "scripts/quality_judge.py",
+                "tests/test_quality.py",
+                "tests/test_quality_judge.py",
+            ),
+        )
+        self.assertEqual(len(core_264.allowed_paths or ()), 4)
+
+        docs_30 = POLICIES["fah-docs-30"]
+        self.assertTrue(docs_30.enabled)
+        self.assertEqual(docs_30.repository, "free-autonomy-harness/fah-docs")
+        self.assertEqual(docs_30.base_ref, "main")
+        self.assertEqual(docs_30.head_ref, "docs/t80-owner-touch-inventory")
+        self.assertEqual(docs_30.pr, 30)
+        self.assertEqual(docs_30.native_checks, ("docs",))
+        self.assertIsNone(docs_30.issue)
+        self.assertIsNone(docs_30.issue_repo)
+        self.assertEqual(
+            docs_30.allowed_paths,
+            ("runbooks/operator-runbook.md",),
+        )
+        self.assertEqual(len(docs_30.allowed_paths or ()), 1)
+
+        manage_55 = POLICIES["fah-manage-settings-55"]
+        self.assertTrue(manage_55.enabled)
+        self.assertEqual(
+            manage_55.repository, "free-autonomy-harness/fah-manage-settings"
+        )
+        self.assertEqual(manage_55.base_ref, "main")
+        self.assertEqual(manage_55.head_ref, "feat/declarative-p2-no-report-mode")
+        self.assertEqual(manage_55.pr, 55)
+        self.assertEqual(manage_55.native_checks, ("test",))
+        self.assertIsNone(manage_55.issue)
+        self.assertIsNone(manage_55.issue_repo)
+        self.assertEqual(
+            manage_55.allowed_paths,
+            (
+                "README.md",
+                "docs/agent-guide.md",
+                "scripts/reconcile.py",
+                "tests/test_reconcile.py",
+            ),
+        )
+        self.assertEqual(len(manage_55.allowed_paths or ()), 4)
+
+        policy_self74 = POLICIES["fah-manage-settings-74"]
+        self.assertTrue(policy_self74.enabled)
+        self.assertEqual(
+            policy_self74.repository, "free-autonomy-harness/fah-manage-settings"
+        )
+        self.assertEqual(policy_self74.base_ref, "main")
+        self.assertEqual(policy_self74.head_ref, "chore/policy-wave11")
+        self.assertEqual(policy_self74.pr, 74)
+        self.assertEqual(policy_self74.native_checks, ("test",))
+        self.assertIsNone(policy_self74.issue)
+        self.assertIsNone(policy_self74.issue_repo)
+        self.assertEqual(
+            policy_self74.allowed_paths,
             ("manual-dev-channels.yml", "tests/test_manual_dev_merge.py"),
         )
 
