@@ -23,6 +23,7 @@ sys.path.insert(0, str(SCRIPTS))
 import manual_dev_merge as mdm  # noqa: E402
 from review_stream_dispatch import (  # noqa: E402
     LEASE_CHECK_NAME,
+    LEASE_TTL_SECONDS,
     REVIEW_STREAM_COUNT,
     list_busy_review_streams,
     select_review_stream,
@@ -91,9 +92,12 @@ class ListBusyStreamsTest(unittest.TestCase):
             self.assertIn("per_page=100", path)
 
     def test_completed_and_stale_do_not_hold_capacity(self) -> None:
-        stale = _lease_row(102, 2, age_seconds=10_000)
-        stale["status"] = "completed"
-        gh = _LeaseGH([stale, _lease_row(103, 1)])
+        completed = _lease_row(102, 2, age_seconds=10_000)
+        completed["status"] = "completed"
+        # in_progress lease старше TTL: status ещё активен, но lease истекла
+        # и поток не занимает.
+        expired = _lease_row(104, 4, age_seconds=LEASE_TTL_SECONDS + 60)
+        gh = _LeaseGH([completed, expired, _lease_row(103, 1)])
         self.assertEqual(list_busy_review_streams(gh, "o/fah-verify"), [1])
 
     def test_api_error_fails_soft(self) -> None:
@@ -101,22 +105,32 @@ class ListBusyStreamsTest(unittest.TestCase):
         self.assertIsNone(list_busy_review_streams(gh, "o/fah-verify"))
 
     def test_stream_count_matches_owner_scheme(self) -> None:
-        # Схема владельца: три потока (1: minimax→glm, 2: inkling→mistral,
-        # 3: kimi). Источник правды — fah-verify review_streams.
-        self.assertEqual(REVIEW_STREAM_COUNT, 3)
+        # Схема владельца: четыре потока (1: minimax→glm, 2: inkling→mistral,
+        # 3: kimi, 4: subq→savant). Источник правды — fah-verify
+        # review_streams.
+        self.assertEqual(REVIEW_STREAM_COUNT, 4)
 
 
 class SelectReviewStreamTest(unittest.TestCase):
     def test_lowest_free_by_actual_busy_ids(self) -> None:
         gh = _LeaseGH([_lease_row(100, 1)])
-        self.assertEqual(select_review_stream(gh, "o/fah-verify"), (2, [1], "1,3"))
+        self.assertEqual(
+            select_review_stream(gh, "o/fah-verify"), (2, [1], "1,3,4")
+        )
 
     def test_exhaustion_is_not_masked(self) -> None:
         # Канон UVA-12: все потоки заняты — dispatcher не маскирует:
         # dispatch без stream-полей, ревьюер даст явную capacity-ошибку.
-        gh = _LeaseGH([_lease_row(100, 1), _lease_row(101, 2), _lease_row(102, 3)])
+        gh = _LeaseGH(
+            [
+                _lease_row(100, 1),
+                _lease_row(101, 2),
+                _lease_row(102, 3),
+                _lease_row(103, 4),
+            ]
+        )
         self.assertEqual(
-            select_review_stream(gh, "o/fah-verify"), (None, [1, 2, 3], None)
+            select_review_stream(gh, "o/fah-verify"), (None, [1, 2, 3, 4], None)
         )
 
     def test_api_error_fails_soft(self) -> None:
@@ -130,9 +144,34 @@ class StreamPayloadFieldsTest(unittest.TestCase):
 
     def test_fields_when_selected(self) -> None:
         self.assertEqual(
-            stream_payload_fields(2, [1], "1,3"),
-            {"stream": 2, "fallback_streams": "1,3", "assumed_busy": "1"},
+            stream_payload_fields(2, [1], "1,3,4"),
+            {"stream": 2, "fallback_streams": "1,3,4", "assumed_busy": "1"},
         )
+
+
+class RecordReviewStreamTest(unittest.TestCase):
+    """result-поля потока не несут stale metadata между dispatch'ами."""
+
+    def test_selected_stream_records_metadata(self) -> None:
+        result: dict = {}
+        mdm._record_review_stream(result, 2, [1], "1,3,4")
+        self.assertEqual(
+            result,
+            {
+                "review_stream": 2,
+                "review_stream_assumed_busy": [1],
+                "review_stream_fallbacks": "1,3,4",
+            },
+        )
+
+    def test_retry_without_stream_clears_stale_fields(self) -> None:
+        result: dict = {
+            "review_stream": 2,
+            "review_stream_assumed_busy": [1],
+            "review_stream_fallbacks": "1,3,4",
+        }
+        mdm._record_review_stream(result, None, None, None)
+        self.assertEqual(result, {"review_stream": None})
 
 
 class ManualDevMergeStreamDispatchTest(unittest.TestCase):

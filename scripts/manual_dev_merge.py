@@ -1043,7 +1043,7 @@ def dispatch_meta_review(
 ) -> None:
     """Отправить manual-channel payload в fah-verify с issue-контекстом.
 
-    ``stream``/``assumed_active``/``fallback_streams`` — опциональная
+    ``stream``/``assumed_busy``/``fallback_streams`` — опциональная
     metadata параллельных потоков ревью (схема владельца 2026-12-17):
     выбор свободного потока делает вызывающий код; при ``stream=None``
     payload остаётся совместимым со старым ревьюером (полей нет).
@@ -1107,6 +1107,27 @@ def wait_for_fresh_review(
         if time.monotonic() >= deadline:
             return False, f"таймаут ожидания fresh meta-review: {reason}", run
         time.sleep(max(0.01, poll))
+
+
+def _record_review_stream(
+    result: dict[str, Any],
+    stream: int | None,
+    busy: list[int] | None,
+    fallbacks: str | None,
+) -> None:
+    """Записать в result выбранный поток и его audit-metadata.
+
+    При ``stream is None`` (исчерпание/ошибка API) поля предыдущего выбора
+    обязательно удаляются: иначе на повторном dispatch в result остались бы
+    stale ``review_stream_assumed_busy``/``review_stream_fallbacks``.
+    """
+    result["review_stream"] = stream
+    if stream is not None:
+        result["review_stream_assumed_busy"] = busy
+        result["review_stream_fallbacks"] = fallbacks
+    else:
+        result.pop("review_stream_assumed_busy", None)
+        result.pop("review_stream_fallbacks", None)
 
 
 # --------------------------------------------------------------------- merge
@@ -1219,10 +1240,7 @@ def merge_manual_dev_pr(
     stream, busy_streams, fallback_streams = select_review_stream(
         gh, VERIFY_REPO
     )
-    result["review_stream"] = stream
-    if stream is not None:
-        result["review_stream_assumed_busy"] = busy_streams
-        result["review_stream_fallbacks"] = fallback_streams
+    _record_review_stream(result, stream, busy_streams, fallback_streams)
     dispatch_meta_review(
         gh,
         policy,
@@ -1258,10 +1276,9 @@ def merge_manual_dev_pr(
         retry_stream, retry_busy, retry_fallbacks = select_review_stream(
             gh, VERIFY_REPO
         )
-        result["review_stream"] = retry_stream
-        if retry_stream is not None:
-            result["review_stream_assumed_busy"] = retry_busy
-            result["review_stream_fallbacks"] = retry_fallbacks
+        _record_review_stream(
+            result, retry_stream, retry_busy, retry_fallbacks
+        )
         dispatch_meta_review(
             gh,
             policy,

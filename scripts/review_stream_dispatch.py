@@ -2,8 +2,8 @@
 
 Все meta-review выполняются в fah-verify через ОДИН NVIDIA API key;
 параллельные ревью распределяются по декларативным потокам (1: minimax →
-glm, 2: inkling → mistral, 3: kimi). Источник правды списка потоков и
-моделей — ``fah-verify: scripts/review_streams.py``.
+glm, 2: inkling → mistral, 3: kimi, 4: subq → savant). Источник правды
+списка потоков и моделей — ``fah-verify: scripts/review_streams.py``.
 
 Выбор потока dispatcher'ом — по ФАКТИЧЕСКИ занятым id из lease-check-runs
 (``meta-review-stream-lease``) на закреплённом anchor-коммите fah-verify
@@ -39,7 +39,7 @@ LEASE_TTL_SECONDS = 2700
 
 # Число декларативных потоков ревью. Источник правды — fah-verify;
 # при расширении списка потоков там значение здесь обновляется тем же PR.
-REVIEW_STREAM_COUNT = 3
+REVIEW_STREAM_COUNT = 4
 
 _TITLE_STREAM_RE = re.compile(r"\bstream=(\d+)\b")
 

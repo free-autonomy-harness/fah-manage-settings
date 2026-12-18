@@ -709,7 +709,7 @@ class RebaseTest(unittest.TestCase):
                     # Свободных lease нет → lowest free = поток 1
                     # (minimax → glm), fallback — остальные по возрастанию.
                     "stream": 1,
-                    "fallback_streams": "2,3",
+                    "fallback_streams": "2,3,4",
                 },
             },
         )
