@@ -12,6 +12,12 @@ Inventory строится из ФАКТИЧЕСКИ настроенных им
 Если ни одного ключа нет, сохраняется прежний коридор: ``HARNESS_KEY_SLOTS``
 из окружения (ASCII-число >= 1), иначе 1 — ровно прежнее поведение.
 
+Отчётный инструмент: он ничего не публикует в GitHub variables и не правит
+``harness.yml``. Потребитель слотов — dispatch в fah-core, и он читает
+``vars.HARNESS_KEY_SLOTS``, пока не смержена fah-core#329. После её merge
+переменную можно удалить из ``harness.yml`` и подключить этот inventory к
+dispatch; до тех пор ``HARNESS_KEY_SLOTS`` остаётся управляемым механизмом.
+
 CLI::
 
     python3 scripts/key_inventory.py

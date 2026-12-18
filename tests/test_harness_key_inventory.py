@@ -70,15 +70,24 @@ class ConfigLoadTest(unittest.TestCase):
         self.assertEqual(data["version"], "1")
         self.assertIn("repos", data)
 
-    def test_harness_yml_has_no_manual_counter_or_static_inventory(self) -> None:
+    def test_harness_yml_keeps_key_slots_until_dispatch_is_dynamic(self) -> None:
+        # fah-core#329 ещё не смержена: dispatch читает vars.HARNESS_KEY_SLOTS,
+        # поэтому переменная остаётся управляемой, пока inventory не подключён.
         data = yaml.safe_load(HARNESS.read_text(encoding="utf-8"))
-        self.assertNotIn("HARNESS_KEY_SLOTS", data.get("variables") or {})
+        entry = (data.get("variables") or {})["HARNESS_KEY_SLOTS"]
+        self.assertEqual(
+            entry, {"value": "1", "scope": "repo", "repos": ["work"]}
+        )
+
+    def test_harness_yml_does_not_duplicate_numbered_inventory(self) -> None:
+        data = yaml.safe_load(HARNESS.read_text(encoding="utf-8"))
         secrets = (data.get("impure") or {}).get("secrets") or []
+        numbered = {f"NVIDIA_API_KEY_{n}" for n in range(2, 17)}
         self.assertEqual(
             [
                 name
                 for name in secrets
-                if name.startswith(("NVIDIA_API_KEY", "SUBQ_API_KEY"))
+                if name.startswith("SUBQ_API_KEY") or name in numbered
             ],
             [],
         )

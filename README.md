@@ -95,12 +95,15 @@ python3 scripts/harness_config.py harness.yml --owner free-autonomy-harness \
 Exit 0 — валидно, 1 — CONFIG. `--strict` делает SKIP cross-check'а ошибкой.
 Ошибки печатают YAML-путь и правило, но никогда значение переменной.
 
-Inventory имён ключей и число слотов не хранятся в `harness.yml` вручную:
-`scripts/key_inventory.py` перечисляет фактически настроенные имена
+Inventory имён ключей и число слотов считает `scripts/key_inventory.py`:
+он перечисляет фактически настроенные имена
 (`NVIDIA_API_KEY` + `_1.._16`, `SUBQ_API_KEY` + `_2.._16`) и суммирует
 декларативные `providers.<name>.limit` из `fah.config.yml`. Значения ключей
-не читаются в вывод и не печатаются. Пустой набор ключей сохраняет прежний
-коридор `HARNESS_KEY_SLOTS` (иначе 1).
+не читаются в вывод и не печатаются. Это отчётный инструмент: в GitHub
+variables он ничего не публикует, поэтому `HARNESS_KEY_SLOTS` остаётся
+управляемой переменной в `harness.yml` (её читает dispatch в fah-core),
+пока fah-core#329 не переведёт dispatch на динамический inventory. Пустой
+набор ключей сохраняет прежний коридор `HARNESS_KEY_SLOTS` (иначе 1).
 
 ```bash
 python3 scripts/key_inventory.py          # имена ключей и слоты
