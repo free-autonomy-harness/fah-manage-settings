@@ -1,0 +1,848 @@
+"""Тесты merge-train dispatcher'а.
+
+Контракт: train сам ничего не мержит и делает ровно один workflow_dispatch
+manual-dev-merge за прогон. Dispatch разрешён только для enabled канала с
+открытым non-draft PR на exact head SHA, полным Files API == allowed_paths,
+успешными native checks, отсутствием cached reject (unavailable ограничен),
+свободным merger'ом и без уже смерженного/проваленного dispatch'а на этом SHA.
+Self-канал policy-PR диспатчится в ветку PR, обычный -- в base/main.
+Event-режим workflow_run по умолчанию apply и не дублирует только что
+обработанный SHA; workflow_dispatch по умолчанию dry-run.
+"""
+from __future__ import annotations
+
+import io
+import json
+import os
+import sys
+import tempfile
+import unittest
+import zipfile
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+from urllib.parse import parse_qs, urlparse
+
+import yaml
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPTS = ROOT / "scripts"
+sys.path.insert(0, str(SCRIPTS))
+
+import manual_dev_merge as mdm  # noqa: E402
+import merge_train as mt  # noqa: E402
+from gh import GitHubError  # noqa: E402
+
+HEAD_SHA = "a" * 40
+OTHER_SHA = "b" * 40
+BASE_SHA = "c" * 40
+REVIEWER_APP_ID = 424242
+MANAGE_APP_ID = 130773
+NATIVE_APP_ID = 15368
+MANAGE_REPO = "free-autonomy-harness/fah-manage-settings"
+WORKFLOW = ROOT / ".github" / "workflows" / "merge-train.yml"
+
+
+# -------------------------------------------------------------------- fakes
+class FakeGitHub:
+    """Минимальный REST-двойник: prefix routes, POST log, artifact download."""
+
+    def __init__(self) -> None:
+        self._gets: list[tuple[str, object]] = []
+        self.gets: list[str] = []
+        self.posts: list[tuple[str, object]] = []
+        self.downloads: dict[str, bytes] = {}
+        self.post_hook = None
+
+    def on_get(self, prefix: str, payload: object) -> "FakeGitHub":
+        # Повторная настройка того же prefix'а заменяет прежний ответ.
+        self._gets = [
+            (known, value) for known, value in self._gets if known != prefix
+        ]
+        self._gets.append((prefix, payload))
+        return self
+
+    def get(self, path: str):
+        self.gets.append(path)
+        for prefix, payload in self._gets:
+            if path.startswith(prefix):
+                return payload(path) if callable(payload) else payload
+        raise GitHubError(404, f"no fake route for {path}", path)
+
+    def post(self, path: str, data=None):
+        self.posts.append((path, data))
+        if self.post_hook is not None:
+            self.post_hook()
+        return None
+
+    def download(self, url: str) -> bytes:
+        if url not in self.downloads:
+            raise RuntimeError(f"no fake artifact for {url}")
+        return self.downloads[url]
+
+
+def channel(
+    channel_id: str = "test-channel",
+    *,
+    repository: str = "free-autonomy-harness/fah-shell",
+    pr: int = 1,
+    head_ref: str = "manual/test-channel",
+    base_ref: str = "main",
+    native_checks: tuple[str, ...] = ("unit",),
+    allowed_paths: tuple[str, ...] | None = None,
+    enabled: bool = True,
+) -> mdm.ChannelPolicy:
+    return mdm.ChannelPolicy(
+        channel_id=channel_id,
+        enabled=enabled,
+        repository=repository,
+        base_ref=base_ref,
+        head_ref=head_ref,
+        pr=pr,
+        native_checks=native_checks,
+        issue=None,
+        issue_repo=None,
+        allowed_paths=allowed_paths,
+    )
+
+
+def channel_payload(policy: mdm.ChannelPolicy) -> dict:
+    return {
+        "enabled": policy.enabled,
+        "repository": policy.repository,
+        "base_ref": policy.base_ref,
+        "head_ref": policy.head_ref,
+        "pr": policy.pr,
+        "native_checks": list(policy.native_checks),
+        "issue": None,
+        "issue_repo": None,
+        "allowed_paths": (
+            None if policy.allowed_paths is None else list(policy.allowed_paths)
+        ),
+    }
+
+
+def pr_payload(
+    policy: mdm.ChannelPolicy,
+    *,
+    sha: str = HEAD_SHA,
+    state: str = "open",
+    draft: bool = False,
+    merged: bool = False,
+    mergeable: bool = True,
+    mergeable_state: str = "clean",
+    changed_files: int = 1,
+) -> dict:
+    return {
+        "number": policy.pr,
+        "state": state,
+        "draft": draft,
+        "merged": merged,
+        "merged_at": None,
+        "mergeable": mergeable,
+        "mergeable_state": mergeable_state,
+        "base": {
+            "ref": policy.base_ref,
+            "sha": BASE_SHA,
+            "repo": {"full_name": policy.repository},
+        },
+        "head": {
+            "ref": policy.head_ref,
+            "sha": sha,
+            "repo": {"full_name": policy.repository},
+        },
+        "title": "Test PR",
+        "body": "Test body",
+        "changed_files": changed_files,
+    }
+
+
+def file_entry(name: str, status: str = "modified") -> dict:
+    return {
+        "filename": name,
+        "status": status,
+        "patch": "@@ -1 +1 @@\n-old\n+new\n",
+    }
+
+
+def native_run(
+    name: str = "unit",
+    *,
+    sha: str = HEAD_SHA,
+    conclusion: str = "success",
+    status: str = "completed",
+    app_id: int = NATIVE_APP_ID,
+    run_id: int = 10,
+) -> dict:
+    return {
+        "id": run_id,
+        "name": name,
+        "head_sha": sha,
+        "status": status,
+        "conclusion": conclusion,
+        "app": {"id": app_id},
+        "details_url": "https://github.com/free-autonomy-harness/fah-shell/actions/runs/10",
+    }
+
+
+def review_run(
+    *,
+    run_id: int = 100,
+    sha: str = HEAD_SHA,
+    status: str = "completed",
+    conclusion: str = "failure",
+    title: str = "meta-review: rejected",
+    summary: str = "Verdict: `reject`",
+    app_id: int = REVIEWER_APP_ID,
+) -> dict:
+    return {
+        "id": run_id,
+        "name": "meta-review",
+        "head_sha": sha,
+        "status": status,
+        "conclusion": conclusion,
+        "app": {"id": app_id},
+        "output": {"title": title, "summary": summary},
+        "details_url": (
+            "https://github.com/free-autonomy-harness/fah-verify/actions/runs/1"
+        ),
+    }
+
+
+def unavailable_run(run_id: int = 101, sha: str = HEAD_SHA) -> dict:
+    return review_run(
+        run_id=run_id,
+        sha=sha,
+        title="meta-review: reviewer unavailable",
+        summary="Verdict: `unavailable`",
+    )
+
+
+def check_runs_handler(runs_by_name: dict[str, list[dict]]):
+    def handler(path: str) -> dict:
+        query = parse_qs(urlparse(path).query)
+        name = (query.get("check_name") or [""])[0]
+        return {"check_runs": runs_by_name.get(name, [])}
+
+    return handler
+
+
+def artifact_zip(result: dict) -> bytes:
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr(
+            "manual-dev-merge-result.json", json.dumps(result)
+        )
+    return buffer.getvalue()
+
+
+class MergeTrainTestCase(unittest.TestCase):
+    def setUp(self) -> None:
+        self.gh = FakeGitHub()
+        self.gh.on_get(
+            f"/repos/{MANAGE_REPO}/actions/workflows/{mt.MERGER_WORKFLOW_FILE}/runs",
+            {"workflow_runs": []},
+        )
+        self._temp_files: list[str] = []
+
+    def tearDown(self) -> None:
+        for path in self._temp_files:
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
+
+    def write_manifest(self, *policies: mdm.ChannelPolicy) -> str:
+        fd, path = tempfile.mkstemp(suffix=".yml")
+        os.close(fd)
+        self._temp_files.append(path)
+        Path(path).write_text(
+            yaml.safe_dump(
+                {
+                    "version": 1,
+                    "owner": "free-autonomy-harness",
+                    "channels": {
+                        policy.channel_id: channel_payload(policy)
+                        for policy in policies
+                    },
+                },
+                sort_keys=False,
+            ),
+            encoding="utf-8",
+        )
+        return path
+
+    def write_event(self, payload: dict) -> str:
+        fd, path = tempfile.mkstemp(suffix=".json")
+        os.close(fd)
+        self._temp_files.append(path)
+        Path(path).write_text(json.dumps(payload), encoding="utf-8")
+        return path
+
+    def setup_channel(
+        self,
+        policy: mdm.ChannelPolicy,
+        *,
+        sha: str = HEAD_SHA,
+        file_names: list[str] | None = None,
+        native_runs: list[dict] | None = None,
+        review_runs: list[dict] | None = None,
+        state: str = "open",
+        draft: bool = False,
+        merged: bool = False,
+        mergeable: bool = True,
+        mergeable_state: str = "clean",
+    ) -> None:
+        repo = policy.repository
+        if file_names is None:
+            file_names = (
+                list(policy.allowed_paths)
+                if policy.allowed_paths is not None
+                else ["src/app.py"]
+            )
+        entries = [file_entry(name) for name in file_names]
+        self.gh.on_get(
+            f"/repos/{repo}/pulls/{policy.pr}/files", entries
+        )
+        self.gh.on_get(
+            f"/repos/{repo}/pulls/{policy.pr}",
+            pr_payload(
+                policy,
+                sha=sha,
+                state=state,
+                draft=draft,
+                merged=merged,
+                mergeable=mergeable,
+                mergeable_state=mergeable_state,
+                changed_files=len(entries),
+            ),
+        )
+        runs_by_name: dict[str, list[dict]] = {}
+        for name in policy.native_checks:
+            runs_by_name[name] = (
+                native_runs
+                if native_runs is not None
+                else [native_run(name=name, sha=sha)]
+            )
+        runs_by_name["meta-review"] = review_runs or []
+        self.gh.on_get(
+            f"/repos/{repo}/commits/{sha}/check-runs",
+            check_runs_handler(runs_by_name),
+        )
+        self.gh.on_get(
+            f"/repos/{repo}/actions/variables/HARNESS_PAUSED", {"value": "false"}
+        )
+
+    def add_run(
+        self,
+        run_id: int,
+        sha: str,
+        *,
+        conclusion: str = "failure",
+        merged: bool = False,
+        status: str = "completed",
+    ) -> None:
+        artifact_url = (
+            f"https://api.github.com/repos/{MANAGE_REPO}/actions/artifacts/{run_id}/zip"
+        )
+        self.gh.on_get(
+            f"/repos/{MANAGE_REPO}/actions/runs/{run_id}/artifacts",
+            {
+                "artifacts": [
+                    {
+                        "name": mt.RESULT_ARTIFACT,
+                        "expired": False,
+                        "archive_download_url": artifact_url,
+                    }
+                ]
+            },
+        )
+        self.gh.downloads[artifact_url] = artifact_zip(
+            {"expected_head_sha": sha, "merged": merged}
+        )
+        runs = self._runs_payload()
+        runs.append(
+            {
+                "id": run_id,
+                "status": status,
+                "conclusion": conclusion,
+                "event": "workflow_dispatch",
+            }
+        )
+        self.set_runs(runs)
+
+    def _runs_payload(self) -> list[dict]:
+        for prefix, payload in self.gh._gets:
+            if prefix.endswith(f"/{mt.MERGER_WORKFLOW_FILE}/runs"):
+                if callable(payload):
+                    return list(payload(prefix).get("workflow_runs") or [])
+                return list(payload.get("workflow_runs") or [])
+        return []
+
+    def set_runs(self, runs: list[dict]) -> None:
+        self.gh._gets = [
+            (prefix, payload)
+            for prefix, payload in self.gh._gets
+            if not prefix.endswith(f"/{mt.MERGER_WORKFLOW_FILE}/runs")
+        ]
+        self.gh.on_get(
+            f"/repos/{MANAGE_REPO}/actions/workflows/{mt.MERGER_WORKFLOW_FILE}/runs",
+            {"workflow_runs": runs},
+        )
+
+    def base_argv(self, manifest: str) -> list[str]:
+        return [
+            "--manifest",
+            manifest,
+            "--pause-value",
+            "false",
+            "--reviewer-app-id",
+            str(REVIEWER_APP_ID),
+            "--manage-app-id",
+            str(MANAGE_APP_ID),
+            "--merger-operator",
+            "harness-bot[bot]",
+            "--dispatch-actor",
+            "harness-bot[bot]",
+        ]
+
+    def run_cli(self, argv: list[str]) -> tuple[int, str, str]:
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+        with redirect_stdout(stdout), redirect_stderr(stderr):
+            code = mt.main(argv, gh=self.gh, sleep=lambda _seconds: None)
+        return code, stdout.getvalue(), stderr.getvalue()
+
+    def evaluate(
+        self,
+        policy: mdm.ChannelPolicy,
+        *,
+        pause_value: str = "false",
+        exclude: str = "",
+        runs: list[dict] | None = None,
+    ) -> mt.Decision:
+        history = mt.RunHistory(
+            self.gh, MANAGE_REPO, runs or [], limit=len(runs or [])
+        )
+        return mt.evaluate_channel(
+            self.gh,
+            policy,
+            reviewer_app_id=REVIEWER_APP_ID,
+            manage_app_id=MANAGE_APP_ID,
+            pause_value=pause_value,
+            history=history,
+            exclude_head_sha=exclude,
+        )
+
+
+# --------------------------------------------------------------- happy path
+class DispatchTest(MergeTrainTestCase):
+    def test_ready_channel_dispatches_exactly_once(self) -> None:
+        policy = channel()
+        self.setup_channel(policy)
+        manifest = self.write_manifest(policy)
+        code, stdout, stderr = self.run_cli(
+            self.base_argv(manifest) + ["--apply"]
+        )
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual(len(self.gh.posts), 1)
+        path, data = self.gh.posts[0]
+        self.assertEqual(
+            path,
+            f"/repos/{MANAGE_REPO}/actions/workflows/"
+            f"{mt.MERGER_WORKFLOW_FILE}/dispatches",
+        )
+        self.assertEqual(data["ref"], "main")
+        self.assertEqual(
+            data["inputs"],
+            {"channel_id": policy.channel_id, "expected_head_sha": HEAD_SHA},
+        )
+        plan = json.loads(stdout)
+        self.assertEqual(plan["mode"], "apply")
+        self.assertEqual(plan["ready"], [policy.channel_id])
+
+    def test_dry_run_is_default_and_never_dispatches(self) -> None:
+        policy = channel()
+        self.setup_channel(policy)
+        manifest = self.write_manifest(policy)
+        code, stdout, stderr = self.run_cli(self.base_argv(manifest))
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual(self.gh.posts, [])
+        plan = json.loads(stdout)
+        self.assertEqual(plan["mode"], "dry_run")
+        self.assertEqual(plan["ready"], [policy.channel_id])
+
+    def test_explicit_dry_run_wins_even_in_apply_default_event(self) -> None:
+        self.assertEqual(
+            mt.resolve_mode(event_name="workflow_run", dry_run=True, apply=False),
+            "dry_run",
+        )
+        self.assertEqual(
+            mt.resolve_mode(event_name="workflow_dispatch", dry_run=False, apply=False),
+            "dry_run",
+        )
+        self.assertEqual(
+            mt.resolve_mode(event_name="workflow_run", dry_run=False, apply=False),
+            "apply",
+        )
+        with self.assertRaises(mt.MergeTrainError):
+            mt.resolve_mode(event_name="schedule", dry_run=True, apply=True)
+
+    def test_self_channel_dispatches_to_pr_branch(self) -> None:
+        policy = channel(
+            "manage-self",
+            repository=MANAGE_REPO,
+            pr=7,
+            head_ref="feat/policy-wave",
+            allowed_paths=("manual-dev-channels.yml",),
+        )
+        self.assertTrue(mt.is_self_channel(policy))
+        self.setup_channel(
+            policy, file_names=["manual-dev-channels.yml"]
+        )
+        manifest = self.write_manifest(policy)
+        code, _, stderr = self.run_cli(self.base_argv(manifest) + ["--apply"])
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual(len(self.gh.posts), 1)
+        self.assertEqual(self.gh.posts[0][1]["ref"], "feat/policy-wave")
+
+    def test_limit_caps_number_of_evaluated_channels(self) -> None:
+        first = channel("aaa", pr=1)
+        second = channel("bbb", pr=2, head_ref="manual/second")
+        self.setup_channel(first, state="closed")
+        self.setup_channel(second)
+        manifest = self.write_manifest(first, second)
+        code, stdout, _ = self.run_cli(
+            self.base_argv(manifest) + ["--dry-run", "--limit", "1"]
+        )
+        self.assertEqual(code, 0)
+        plan = json.loads(stdout)
+        self.assertEqual(len(plan["decisions"]), 1)
+        self.assertEqual(plan["decisions"][0]["channel_id"], "aaa")
+        self.assertFalse(
+            any("/pulls/2" in path for path in self.gh.gets),
+            "второй канал не должен читаться при --limit 1",
+        )
+
+
+# ------------------------------------------------------------------- skips
+class SkipTest(MergeTrainTestCase):
+    def test_closed_or_merged_pr_is_skipped(self) -> None:
+        policy = channel()
+        self.setup_channel(policy, state="closed", merged=True)
+        decision = self.evaluate(policy)
+        self.assertFalse(decision.dispatch)
+        self.assertIn("merged", decision.reason)
+
+    def test_draft_pr_is_skipped(self) -> None:
+        policy = channel()
+        self.setup_channel(policy, draft=True)
+        decision = self.evaluate(policy)
+        self.assertFalse(decision.dispatch)
+        self.assertIn("draft", decision.reason)
+
+    def test_files_mismatch_is_skipped(self) -> None:
+        policy = channel(allowed_paths=("src/app.py",))
+        self.setup_channel(policy, file_names=["src/other.py"])
+        decision = self.evaluate(policy)
+        self.assertFalse(decision.dispatch)
+        self.assertIn("path scope mismatch", decision.reason)
+
+    def test_native_failure_is_skipped(self) -> None:
+        policy = channel()
+        self.setup_channel(
+            policy, native_runs=[native_run(conclusion="failure")]
+        )
+        decision = self.evaluate(policy)
+        self.assertFalse(decision.dispatch)
+        self.assertIn("native checks", decision.reason)
+
+    def test_native_missing_is_skipped(self) -> None:
+        policy = channel()
+        self.setup_channel(policy, native_runs=[])
+        decision = self.evaluate(policy)
+        self.assertFalse(decision.dispatch)
+        self.assertIn("не найден", decision.reason)
+
+    def test_cached_reject_is_skipped(self) -> None:
+        policy = channel()
+        self.setup_channel(policy, review_runs=[review_run()])
+        decision = self.evaluate(policy)
+        self.assertFalse(decision.dispatch)
+        self.assertIn("cached meta-review reject", decision.reason)
+
+    def test_unavailable_allows_one_retry_then_stops(self) -> None:
+        policy = channel()
+        self.setup_channel(policy, review_runs=[unavailable_run(101)])
+        self.assertTrue(self.evaluate(policy).dispatch)
+
+        self.setup_channel(
+            policy, review_runs=[unavailable_run(101), unavailable_run(102)]
+        )
+        decision = self.evaluate(policy)
+        self.assertFalse(decision.dispatch)
+        self.assertIn("лимит", decision.reason)
+
+    def test_paused_harness_is_skipped(self) -> None:
+        policy = channel()
+        self.setup_channel(policy)
+        manifest = self.write_manifest(policy)
+        argv = self.base_argv(manifest)
+        argv[argv.index("--pause-value") + 1] = "true"
+        code, stdout, _ = self.run_cli(argv + ["--apply"])
+        self.assertEqual(code, 0)
+        self.assertEqual(self.gh.posts, [])
+        self.assertIn("HARNESS_PAUSED=true", json.loads(stdout)["reason"])
+
+    def test_target_repo_pause_is_skipped(self) -> None:
+        policy = channel()
+        self.setup_channel(policy)
+        self.gh.on_get(
+            f"/repos/{policy.repository}/actions/variables/HARNESS_PAUSED",
+            {"value": "true"},
+        )
+        decision = self.evaluate(policy)
+        self.assertFalse(decision.dispatch)
+        self.assertIn("HARNESS_PAUSED=true", decision.reason)
+
+    def test_busy_merger_blocks_dispatch(self) -> None:
+        policy = channel()
+        self.setup_channel(policy)
+        self.set_runs([{"id": 55, "status": "in_progress", "conclusion": None}])
+        manifest = self.write_manifest(policy)
+        code, stdout, _ = self.run_cli(self.base_argv(manifest) + ["--apply"])
+        self.assertEqual(code, 0)
+        self.assertEqual(self.gh.posts, [])
+        self.assertIn("уже active", json.loads(stdout)["reason"])
+
+
+# ------------------------------------------------------------ idempotency
+class IdempotencyTest(MergeTrainTestCase):
+    def test_existing_failed_run_for_sha_blocks_retry(self) -> None:
+        policy = channel()
+        self.setup_channel(policy)
+        self.add_run(900, HEAD_SHA, conclusion="failure", merged=False)
+        decision = self.evaluate(policy, runs=self._runs_payload())
+        self.assertFalse(decision.dispatch)
+        self.assertIn("завершился failure", decision.reason)
+
+    def test_existing_merged_run_for_sha_blocks_retry(self) -> None:
+        policy = channel()
+        self.setup_channel(policy)
+        self.add_run(901, HEAD_SHA, conclusion="success", merged=True)
+        decision = self.evaluate(policy, runs=self._runs_payload())
+        self.assertFalse(decision.dispatch)
+        self.assertIn("уже смержен", decision.reason)
+
+    def test_unavailable_run_allows_single_retry(self) -> None:
+        policy = channel()
+        self.setup_channel(policy, review_runs=[unavailable_run(101)])
+        self.add_run(902, HEAD_SHA, conclusion="failure", merged=False)
+        decision = self.evaluate(policy, runs=self._runs_payload())
+        self.assertTrue(decision.dispatch)
+        self.assertIn("повтор после", decision.reason)
+
+    def test_run_for_other_sha_does_not_block(self) -> None:
+        policy = channel()
+        self.setup_channel(policy)
+        self.add_run(903, OTHER_SHA, conclusion="failure", merged=False)
+        decision = self.evaluate(policy, runs=self._runs_payload())
+        self.assertTrue(decision.dispatch)
+
+
+# --------------------------------------------------------------- event mode
+class EventModeTest(MergeTrainTestCase):
+    def event(self, *, workflow: str = "manage / manual-dev-merge",
+              path: str = ".github/workflows/manual-dev-merge.yml",
+              status: str = "completed", conclusion: str = "success",
+              run_id: int = 900) -> str:
+        return self.write_event(
+            {
+                "workflow_run": {
+                    "id": run_id,
+                    "name": workflow,
+                    "path": path,
+                    "status": status,
+                    "conclusion": conclusion,
+                }
+            }
+        )
+
+    def test_event_mode_selects_next_ready_channel_and_excludes_trigger_sha(
+        self,
+    ) -> None:
+        first = channel("aaa", pr=1)
+        second = channel("bbb", pr=2, head_ref="manual/second")
+        self.setup_channel(first)
+        self.setup_channel(second, sha=OTHER_SHA)
+        # Только что завершившийся merger run обработал SHA первого канала.
+        self.add_run(900, HEAD_SHA, conclusion="failure", merged=False)
+        manifest = self.write_manifest(first, second)
+        event_path = self.event()
+        code, stdout, stderr = self.run_cli(
+            self.base_argv(manifest)
+            + ["--event-name", "workflow_run", "--event-path", event_path]
+        )
+        self.assertEqual(code, 0, stderr)
+        plan = json.loads(stdout)
+        self.assertEqual(plan["mode"], "apply")
+        self.assertEqual(plan["exclude_head_sha"], HEAD_SHA)
+        self.assertEqual(len(self.gh.posts), 1)
+        self.assertEqual(
+            self.gh.posts[0][1]["inputs"]["channel_id"], "bbb"
+        )
+
+    def test_event_from_own_workflow_is_ignored(self) -> None:
+        policy = channel()
+        self.setup_channel(policy)
+        manifest = self.write_manifest(policy)
+        event_path = self.event(
+            workflow="manage / merge-train",
+            path=".github/workflows/merge-train.yml",
+        )
+        code, stdout, _ = self.run_cli(
+            self.base_argv(manifest)
+            + ["--event-name", "workflow_run", "--event-path", event_path]
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(self.gh.posts, [])
+        self.assertIn("игнорируется", json.loads(stdout)["reason"])
+
+    def test_non_terminal_event_run_is_skipped(self) -> None:
+        policy = channel()
+        self.setup_channel(policy)
+        manifest = self.write_manifest(policy)
+        event_path = self.event(status="in_progress", conclusion="")
+        code, stdout, _ = self.run_cli(
+            self.base_argv(manifest)
+            + ["--event-name", "workflow_run", "--event-path", event_path]
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(self.gh.posts, [])
+        self.assertIn("не terminal", json.loads(stdout)["reason"])
+
+    def test_event_mode_defaults_to_apply_when_trigger_sha_unknown(self) -> None:
+        # Artifact недоступен: SHA не исключается, но cached reject/history
+        # остаются; train не падает и работает в apply.
+        policy = channel()
+        self.setup_channel(policy, review_runs=[review_run()])
+        manifest = self.write_manifest(policy)
+        event_path = self.event(run_id=999)
+        code, stdout, stderr = self.run_cli(
+            self.base_argv(manifest)
+            + ["--event-name", "workflow_run", "--event-path", event_path]
+        )
+        self.assertEqual(code, 0, stderr)
+        plan = json.loads(stdout)
+        self.assertEqual(plan["mode"], "apply")
+        self.assertEqual(plan["exclude_head_sha"], "")
+        self.assertEqual(self.gh.posts, [])
+        self.assertIn("WARNING", stderr)
+
+    def test_operator_gate_mismatch_fails_closed_in_apply(self) -> None:
+        policy = channel()
+        self.setup_channel(policy)
+        manifest = self.write_manifest(policy)
+        argv = self.base_argv(manifest)
+        argv[argv.index("--dispatch-actor") + 1] = "other-bot[bot]"
+        code, _, stderr = self.run_cli(argv + ["--apply"])
+        self.assertEqual(code, 1)
+        self.assertEqual(self.gh.posts, [])
+        self.assertIn("operator gate", stderr)
+
+    def test_operator_gate_mismatch_is_only_a_warning_in_dry_run(self) -> None:
+        policy = channel()
+        self.setup_channel(policy)
+        manifest = self.write_manifest(policy)
+        argv = self.base_argv(manifest)
+        argv[argv.index("--dispatch-actor") + 1] = "other-bot[bot]"
+        code, _, stderr = self.run_cli(argv + ["--dry-run"])
+        self.assertEqual(code, 0)
+        self.assertEqual(self.gh.posts, [])
+        self.assertIn("WARNING", stderr)
+
+
+# -------------------------------------------------------------------- wait
+class WaitTest(MergeTrainTestCase):
+    def test_wait_returns_terminal_run(self) -> None:
+        self.set_runs(
+            [
+                {
+                    "id": 1001,
+                    "status": "completed",
+                    "conclusion": "success",
+                    "html_url": "https://example.test/run/1001",
+                }
+            ]
+        )
+        result = mt.wait_for_merger_run(
+            self.gh,
+            MANAGE_REPO,
+            previous_run_ids={1000},
+            timeout=5,
+            poll=0.01,
+            sleep=lambda _seconds: None,
+            clock=lambda: 0.0,
+        )
+        self.assertEqual(result["run_id"], 1001)
+        self.assertEqual(result["conclusion"], "success")
+
+    def test_wait_times_out_without_new_run(self) -> None:
+        ticks = iter([0.0, 0.0, 10.0])
+
+        def clock() -> float:
+            return next(ticks, 10.0)
+
+        result = mt.wait_for_merger_run(
+            self.gh,
+            MANAGE_REPO,
+            previous_run_ids=set(),
+            timeout=5,
+            poll=0.01,
+            sleep=lambda _seconds: None,
+            clock=clock,
+        )
+        self.assertTrue(result.get("timeout"))
+
+
+# -------------------------------------------------------------------- yaml
+class WorkflowTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.doc = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8")) or {}
+        self.on = self.doc.get(True, self.doc.get("on")) or {}
+
+    def test_triggers(self) -> None:
+        event = self.on.get("workflow_run") or {}
+        self.assertEqual(event.get("workflows"), ["manage / manual-dev-merge"])
+        self.assertEqual(event.get("types"), ["completed"])
+        dispatch = self.on.get("workflow_dispatch") or {}
+        dry_run = (dispatch.get("inputs") or {}).get("dry_run") or {}
+        self.assertEqual(dry_run.get("default"), "true")
+        self.assertEqual(dry_run.get("type"), "choice")
+        self.assertEqual(dry_run.get("options"), ["true", "false"])
+        self.assertIn("schedule", self.on)
+        self.assertEqual(self.on["schedule"][0]["cron"], "*/15 * * * *")
+
+    def test_concurrency_and_permissions(self) -> None:
+        self.assertEqual(self.doc["concurrency"]["group"], "manage-merge-train")
+        self.assertTrue(self.doc["concurrency"]["cancel-in-progress"])
+        self.assertEqual(self.doc["permissions"]["actions"], "write")
+        job = self.doc["jobs"]["train"]
+        self.assertEqual(job["timeout-minutes"], 30)
+
+    def test_event_and_schedule_apply_manual_defaults_to_dry_run(self) -> None:
+        script = "\n".join(
+            str(step.get("run") or "")
+            for step in self.doc["jobs"]["train"]["steps"]
+        )
+        self.assertIn("workflow_run|schedule)", script)
+        self.assertIn("args+=(--apply)", script)
+        self.assertIn('DRY_RUN_INPUT:-true}', script)
+        self.assertIn("args+=(--dry-run)", script)
+
+    def test_workflow_run_does_not_watch_itself(self) -> None:
+        workflows = (self.on.get("workflow_run") or {}).get("workflows") or []
+        self.assertNotIn("manage / merge-train", workflows)
+
+
+if __name__ == "__main__":
+    unittest.main()
