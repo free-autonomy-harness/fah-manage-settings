@@ -461,6 +461,9 @@ class ManifestTest(unittest.TestCase):
         # P15 выключает merged self-82 и добавляет 4 канала волны 15
         # (fah-core-329, fah-core-297, fah-shell-37, fah-verify-28)
         # + self-83 → ровно 54 enabled.
+        # P16 выключает 11 merged/closed-каналов (fah-verify-19/27,
+        # fah-core-318/193/271/309/297, fah-manage-settings-78/81/83,
+        # fah-shell-33 closed) и добавляет 12 каналов волны 16 → ровно 55 enabled.
         self.assertEqual(
             {cid for cid, p in POLICIES.items() if p.enabled},
             {
@@ -476,28 +479,24 @@ class ManifestTest(unittest.TestCase):
                 "fah-manage-settings-59",
                 # 1 still-open канал P2
                 "fah-console-34",
-                # P3: shell-26/27/28, console-35 и verify-23 merged → P9 cleanup
-                "fah-verify-19",
+                # P3: shell-26/27/28, console-35 и verify-23 merged → P9 cleanup; verify-19 → P16
                 "fah-work-22",
                 "fah-core-210",
-                # still-open каналы P8 (core-312/316/317 merged → P11/P14 cleanup)
+                # still-open каналы P8 (core-312/316/317 merged → P11/P14; core-318 → P16)
                 "fah-core-313",
-                "fah-core-318",
                 # 1 still-open канал P9 (319/29/25 merged → P11 cleanup)
                 "fah-work-45",
                 # 1 канал P11
                 "fah-docs-30",
-                # 3 канала P12 (self-74, fah-core-326 merged → P12/P14 cleanup)
-                "fah-core-193",
+                # 2 канала P12 (self-74, fah-core-326 merged → P12/P14; fah-core-193 → P16)
                 "fah-work-50",
                 "fah-manage-settings-75",
-                # 4 канала P13 wave 13
+                # 3 канала P13 wave 13 (fah-verify-27 merged → P16)
                 "fah-core-328",
                 "fah-verify-24",
                 "fah-manage-settings-77",
-                "fah-verify-27",
                 # self-79 выключен P14 (merged)
-                # 29 каналов P14 wave 14
+                # 25 каналов P14 wave 14 (78/81/33/271/309 merged → P16)
                 "fah-verify-26",
                 "fah-verify-21",
                 "fah-verify-22",
@@ -509,38 +508,45 @@ class ManifestTest(unittest.TestCase):
                 "fah-work-51",
                 "fah-work-52",
                 "fah-manage-settings-58",
-                "fah-manage-settings-78",
                 "fah-console-38",
                 "fah-console-41",
                 "fah-connection-8",
                 "fah-connection-9",
                 "fah-shell-32",
-                "fah-shell-33",
                 "fah-shell-34",
                 "fah-shell-35",
                 "fah-shell-36",
                 "fah-manage-settings-80",
-                "fah-manage-settings-81",
                 "fah-work-53",
                 "fah-work-54",
                 "fah-verify-12",
                 "fah-core-269",
-                "fah-core-271",
-                "fah-core-309",
                 # self-82 disabled in P15 (merged wave 14), kept for audit
-                # 4 канала P15 wave 15
+                # self-83 disabled in P16 (merged wave 15), kept for audit
+                # 3 канала P15 wave 15 (fah-core-297 merged → P16)
                 "fah-core-329",
-                "fah-core-297",
                 "fah-shell-37",
                 "fah-verify-28",
+                # 12 каналов P16 wave 16
+                "fah-core-331",
+                "fah-work-55",
+                "fah-verify-29",
+                "fah-manage-settings-85",
+                "fah-shell-39",
+                "fah-console-42",
+                "fah-core-334",
+                "fah-manage-settings-84",
+                "fah-manage-settings-86",
+                "fah-manage-settings-87",
+                "fah-manage-settings-88",
+                "fah-core-336",
                 # self-83: this policy PR's self channel
-                "fah-manage-settings-83",
             },
         )
 
     def test_required_channels_and_frozen_policy_are_exact(self) -> None:
-        self.assertEqual(len(POLICIES), 297)
-        self.assertEqual(sum(1 for policy in POLICIES.values() if policy.enabled), 54)
+        self.assertEqual(len(POLICIES), 309)
+        self.assertEqual(sum(1 for policy in POLICIES.values() if policy.enabled), 55)
         self.assertEqual(
             set(POLICIES),
             {
@@ -852,6 +858,19 @@ class ManifestTest(unittest.TestCase):
                 "fah-verify-28",
                 # self-83: this policy PR's self channel
                 "fah-manage-settings-83",
+                # P16 wave 16
+                "fah-core-331",
+                "fah-work-55",
+                "fah-verify-29",
+                "fah-manage-settings-85",
+                "fah-shell-39",
+                "fah-console-42",
+                "fah-core-334",
+                "fah-manage-settings-84",
+                "fah-manage-settings-86",
+                "fah-manage-settings-87",
+                "fah-manage-settings-88",
+                "fah-core-336",
             },
         )
         # P4 cleanup: merged-enabled channels are audit records now.
@@ -4421,7 +4440,8 @@ class ManifestTest(unittest.TestCase):
         # fah-core-318: split C/3 of core-298; rebased/narrowed after split-B
         # landed (#317): paths are the exact live pulls/318/files set.
         core_318 = POLICIES["fah-core-318"]
-        self.assertTrue(core_318.enabled)
+        # PR #318 merged; P16 cleanup keeps it as an audit record.
+        self.assertFalse(core_318.enabled)
         self.assertEqual(core_318.repository, "free-autonomy-harness/fah-core")
         self.assertEqual(core_318.base_ref, "main")
         self.assertEqual(core_318.head_ref, "feat/298-split-c")
@@ -4950,7 +4970,8 @@ class ManifestTest(unittest.TestCase):
 
         # P12 wave 12: live open PRs re-read from pulls/files/check-runs.
         core_193 = POLICIES["fah-core-193"]
-        self.assertTrue(core_193.enabled)
+        # PR #193 merged; P16 cleanup keeps it as an audit record.
+        self.assertFalse(core_193.enabled)
         self.assertEqual(core_193.repository, "free-autonomy-harness/fah-core")
         self.assertEqual(core_193.base_ref, "main")
         self.assertEqual(core_193.head_ref, "fix/repo-create-hardening")
