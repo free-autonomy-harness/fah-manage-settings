@@ -4,16 +4,18 @@
 Train ничего не мержит сам. Он читает frozen ``manual-dev-channels.yml``,
 находит первый канал, который заведомо готов к trusted merge, и делает РОВНО
 ОДИН ``workflow_dispatch`` workflow ``manage / manual-dev-merge`` с теми же
-входами, что и ручной запуск: ``channel_id`` + exact ``expected_head_sha``.
-Все real гейты (fresh meta-review, native checks, paths, pause, TOCTOU,
-сам merge) остаются внутри ``scripts/manual_dev_merge.py``; train только
-решает, стоит ли будить merger, и не создаёт собственных статусов.
+входами, что и ручной запуск: ``channel_id`` + exact ``expected_head_sha`` +
+``lane`` (= repository канала, чтобы merger шёл в последовательной полосе
+этого repository). Все real гейты (fresh meta-review, native checks, paths,
+pause, TOCTOU, сам merge) остаются внутри ``scripts/manual_dev_merge.py``;
+train только решает, стоит ли будить merger, и не создаёт собственных статусов.
 
-Почему один dispatch за прогон: у ``manual-dev-merge`` concurrency group без
-cancellation, а новый queued run отменяет предыдущий pending. Параллельные
-dispatch'и бессмысленны и опасны, поэтому train сам последовательный:
-один готовый канал -> один dispatch -> (опционально --wait) terminal result,
-следующий цикл запускается событием завершения merger'а или cron-watchdog'ом.
+Почему один dispatch за прогон: у ``manual-dev-merge`` полосы per-repository
+без cancellation, а новый queued run в той же полосе отменяет предыдущий
+pending. Параллельные dispatch'и одного repository бессмысленны и опасны,
+поэтому train сам последовательный: один готовый канал -> один dispatch ->
+(опционально --wait) terminal result, следующий цикл запускается событием
+завершения merger'а или cron-watchdog'ом.
 
 Режимы запуска (workflow ``merge-train.yml``):
 
@@ -1281,6 +1283,12 @@ def dispatch_merger(
     Возвращает ``previous_run_ids`` для ``--wait``: это run'ы, уже известные
     на момент dispatch'а, поэтому новый run отличим от старых.
     """
+    lane = str(decision.repository or "").strip()
+    if not lane:
+        return {
+            "dispatched": False,
+            "reason": "lane пуст: repository канала неизвестен — dispatch отменён",
+        }
     runs = list_workflow_runs(
         gh, repo, MERGER_WORKFLOW_FILE, max_runs=10
     )
@@ -1304,6 +1312,9 @@ def dispatch_merger(
             "inputs": {
                 "channel_id": decision.channel_id,
                 "expected_head_sha": decision.head_sha,
+                # Полоса merger'а = repository канала; для self-канала это
+                # repository, а не head_ref (ref лишь откуда читается policy).
+                "lane": lane,
             },
         },
     )
@@ -1311,6 +1322,7 @@ def dispatch_merger(
         "dispatched": True,
         "kind": "merger",
         "channel_id": decision.channel_id,
+        "lane": lane,
         "head_sha": decision.head_sha,
         "ref": decision.dispatch_ref,
         "previous_run_ids": previous_run_ids,

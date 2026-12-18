@@ -492,11 +492,29 @@ class DispatchTest(MergeTrainTestCase):
         self.assertEqual(data["ref"], "main")
         self.assertEqual(
             data["inputs"],
-            {"channel_id": policy.channel_id, "expected_head_sha": HEAD_SHA},
+            {
+                "channel_id": policy.channel_id,
+                "expected_head_sha": HEAD_SHA,
+                "lane": policy.repository,
+            },
         )
         plan = json.loads(stdout)
         self.assertEqual(plan["mode"], "apply")
         self.assertEqual(plan["ready"], [policy.channel_id])
+
+    def test_dispatch_merger_refuses_empty_lane(self) -> None:
+        decision = mt.Decision(
+            channel_id="broken",
+            action="dispatch_merger",
+            reason="test",
+            repository="",
+            head_sha=HEAD_SHA,
+            dispatch_ref="main",
+        )
+        result = mt.dispatch_merger(self.gh, MANAGE_REPO, decision)
+        self.assertFalse(result["dispatched"])
+        self.assertIn("lane", result["reason"])
+        self.assertEqual(self.gh.posts, [])
 
     def test_dry_run_is_default_and_never_dispatches(self) -> None:
         policy = channel()
@@ -546,6 +564,9 @@ class DispatchTest(MergeTrainTestCase):
         self.assertEqual(code, 0, stderr)
         self.assertEqual(len(self.gh.posts), 1)
         self.assertEqual(self.gh.posts[0][1]["ref"], "feat/policy-wave")
+        # Полоса = repository канала, а не head_ref: self-канал читает policy
+        # с ветки PR, но merger всё равно сериализуется по repository.
+        self.assertEqual(self.gh.posts[0][1]["inputs"]["lane"], MANAGE_REPO)
         # Policy ветки читается на exact head SHA, а не на подвижный head_ref.
         contents_gets = [
             path
