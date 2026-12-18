@@ -62,6 +62,7 @@ class FakeGitHub:
         self.before_get: dict[str, object] = {}
         self.variable_limit = 1000
         self.patch_noop = False
+        self.delete_noop = False
         self.selected_repositories_error: int | None = None
 
     # -- настройка -------------------------------------------------------
@@ -233,6 +234,8 @@ class FakeGitHub:
                 self._touch(var)
                 return {}
             if method == "DELETE":
+                if self.delete_noop:
+                    return None
                 del self.org_variables[name]
                 return None
             raise GitHubError(405, "method not allowed", "/".join(parts))
@@ -298,6 +301,8 @@ class FakeGitHub:
             self._touch(var)
             return {}
         if method == "DELETE":
+            if self.delete_noop:
+                return None
             del variables[var_name]
             return None
         raise GitHubError(405, "method not allowed", "/".join(parts))
@@ -408,38 +413,39 @@ def run_reconcile(
 
 
 def lock_yaml(
-    entries: dict[str, tuple[str, list[str], str]],
+    entries: dict[str, tuple[str, dict[str, str]]],
     *,
-    harness_version: str = "1",
+    harness_schema: str = "1",
 ) -> str:
     """Текст harness.lock.yml для теста (как его пишет render_lock)."""
     lines = [
         'lock_version: "1"',
-        f'harness_version: "{harness_version}"',
+        f'harness_schema: "{harness_schema}"',
     ]
     if not entries:
         lines.append("variables: {}")
     else:
         lines.append("variables:")
-        for name, (scope, repos, value_hash) in entries.items():
+        for name, (scope, copies) in entries.items():
             lines.extend(
                 [
                     f"  {name}:",
                     f"    scope: {scope}",
-                    f"    repos: [{', '.join(repos)}]",
-                    f'    value_hash: "{value_hash}"',
+                    "    copies:",
                 ]
             )
+            for locus, digest in copies.items():
+                lines.append(f'      "{locus}": "{digest}"')
     return "\n".join(lines) + "\n"
 
 
 def make_lock(
-    entries: dict[str, tuple[str, list[str], str]],
+    entries: dict[str, tuple[str, dict[str, str]]],
     *,
-    harness_version: str = "1",
+    harness_schema: str = "1",
 ) -> reconcile.LockConfig:
     """Собрать LockConfig как из harness.lock.yml (через strict loader)."""
-    text = lock_yaml(entries, harness_version=harness_version)
+    text = lock_yaml(entries, harness_schema=harness_schema)
     loaded = hc.load_strict(text.encode("utf-8"), filename="harness.lock.yml")
     return reconcile.parse_lock(loaded.data)
 
@@ -773,16 +779,22 @@ class LifecycleTest(unittest.TestCase):
         self.assertNotIn("LEGACY", fake.repos["fah-core"]["variables"])
         self.assertEqual([c[0] for c in fake.write_calls()], ["DELETE"])
         paths = [call for call in fake.calls]
-        read_index = max(
-            i
-            for i, call in enumerate(paths)
-            if call[0] == "GET"
-            and call[1] == f"/repos/{OWNER}/fah-core/actions/variables/LEGACY"
-        )
         delete_index = next(
             i for i, call in enumerate(fake.calls) if call[0] == "DELETE"
         )
-        self.assertLess(read_index, delete_index)
+        var_path = f"/repos/{OWNER}/fah-core/actions/variables/LEGACY"
+        cas_reads = [
+            i
+            for i, call in enumerate(paths)
+            if i < delete_index and call[0] == "GET" and call[1] == var_path
+        ]
+        self.assertTrue(cas_reads, "CAS re-read before DELETE")
+        post_delete_reads = [
+            i
+            for i, call in enumerate(paths)
+            if i > delete_index and call[0] == "GET" and call[1] == var_path
+        ]
+        self.assertTrue(post_delete_reads, "post-delete read-back")
         self.assertFalse(result.blocking)
 
     def test_absent_cas_mismatch_blocks_without_delete(self) -> None:
@@ -1124,11 +1136,12 @@ class LockIndexTest(unittest.TestCase):
         *,
         repos: tuple[str, ...] = ("fah-core",),
         value: str = "bar",
-        harness_version: str = "1",
+        harness_schema: str = "1",
     ) -> reconcile.LockConfig:
+        digest = reconcile.hash_value(value)
         return make_lock(
-            {"FOO": ("repo", list(repos), reconcile.hash_value(value))},
-            harness_version=harness_version,
+            {"FOO": ("repo", {repo: digest for repo in repos})},
+            harness_schema=harness_schema,
         )
 
     def test_lock_repo_to_repo_moves_and_deletes_source(self) -> None:
@@ -1178,19 +1191,25 @@ class LockIndexTest(unittest.TestCase):
             fake.repos["fah-core"]["variables"]["FOO"]["value"], "changed"
         )
 
-    def test_lock_version_mismatch_blocks_without_delete(self) -> None:
+    def test_lock_schema_mismatch_is_config_before_api(self) -> None:
+        # D3: mismatch harness_schema = CONFIG exit 1 во всех режимах,
+        # до любых API-вызовов (в plan это не exit 0, не BLOCKED).
         fake = self._fake()
-        _rec, result = run_reconcile(
-            config_text(self.MOVE),
-            fake,
-            "apply",
-            lock=self._lock(harness_version="2"),
+        lock_text = lock_yaml(
+            {"FOO": ("repo", {"fah-core": reconcile.hash_value("bar")})},
+            harness_schema="2",
         )
-        lock_items = [i for i in result.items if i.name == "harness.lock.yml"]
-        self.assertEqual([i.klass for i in lock_items], ["BLOCKED"])
-        self.assertEqual(
-            [c for c in fake.write_calls() if c[0] == "DELETE"], []
-        )
+        for mode in ([], ["--plan"], ["--verify"], ["--apply"]):
+            with self.subTest(mode=mode):
+                code = run_cli(
+                    config_text(self.MOVE),
+                    fake,
+                    mode,
+                    env=APPLY_ENV,
+                    lock_text=lock_text,
+                )
+                self.assertEqual(code, 1)
+        self.assertEqual(fake.calls, [])
         self.assertIn("FOO", fake.repos["fah-core"]["variables"])
 
     def test_read_back_failure_blocks_lock_source_delete(self) -> None:
@@ -1273,13 +1292,13 @@ class LockIndexTest(unittest.TestCase):
 
     def test_invalid_lock_is_config_error(self) -> None:
         with self.assertRaises(hc.ConfigError):
-            make_lock({"FOO": ("repo", ["fah-core"], "NOT-A-HASH")})
+            make_lock({"FOO": ("repo", {"fah-core": "NOT-A-HASH"})})
         with self.assertRaises(hc.ConfigError):
-            make_lock({"HARNESS_PAUSED": ("repo", ["fah-core"], "a" * 16)})
+            make_lock({"HARNESS_PAUSED": ("repo", {"fah-core": "a" * 16})})
 
     def test_load_lock_from_disk(self) -> None:
         text = lock_yaml(
-            {"FOO": ("repo", ["fah-core"], reconcile.hash_value("bar"))}
+            {"FOO": ("repo", {"fah-core": reconcile.hash_value("bar")})}
         )
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "harness.lock.yml"
@@ -1287,8 +1306,11 @@ class LockIndexTest(unittest.TestCase):
             lock = reconcile.load_lock(path)
             self.assertIsNone(reconcile.load_lock(Path(tmp) / "missing.yml"))
         assert lock is not None
-        self.assertEqual(lock.variables["FOO"].repos, ("fah-core",))
-        self.assertEqual(lock.harness_version, "1")
+        self.assertEqual(
+            lock.variables["FOO"].copies,
+            {"fah-core": reconcile.hash_value("bar")},
+        )
+        self.assertEqual(lock.harness_schema, "1")
 
     def test_cli_uses_lock_next_to_config(self) -> None:
         fake = self._fake()
@@ -1298,7 +1320,7 @@ class LockIndexTest(unittest.TestCase):
             ["--apply"],
             env=APPLY_ENV,
             lock_text=lock_yaml(
-                {"FOO": ("repo", ["fah-core"], reconcile.hash_value("bar"))}
+                {"FOO": ("repo", {"fah-core": reconcile.hash_value("bar")})}
             ),
         )
         self.assertEqual(code, 0)
@@ -1314,7 +1336,7 @@ class LockIndexTest(unittest.TestCase):
             fake,
             ["--verify"],
             env={},
-            lock_text='lock_version: "1"\nharness_version: "1"\nvariables: {}\n',
+            lock_text='lock_version: "1"\nharness_schema: "1"\nvariables: {}\n',
         )
         self.assertEqual(code, 0)
         self.assertTrue(fake.calls)
@@ -1325,10 +1347,34 @@ class LockIndexTest(unittest.TestCase):
             broken,
             ["--verify"],
             env={},
-            lock_text='lock_version: "9"\nharness_version: "1"\nvariables: {}\n',
+            lock_text='lock_version: "9"\nharness_schema: "1"\nvariables: {}\n',
         )
         self.assertEqual(code, 1)
         self.assertEqual(broken.calls, [], "CONFIG: lock читается до API")
+
+    def test_corrupt_lock_is_config_error_without_crash(self) -> None:
+        # D6: битый lock fail-closed, но reconcile не падает traceback'ом.
+        fake = self._fake()
+        for corrupt in (
+            "variables: [not-a-mapping\n",
+            'lock_version: "1"\nharness_schema: "1"\nvariables: {FOO: 1}\n',
+            'lock_version: "1"\nharness_schema: "1"\nvariables:\n  FOO:\n'
+            "    scope: repo\n    copies:\n      fah-core: NOT-A-HASH\n",
+        ):
+            with self.subTest(corrupt=corrupt):
+                stderr = io.StringIO()
+                with contextlib.redirect_stderr(stderr):
+                    code = run_cli(
+                        config_text(self.MOVE),
+                        fake,
+                        ["--verify"],
+                        env={},
+                        lock_text=corrupt,
+                    )
+                self.assertEqual(code, 1)
+                self.assertIn("CONFIG", stderr.getvalue())
+        self.assertEqual(fake.calls, [])
+        self.assertIn("FOO", fake.repos["fah-core"]["variables"])
 
     def test_cli_missing_explicit_lock_is_config_error(self) -> None:
         fake = self._fake()
@@ -1354,15 +1400,19 @@ class LockIndexTest(unittest.TestCase):
         text = reconcile.render_lock(config)
         self.assertNotIn("bar", text, "lock is value-free")
         self.assertIn(
-            'value_hash: "' + reconcile.hash_value("bar") + '"', text
+            '"fah-core": "' + reconcile.hash_value("bar") + '"', text
         )
         loaded = hc.load_strict(
             text.encode("utf-8"), filename="harness.lock.yml"
         )
         lock = reconcile.parse_lock(loaded.data)
-        self.assertEqual(lock.harness_version, "1")
+        self.assertEqual(lock.harness_schema, "1")
         self.assertEqual(lock.variables["FOO"].scope, "repo")
-        self.assertEqual(lock.variables["FOO"].repos, ("fah-core",))
+        self.assertEqual(
+            lock.variables["FOO"].copies,
+            {"fah-core": reconcile.hash_value("bar")},
+        )
+        self.assertEqual(reconcile.render_lock(config, lock), text)
         fake = FakeGitHub()
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "harness.yml"
@@ -1376,6 +1426,307 @@ class LockIndexTest(unittest.TestCase):
             self.assertEqual(code, 0)
             self.assertEqual(fake.calls, [], "--write-lock не ходит в GitHub")
             self.assertEqual(out.read_text(encoding="utf-8"), text)
+
+    # -- D1/D2/D4/D5/D7: merge/prune, absent, per-copy, read-back ----------
+
+    ABSENT = """
+    FOO:
+      state: absent
+      scope: repo
+      repos: [work]
+    """
+
+    def _parse_text(self, text: str) -> reconcile.LockConfig:
+        return reconcile.parse_lock(
+            hc.load_strict(
+                text.encode("utf-8"), filename="harness.lock.yml"
+            ).data
+        )
+
+    def test_write_lock_merges_pending_source(self) -> None:
+        # D1: --write-lock не выбрасывает старый источник repo -> repo.
+        config = make_config(config_text(self.MOVE))
+        existing = make_lock(
+            {"FOO": ("repo", {"fah-core": reconcile.hash_value("bar")})}
+        )
+        lock = self._parse_text(reconcile.render_lock(config, existing))
+        self.assertEqual(
+            lock.variables["FOO"].copies,
+            {
+                "fah-core": reconcile.hash_value("bar"),
+                "fah-work": reconcile.hash_value("bar"),
+            },
+        )
+
+    def test_write_lock_prune_drops_pending_source(self) -> None:
+        # D1: удаление источника — только явным --prune.
+        config = make_config(config_text(self.MOVE))
+        existing = make_lock(
+            {"FOO": ("repo", {"fah-core": reconcile.hash_value("bar")})}
+        )
+        lock = self._parse_text(
+            reconcile.render_lock(config, existing, prune=True)
+        )
+        self.assertEqual(
+            lock.variables["FOO"].copies,
+            {"fah-work": reconcile.hash_value("bar")},
+        )
+
+    def test_write_lock_keeps_undeclared_entry_until_prune(self) -> None:
+        config = make_config(config_text(self.MOVE))
+        existing = make_lock({"OLD": ("repo", {"fah-core": "a" * 16})})
+        kept = self._parse_text(reconcile.render_lock(config, existing))
+        self.assertIn("OLD", kept.variables)
+        pruned = self._parse_text(
+            reconcile.render_lock(config, existing, prune=True)
+        )
+        self.assertNotIn("OLD", pruned.variables)
+
+    def test_write_lock_cli_merges_existing_file(self) -> None:
+        fake = FakeGitHub()
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "harness.yml"
+            path.write_text(config_text(self.MOVE), encoding="utf-8")
+            out = Path(tmp) / "harness.lock.yml"
+            out.write_text(
+                lock_yaml(
+                    {"FOO": ("repo", {"fah-core": reconcile.hash_value("bar")})}
+                ),
+                encoding="utf-8",
+            )
+            code = reconcile.main(
+                ["--config", str(path), "--write-lock", str(out)],
+                env={},
+                api=fake,
+            )
+            self.assertEqual(code, 0)
+            lock = reconcile.load_lock(out)
+        assert lock is not None
+        self.assertEqual(
+            set(lock.variables["FOO"].copies), {"fah-core", "fah-work"}
+        )
+        self.assertEqual(fake.calls, [])
+
+    def test_write_lock_rejects_other_basename(self) -> None:
+        # D7: запись только в файл с basename harness.lock.yml.
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "harness.yml"
+            path.write_text(config_text(FOO_VAR), encoding="utf-8")
+            out = Path(tmp) / "other.yml"
+            with contextlib.redirect_stderr(io.StringIO()):
+                code = reconcile.main(
+                    ["--config", str(path), "--write-lock", str(out)],
+                    env={},
+                    api=FakeGitHub(),
+                )
+            self.assertEqual(code, 1)
+            self.assertFalse(out.exists())
+
+    def test_write_lock_is_mutually_exclusive_with_modes(self) -> None:
+        # D7: --write-lock не комбинируется с --apply/--verify/--report-to.
+        for extra in (
+            ["--plan"],
+            ["--apply"],
+            ["--verify"],
+            ["--report-to", "acme/repo#1"],
+        ):
+            with self.subTest(extra=extra):
+                with contextlib.redirect_stderr(io.StringIO()):
+                    with self.assertRaises(SystemExit):
+                        reconcile.main(["--write-lock", "harness.lock.yml", *extra])
+
+    def test_write_lock_is_atomic_on_replace_failure(self) -> None:
+        # D7: temp + os.replace; при сбое старый файл цел, temp убран.
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "harness.yml"
+            path.write_text(config_text(FOO_VAR), encoding="utf-8")
+            out = Path(tmp) / "harness.lock.yml"
+            old = lock_yaml({})
+            out.write_text(old, encoding="utf-8")
+            with mock.patch.object(
+                reconcile.os, "replace", side_effect=OSError("boom")
+            ):
+                with contextlib.redirect_stderr(io.StringIO()):
+                    code = reconcile.main(
+                        ["--config", str(path), "--write-lock", str(out)],
+                        env={},
+                        api=FakeGitHub(),
+                    )
+            self.assertEqual(code, 1)
+            self.assertEqual(out.read_text(encoding="utf-8"), old)
+            leftovers = [
+                item.name
+                for item in Path(tmp).iterdir()
+                if item.name.startswith(".harness.lock.yml.")
+            ]
+            self.assertEqual(leftovers, [])
+
+    def test_per_copy_hashes_roundtrip(self) -> None:
+        # D4: hash на каждую копию; pending source не перезаписывается
+        # значением declared-копии при merge.
+        text = lock_yaml(
+            {"FOO": ("repo", {"fah-core": "a" * 16, "fah-work": "b" * 16})}
+        )
+        lock = self._parse_text(text)
+        self.assertEqual(
+            lock.variables["FOO"].copies,
+            {"fah-core": "a" * 16, "fah-work": "b" * 16},
+        )
+        config = make_config(config_text(self.MOVE))
+        merged = self._parse_text(reconcile.render_lock(config, lock))
+        self.assertEqual(merged.variables["FOO"].copies["fah-core"], "a" * 16)
+        self.assertEqual(
+            merged.variables["FOO"].copies["fah-work"],
+            reconcile.hash_value("bar"),
+        )
+
+    def test_org_copy_locus_parses(self) -> None:
+        lock = make_lock({"ORG_X": ("org", {reconcile.LOCK_ORG_COPY: "a" * 16})})
+        self.assertEqual(lock.variables["ORG_X"].copies, {"$org": "a" * 16})
+
+    def test_old_lock_format_is_config_error(self) -> None:
+        # Формат #65 (harness_version/repos/value_hash) не трактуется.
+        text = (
+            'lock_version: "1"\nharness_version: "1"\nvariables:\n'
+            "  FOO:\n    scope: repo\n    repos: [fah-core]\n"
+            '    value_hash: "' + "a" * 16 + '"\n'
+        )
+        loaded = hc.load_strict(text.encode("utf-8"), filename="harness.lock.yml")
+        with self.assertRaises(hc.ConfigError):
+            reconcile.parse_lock(loaded.data)
+
+    def test_write_lock_schema_mismatch_is_config_unless_prune(self) -> None:
+        # D3: mismatch схемы = CONFIG и для --write-lock; --prune = явная
+        # полная перегенерация.
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "harness.yml"
+            path.write_text(config_text(FOO_VAR), encoding="utf-8")
+            out = Path(tmp) / "harness.lock.yml"
+            old = lock_yaml({}, harness_schema="2")
+            out.write_text(old, encoding="utf-8")
+            with contextlib.redirect_stderr(io.StringIO()):
+                code = reconcile.main(
+                    ["--config", str(path), "--write-lock", str(out)],
+                    env={},
+                    api=FakeGitHub(),
+                )
+            self.assertEqual(code, 1)
+            self.assertEqual(out.read_text(encoding="utf-8"), old)
+            with contextlib.redirect_stderr(io.StringIO()):
+                code = reconcile.main(
+                    [
+                        "--config",
+                        str(path),
+                        "--write-lock",
+                        str(out),
+                        "--prune",
+                    ],
+                    env={},
+                    api=FakeGitHub(),
+                )
+            self.assertEqual(code, 0)
+            lock = reconcile.load_lock(out)
+        assert lock is not None
+        self.assertEqual(
+            lock.variables["FOO"].copies,
+            {"fah-core": reconcile.hash_value("bar")},
+        )
+
+    def test_prune_requires_write_lock(self) -> None:
+        with contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit):
+                reconcile.main(["--prune"])
+
+    def test_absent_lock_copy_outside_declared_repos_is_deleted(self) -> None:
+        # D2: absent CAS-удаляет lock-копии вне declared repos.
+        fake = self._fake()
+        fake.set_repo_variable("fah-work", "FOO", "bar")
+        _rec, result = run_reconcile(
+            config_text(self.ABSENT), fake, "apply", lock=self._lock()
+        )
+        self.assertNotIn("FOO", fake.repos["fah-core"]["variables"])
+        self.assertNotIn("FOO", fake.repos["fah-work"]["variables"])
+        deletes = [c for c in fake.write_calls() if c[0] == "DELETE"]
+        self.assertEqual(len(deletes), 2, "одна копия = один DELETE")
+        self.assertFalse(result.blocking)
+
+    def test_absent_lock_hash_mismatch_blocks_without_delete(self) -> None:
+        fake = self._fake()
+        fake.set_repo_variable("fah-work", "FOO", "bar")
+        fake.touch_repo_variable("fah-core", "FOO", value="changed")
+        _rec, result = run_reconcile(
+            config_text(self.ABSENT), fake, "apply", lock=self._lock()
+        )
+        self.assertIn("BLOCKED", _klass(result, "FOO"))
+        self.assertEqual(
+            fake.repos["fah-core"]["variables"]["FOO"]["value"], "changed"
+        )
+        core_deletes = [
+            c
+            for c in fake.write_calls()
+            if c[0] == "DELETE" and "fah-core" in c[1]
+        ]
+        self.assertEqual(core_deletes, [])
+        self.assertNotIn("FOO", fake.repos["fah-work"]["variables"])
+
+    def test_name_removed_from_config_is_info_without_delete(self) -> None:
+        # D2/D6: stale-имя в lock = явный INFO, не молчаливый игнор.
+        fake = self._fake()
+        _rec, result = run_reconcile(
+            config_text(""), fake, "apply", lock=self._lock()
+        )
+        self.assertEqual(_klass(result, "FOO"), ["INFO"])
+        self.assertEqual([c for c in fake.write_calls() if c[0] == "DELETE"], [])
+        self.assertIn("FOO", fake.repos["fah-core"]["variables"])
+
+    def test_lock_scope_mismatch_is_info_without_delete(self) -> None:
+        # D6: scope mismatch = INFO, lock не авторизует удаление.
+        fake = self._fake()
+        lock = make_lock(
+            {
+                "FOO": (
+                    "org",
+                    {reconcile.LOCK_ORG_COPY: reconcile.hash_value("bar")},
+                )
+            }
+        )
+        _rec, result = run_reconcile(
+            config_text(self.MOVE), fake, "apply", lock=lock
+        )
+        self.assertIn("INFO", _klass(result, "FOO"))
+        self.assertNotIn("BLOCKED", _klass(result, "FOO"))
+        self.assertEqual([c for c in fake.write_calls() if c[0] == "DELETE"], [])
+        self.assertIn("FOO", fake.repos["fah-core"]["variables"])
+
+    def test_post_delete_read_back_200_blocks_with_exactly_one_delete(self) -> None:
+        # D5: DELETE прошёл, но GET всё ещё 200 -> BLOCKED, без второго DELETE.
+        fake = self._fake()
+        fake.delete_noop = True
+        _rec, result = run_reconcile(
+            config_text(self.MOVE), fake, "apply", lock=self._lock()
+        )
+        self.assertIn("BLOCKED", _klass(result, "FOO"))
+        deletes = [c for c in fake.write_calls() if c[0] == "DELETE"]
+        self.assertEqual(len(deletes), 1)
+        self.assertIn("FOO", fake.repos["fah-core"]["variables"])
+
+    def test_post_delete_read_back_error_blocks(self) -> None:
+        # D5: ошибка post-delete GET -> BLOCKED (не «deleted»).
+        fake = self._fake()
+        source = f"/repos/{OWNER}/fah-core/actions/variables/FOO"
+
+        def fail_after_delete(api: FakeGitHub) -> None:
+            if any(call[0] == "DELETE" for call in api.calls):
+                raise GitHubError(500, "boom", source)
+            api.before_get[source] = fail_after_delete
+
+        fake.before_get[source] = fail_after_delete
+        _rec, result = run_reconcile(
+            config_text(self.MOVE), fake, "apply", lock=self._lock()
+        )
+        self.assertIn("BLOCKED", _klass(result, "FOO"))
+        deletes = [c for c in fake.write_calls() if c[0] == "DELETE"]
+        self.assertEqual(len(deletes), 1)
 
 
 # ---------------------------------------------------------------------------

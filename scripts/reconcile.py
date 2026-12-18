@@ -20,8 +20,13 @@ PR2: plan / apply / verify + drift report for the variables layer
   переменных принадлежат харнесу: только по нему выполняется repo -> repo
   переход (§7.6) — upsert всех целевых копий, read-back, затем CAS-delete
   источника; без lock копия в другом репо = UNMANAGED (reason содержит
-  «§11 Q2») и не удаляется; расхождение lock со значением источника или
-  версией harness.yml = BLOCKED без удаления; переходы org <-> repo
+  «§11 Q2») и не удаляется; расхождение lock со значением копии =
+  BLOCKED без удаления; `harness_schema` lock сверяется с версией
+  harness.yml до любых API-вызовов, mismatch = CONFIG exit 1 в любом
+  режиме; `state: absent` тоже удаляет lock-копии вне declared repos
+  (CAS), а stale-записи (имя не в конфиге, scope mismatch) дают явный
+  INFO без удаления; после DELETE обязателен read-back (404 = успех,
+  200 = BLOCKED без повторного DELETE); переходы org <-> repo
   выполняются create/update-then-delete с read-back и CAS;
 - R20 трактуется строго для repo-scope записей одной entry: если хотя бы
   один целевой репо недоступен, не пишется ни одна копия (all-or-nothing),
@@ -35,7 +40,8 @@ PR2: plan / apply / verify + drift report for the variables layer
 CLI: python3 scripts/reconcile.py --config harness.yml [--owner O]
      [--plan|--apply|--verify] [--report-to owner/repo#N]
      [--json-out [PATH]]
-     [--lock PATH] [--write-lock PATH]
+     [--lock PATH]
+     [--write-lock PATH [--prune]]
 """
 from __future__ import annotations
 
@@ -45,6 +51,7 @@ import json
 import os
 import re
 import sys
+import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable, Mapping
@@ -70,9 +77,11 @@ STALE_MARKER_PREFIX = "<!-- harness-yml-drift-stale:"
 # Managed index (§11 Q2): что харнес реально считает своим в GitHub.
 LOCK_FILENAME = "harness.lock.yml"
 LOCK_VERSION = "1"
-LOCK_TOP_KEYS = frozenset({"lock_version", "harness_version", "variables"})
-LOCK_ENTRY_KEYS = frozenset({"scope", "repos", "value_hash"})
+LOCK_TOP_KEYS = frozenset({"lock_version", "harness_schema", "variables"})
+LOCK_ENTRY_KEYS = frozenset({"scope", "copies"})
 LOCK_HASH_RE = re.compile(r"^[0-9a-f]{16}$")
+# Ключ копии org-scope в copies: не может быть именем репо (не bare-name).
+LOCK_ORG_COPY = "$org"
 
 
 CLASSES = ("CONFIG", "DRIFT", "BLOCKED", "UNMANAGED", "NOISE", "SKIP", "INFO")
@@ -113,18 +122,23 @@ def _org_path(owner: str) -> str:
 
 @dataclass(frozen=True)
 class LockEntry:
-    """Одна запись managed index: где харнес владеет копией и hash значения."""
+    """Одна запись managed index: где харнес владеет копиями и их hash.
+
+    `copies` — per-copy формат: bare-имя репо -> sha256(value)[:16], плюс
+    зарезервированный `$org` для единственной org-копии. У одной записи
+    может быть несколько копий с РАЗНЫМИ hash: во время repo -> repo
+    перехода источник ещё держит старое значение.
+    """
 
     name: str
     scope: str  # repo | org
-    repos: tuple[str, ...]  # bare-имена репо, не alias'ы
-    value_hash: str  # sha256(resolved value)[:16]; значение не хранится
+    copies: dict[str, str]  # репо (bare) или $org -> hash; значение не хранится
 
 
 @dataclass(frozen=True)
 class LockConfig:
     lock_version: str
-    harness_version: str  # версия harness.yml, под которую снят lock
+    harness_schema: str  # версия схемы harness.yml, под которую снят lock
     variables: dict[str, LockEntry]
 
 
@@ -151,11 +165,11 @@ def parse_lock(document: Any, *, filename: str = LOCK_FILENAME) -> LockConfig:
     lock_version = document["lock_version"]
     if lock_version != LOCK_VERSION:
         fail(("lock_version",), f'lock_version must be "{LOCK_VERSION}"')
-    if "harness_version" not in document:
-        fail(("harness_version",), "missing required key")
-    harness_version = document["harness_version"]
-    if not isinstance(harness_version, str) or not harness_version:
-        fail(("harness_version",), "must be a non-empty string")
+    if "harness_schema" not in document:
+        fail(("harness_schema",), "missing required key")
+    harness_schema = document["harness_schema"]
+    if not isinstance(harness_schema, str) or not harness_schema:
+        fail(("harness_schema",), "must be a non-empty string")
 
     variables_raw = document.get("variables", {})
     if not isinstance(variables_raw, dict):
@@ -189,51 +203,50 @@ def parse_lock(document: Any, *, filename: str = LOCK_FILENAME) -> LockConfig:
                     path + (key,),
                     f"unknown key (allowed: {', '.join(sorted(LOCK_ENTRY_KEYS))})",
                 )
-        for required in ("scope", "repos", "value_hash"):
+        for required in ("scope", "copies"):
             if required not in entry_raw:
                 fail(path + (required,), "missing required key")
         scope = entry_raw["scope"]
         if scope not in hc.SCOPES:
             fail(path + ("scope",), "scope must be repo or org")
-        repos_raw = entry_raw["repos"]
-        if not isinstance(repos_raw, list) or not repos_raw:
+        copies_raw = entry_raw["copies"]
+        if not isinstance(copies_raw, dict) or not copies_raw:
             fail(
-                path + ("repos",),
-                "must be a non-empty list of repository names",
+                path + ("copies",),
+                "must be a non-empty mapping of copy locus to hash",
             )
-        repos: list[str] = []
-        repo_seen: dict[str, str] = {}
-        for index, repo_name in enumerate(repos_raw):
-            item_path = path + ("repos", index)
-            if (
-                not isinstance(repo_name, str)
-                or not hc.REPO_NAME_RE.match(repo_name)
-                or repo_name in (".", "..")
-            ):
+        copies: dict[str, str] = {}
+        copy_seen: dict[str, str] = {}
+        for locus, digest in copies_raw.items():
+            item_path = path + ("copies", locus)
+            if not isinstance(locus, str):
+                fail(item_path, "copy key must be $org or a bare repository name")
+            if locus != LOCK_ORG_COPY:
+                if not hc.REPO_NAME_RE.match(locus) or locus in (".", ".."):
+                    fail(
+                        item_path,
+                        "copy key must be $org or a bare repository name "
+                        "^[A-Za-z0-9._-]{1,100}$",
+                    )
+                folded_copy = locus.casefold()
+                if folded_copy in copy_seen:
+                    fail(item_path, f"duplicate copy {locus!r}")
+                copy_seen[folded_copy] = locus
+            if not isinstance(digest, str) or not LOCK_HASH_RE.match(digest):
                 fail(
                     item_path,
-                    "must be a bare repository name ^[A-Za-z0-9._-]{1,100}$",
+                    "must be a sha256[:16] hex digest "
+                    "(16 lowercase hex chars)",
                 )
-            folded_repo = repo_name.casefold()
-            if folded_repo in repo_seen:
-                fail(item_path, f"duplicate repository {repo_name!r}")
-            repo_seen[folded_repo] = repo_name
-            repos.append(repo_name)
-        value_hash = entry_raw["value_hash"]
-        if not isinstance(value_hash, str) or not LOCK_HASH_RE.match(value_hash):
-            fail(
-                path + ("value_hash",),
-                "must be a sha256[:16] hex digest (16 lowercase hex chars)",
-            )
+            copies[locus] = digest
         variables[name] = LockEntry(
             name=name,
             scope=scope,
-            repos=tuple(repos),
-            value_hash=value_hash,
+            copies=copies,
         )
     return LockConfig(
         lock_version=lock_version,
-        harness_version=harness_version,
+        harness_schema=harness_schema,
         variables=variables,
     )
 
@@ -250,13 +263,54 @@ def load_lock(path: Path, *, required: bool = False) -> LockConfig | None:
     return parse_lock(loaded.data, filename=path.name)
 
 
-def render_lock(config: hc.HarnessConfig) -> str:
+def render_lock(
+    config: hc.HarnessConfig,
+    existing: LockConfig | None = None,
+    *,
+    prune: bool = False,
+) -> str:
     """Детерминированный harness.lock.yml из harness.yml (value-free).
 
-    Пишется оператором через обычный PR-цикл. Во время repo -> repo перехода
-    lock обязан ещё указывать старый репо, иначе источник не будет удалён;
-    перегенерировать lock нужно только после apply изменения harness.yml.
+    Без `prune` рендер МЕРЖИТ с существующим lock: declared-копии
+    обновляются, extra/pending источники (например, старый репо во время
+    repo -> repo перехода) сохраняются — иначе источник не будет удалён.
+    `prune` — единственный способ выбросить записи: имена, которых больше
+    нет в harness.yml, и копии вне declared repos. Пишется оператором
+    через обычный PR-цикл.
     """
+    entries: dict[str, tuple[str, dict[str, str]]] = {}
+    if existing is not None:
+        for name, lock_entry in existing.variables.items():
+            entries[name] = (lock_entry.scope, dict(lock_entry.copies))
+    for name, entry in config.variables.items():
+        previous = entries.get(name)
+        copies = dict(previous[1]) if previous is not None else {}
+        if entry.state == "absent":
+            # absent не добавляет копий, но pending источники из lock
+            # сохраняются: именно они авторизуют CAS-delete.
+            if copies:
+                entries[name] = (entry.scope, copies)
+            else:
+                entries.pop(name, None)
+            continue
+        assert entry.resolved_value is not None
+        desired_hash = hash_value(entry.resolved_value)
+        if prune:
+            copies = {}
+        for alias in entry.repos:
+            copies[config.repos[alias].name] = desired_hash
+        if entry.scope == "org":
+            copies[LOCK_ORG_COPY] = desired_hash
+        if copies:
+            entries[name] = (entry.scope, copies)
+        else:
+            entries.pop(name, None)
+    if prune:
+        entries = {
+            name: entry
+            for name, entry in entries.items()
+            if name in config.variables
+        }
     lines = [
         "# harness.lock.yml - managed index of GitHub Actions variables owned",
         "# by reconcile (HARNESS_YML.md §11 Q2). Generated, not hand-edited:",
@@ -264,31 +318,42 @@ def render_lock(config: hc.HarnessConfig) -> str:
         "#   python3 scripts/reconcile.py --config harness.yml \\",
         "#     --owner <owner> --write-lock harness.lock.yml",
         "#",
-        "# Value-free: only sha256[:16] hashes of resolved values. During a",
-        "# repo -> repo move keep the source repo in the lock until the move is",
-        "# applied; then regenerate. In a fork values resolve with the fork",
-        "# owner, so regenerate the lock there too.",
+        "# --write-lock merges with the existing lock: declared copies are",
+        "# refreshed, pending sources are kept; drop them only with --prune.",
+        "# Value-free: only sha256[:16] hashes of resolved values. In a fork",
+        "# values resolve with the fork owner, so regenerate the lock there too.",
         'lock_version: "1"',
-        f'harness_version: "{config.version}"',
-    ]
-    entries = [
-        entry
-        for entry in config.variables.values()
-        if entry.state != "absent"
+        f'harness_schema: "{config.version}"',
     ]
     if not entries:
         lines.append("variables: {}")
         return "\n".join(lines) + "\n"
     lines.append("variables:")
-    for entry in sorted(entries, key=lambda item: item.name):
-        repos = ", ".join(
-            config.repos[alias].name for alias in entry.repos
-        )
-        lines.append(f"  {entry.name}:")
-        lines.append(f"    scope: {entry.scope}")
-        lines.append(f"    repos: [{repos}]")
-        lines.append(f'    value_hash: "{hash_value(entry.resolved_value)}"')
+    for name in sorted(entries):
+        scope, copies = entries[name]
+        lines.append(f"  {name}:")
+        lines.append(f"    scope: {scope}")
+        lines.append("    copies:")
+        for locus in sorted(copies):
+            lines.append(f'      "{locus}": "{copies[locus]}"')
     return "\n".join(lines) + "\n"
+
+
+def write_lock_file(path: Path, text: str) -> None:
+    """Атомарная запись lock: temp в том же каталоге + os.replace."""
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent)
+    )
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        os.replace(tmp_name, path)
+    except BaseException:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
 
 
 # ---------------------------------------------------------------------------
@@ -388,6 +453,16 @@ class Reconciler:
         self.config = config
         self.api = api
         self.owner = owner or config.resolved_owner
+        if lock is not None and lock.harness_schema != config.version:
+            # Fail closed: lock снят под другую версию схемы harness.yml.
+            # CLI проверяет это до создания клиента (CONFIG exit 1).
+            raise hc.ConfigError(
+                ("harness_schema",),
+                "lock harness_schema "
+                f"{lock.harness_schema!r} != harness.yml version "
+                f"{config.version!r}",
+                filename=LOCK_FILENAME,
+            )
         self.lock = lock
         self.items: list[Item] = []
         self.repo_targets: dict[str, TargetState] = {}
@@ -462,19 +537,22 @@ class Reconciler:
             aliases.update(entry.repos)
             aliases.update(entry.selected_repos)
         if self.lock is not None:
-            # Источники repo -> repo перехода могут быть больше не объявлены
-            # в entry.repos: их состояние нужно прочитать для CAS-delete.
-            # Только для переменных, которые действительно планируются:
-            # stale lock-записи не расширяют сканируемый universe.
+            # Источники repo -> repo перехода и lock-копии absent-записей
+            # могут быть больше не объявлены в entry.repos: их состояние
+            # нужно прочитать для CAS-delete. Только для переменных, которые
+            # действительно планируются: stale lock-записи не расширяют
+            # сканируемый universe.
             for name, lock_entry in self.lock.variables.items():
                 entry = self.config.variables.get(name)
                 if (
                     entry is None
                     or entry.scope != "repo"
-                    or entry.state == "absent"
+                    or lock_entry.scope != "repo"
                 ):
                     continue
-                for repo_name in lock_entry.repos:
+                for repo_name in lock_entry.copies:
+                    if repo_name == LOCK_ORG_COPY:
+                        continue
                     alias = self._alias_for_repo_name(repo_name)
                     if alias is not None:
                         aliases.add(alias)
@@ -615,22 +693,10 @@ class Reconciler:
     # -- планирование ----------------------------------------------------
 
     def build(self) -> None:
-        if self.lock is not None and self.lock.harness_version != self.config.version:
-            # STOP: lock снят под другую версию схемы harness.yml. Индекс
-            # нельзя трактовать — никаких удалений по нему, только BLOCKED.
-            self._add(
-                LOCK_FILENAME,
-                "repo",
-                "BLOCKED",
-                "blocked",
-                reason=(
-                    "lock harness_version "
-                    f"{self.lock.harness_version!r} != harness.yml version "
-                    f"{self.config.version!r}; lock ignored, no source deleted"
-                ),
-            )
-            self.lock = None
+        # harness_schema уже сверен с config.version до API (CONFIG exit 1);
+        # Reconciler не принимает lock другой схемы (fail closed в __init__).
         self.read_state()
+        self._report_stale_lock()
         for name, entry in self.config.variables.items():
             if is_runtime_name(name):
                 # Defense-in-depth: валидатор такое имя уже отверг бы.
@@ -647,6 +713,65 @@ class Reconciler:
             else:
                 self._plan_present(name, entry)
         self._scan_unmanaged()
+
+    def _report_stale_lock(self) -> None:
+        """Явный INFO по stale-записям lock: ничего не удаляем молча (§11 Q2)."""
+        if self.lock is None:
+            return
+        for name, lock_entry in sorted(self.lock.variables.items()):
+            entry = self.config.variables.get(name)
+            if entry is None:
+                self._add(
+                    name,
+                    lock_entry.scope,
+                    "INFO",
+                    "noop",
+                    reason=(
+                        "stale harness.lock.yml entry: name not declared in "
+                        "harness.yml; not deleted"
+                    ),
+                )
+                continue
+            if lock_entry.scope != entry.scope:
+                self._add(
+                    name,
+                    entry.scope,
+                    "INFO",
+                    "noop",
+                    reason=(
+                        f"harness.lock.yml scope {lock_entry.scope} != "
+                        f"harness.yml scope {entry.scope}; lock ignored for "
+                        "this variable"
+                    ),
+                )
+                continue
+            if entry.scope == "repo":
+                for locus in lock_entry.copies:
+                    if locus == LOCK_ORG_COPY:
+                        self._add(
+                            name,
+                            "repo",
+                            "INFO",
+                            "noop",
+                            reason=(
+                                "harness.lock.yml org copy for repo-scope "
+                                "variable; not deleted"
+                            ),
+                        )
+            else:
+                for locus in lock_entry.copies:
+                    if locus != LOCK_ORG_COPY:
+                        self._add(
+                            name,
+                            "org",
+                            "INFO",
+                            "noop",
+                            repo=locus,
+                            reason=(
+                                "harness.lock.yml repo copy for org-scope "
+                                "variable; lock does not authorize delete"
+                            ),
+                        )
 
     def _plan_present(self, name: str, entry: hc.VariableEntry) -> None:
         if entry.scope == "org":
@@ -951,19 +1076,25 @@ class Reconciler:
         после повторного GET (CAS в _execute_delete).
         """
         lock = self.lock
-        if lock is None or entry.scope != "repo" or entry.state == "absent":
+        if lock is None or entry.scope != "repo":
             return
         lock_entry = lock.variables.get(name)
         if lock_entry is None or lock_entry.scope != "repo":
             # scope-переходы (repo <-> org) ведёт существующая матрица §7.6,
             # lock их не авторизует.
             return
+        absent = entry.state == "absent"
         declared = {
             self.config.repos[alias].name.casefold() for alias in entry.repos
         }
-        for repo_name in lock_entry.repos:
+        for repo_name, locked_hash in lock_entry.copies.items():
+            if repo_name == LOCK_ORG_COPY:
+                # Копия другого scope: lock её не удаляет.
+                continue
             if repo_name.casefold() in declared:
-                continue  # всё ещё объявленная цель: обычный план ей владеет
+                # Всё ещё объявленная цель: ей владеет обычный план
+                # (present) или absent-план.
+                continue
             alias = self._alias_for_repo_name(repo_name)
             if alias is None:
                 self._add(
@@ -1002,7 +1133,7 @@ class Reconciler:
                 )
                 continue
             current_hash = hash_value(current.get("value"))
-            if current_hash != lock_entry.value_hash:
+            if current_hash != locked_hash:
                 self._add(
                     name,
                     "repo",
@@ -1016,7 +1147,7 @@ class Reconciler:
                     value_hash=current_hash,
                 )
                 continue
-            if not targets_ok:
+            if not absent and not targets_ok:
                 self._add(
                     name,
                     "repo",
@@ -1034,7 +1165,9 @@ class Reconciler:
                 "delete",
                 repo=target.repo,
                 reason=(
-                    "repo->repo move from harness.lock.yml; "
+                    "state: absent from harness.lock.yml; delete after CAS"
+                    if absent
+                    else "repo->repo move from harness.lock.yml; "
                     "delete after read-back"
                 ),
                 value_hash=current_hash,
@@ -1098,6 +1231,10 @@ class Reconciler:
                     value_hash=hash_value(current.get("value")),
                 )
                 self.deletes.append(Op("delete", target, name, item))
+
+        # absent работает и для lock-копий вне declared repos: удаляем только
+        # те, чей hash совпадает с lock (CAS в _execute_delete).
+        self._plan_lock_sources(name, entry, [], targets_ok=False)
 
     def _scan_unmanaged(self) -> None:
         managed_casefold = {
@@ -1341,9 +1478,19 @@ class Reconciler:
         except GitHubError as exc:
             self._block(op.item, f"delete failed ({exc.status})")
             return False
+        # Post-delete read-back: 404 = удалено; 200 = API всё ещё отдаёт
+        # объект -> BLOCKED без повторного DELETE; ошибка чтения -> BLOCKED.
+        try:
+            after = self._get_single(target, op.name)
+        except (GitHubError, ReconcileError) as exc:
+            self._block(op.item, f"post-delete read-back failed ({_error_text(exc)})")
+            return False
+        if after is not None:
+            self._block(op.item, "post-delete read-back: variable still present")
+            return False
         op.item.klass = "SKIP"
         op.item.action = "noop"
-        op.item.reason = "deleted"
+        op.item.reason = "deleted and verified absent"
         return True
 
 
@@ -1604,20 +1751,29 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
             "without it repo->repo copies stay UNMANAGED"
         ),
     )
-    parser.add_argument(
-        "--write-lock",
-        default=None,
-        metavar="PATH",
-        help=(
-            "write a regenerated harness.lock.yml from harness.yml and exit "
-            "(no GitHub calls); commit it through the normal PR cycle"
-        ),
-    )
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--plan", action="store_true", help="read-only preview")
     modes.add_argument("--apply", action="store_true", help="apply writes")
     modes.add_argument(
         "--verify", action="store_true", help="read-only drift check (default)"
+    )
+    modes.add_argument(
+        "--write-lock",
+        default=None,
+        metavar="PATH",
+        help=(
+            "merge harness.yml into the managed index and exit (no GitHub "
+            "calls); path basename must be harness.lock.yml; commit it "
+            "through the normal PR cycle"
+        ),
+    )
+    parser.add_argument(
+        "--prune",
+        action="store_true",
+        help=(
+            "with --write-lock: drop lock entries no longer declared in "
+            "harness.yml and copies outside declared repos"
+        ),
     )
     parser.add_argument(
         "--report-to",
@@ -1634,7 +1790,62 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
         metavar="PATH",
         help="write value-free JSON report (default stdout)",
     )
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    if args.prune and args.write_lock is None:
+        parser.error("--prune requires --write-lock")
+    if args.write_lock is not None and args.report_to is not None:
+        parser.error("--write-lock cannot be combined with --report-to")
+    return args
+
+
+def _write_lock(
+    args: argparse.Namespace,
+    config: hc.HarnessConfig,
+    config_path: Path,
+) -> int:
+    """--write-lock: merge harness.yml в существующий lock и атомарно записать."""
+    out = Path(args.write_lock)
+    if out.name != LOCK_FILENAME:
+        print(
+            f"[reconcile] CONFIG --write-lock path must be named "
+            f"{LOCK_FILENAME}: {out}",
+            file=sys.stderr,
+        )
+        return 1
+    if args.lock is not None:
+        base_path: Path | None = Path(args.lock)
+    elif out.exists():
+        base_path = out
+    elif (config_path.parent / LOCK_FILENAME).exists():
+        base_path = config_path.parent / LOCK_FILENAME
+    else:
+        base_path = None
+    try:
+        existing = (
+            load_lock(base_path, required=args.lock is not None)
+            if base_path is not None
+            else None
+        )
+        if (
+            existing is not None
+            and existing.harness_schema != config.version
+            and not args.prune
+        ):
+            # Fail closed: merge со старой схемой неоднозначен; --prune
+            # разрешает явную полную перегенерацию.
+            raise hc.ConfigError(
+                ("harness_schema",),
+                "existing lock harness_schema "
+                f"{existing.harness_schema!r} != harness.yml version "
+                f"{config.version!r}; use --prune to regenerate",
+                filename=base_path.name,
+            )
+        write_lock_file(out, render_lock(config, existing, prune=args.prune))
+    except (hc.ConfigError, OSError) as exc:
+        print(f"[reconcile] CONFIG {exc}", file=sys.stderr)
+        return 1
+    print(f"[reconcile] lock written: {out}", file=sys.stderr)
+    return 0
 
 
 def main(
@@ -1649,19 +1860,31 @@ def main(
     path = Path(args.config)
     try:
         config, _checks = hc.load_and_validate(path, runtime_owner=args.owner)
-        if args.lock is not None:
-            lock = load_lock(Path(args.lock), required=True)
-        else:
-            lock = load_lock(path.parent / LOCK_FILENAME)
     except (hc.ConfigError, OSError) as exc:
         print(f"[reconcile] CONFIG {exc}", file=sys.stderr)
         return 1
 
     if args.write_lock is not None:
-        out = Path(args.write_lock)
-        out.write_text(render_lock(config), encoding="utf-8")
-        print(f"[reconcile] lock written: {out}", file=sys.stderr)
-        return 0
+        return _write_lock(args, config, path)
+
+    try:
+        if args.lock is not None:
+            lock = load_lock(Path(args.lock), required=True)
+        else:
+            lock = load_lock(path.parent / LOCK_FILENAME)
+        if lock is not None and lock.harness_schema != config.version:
+            # D3: сверка схемы ДО любых API-вызовов; mismatch = CONFIG
+            # во всех режимах (включая plan, где иначе был бы exit 0).
+            raise hc.ConfigError(
+                ("harness_schema",),
+                "lock harness_schema "
+                f"{lock.harness_schema!r} != harness.yml version "
+                f"{config.version!r}",
+                filename=LOCK_FILENAME,
+            )
+    except (hc.ConfigError, OSError) as exc:
+        print(f"[reconcile] CONFIG {exc}", file=sys.stderr)
+        return 1
 
     if command == "apply":
         ref = environ.get("GITHUB_REF", "")
