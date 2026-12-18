@@ -1330,19 +1330,34 @@ def dispatch_merger(
 
 
 def dispatch_producer(gh: Any, decision: Decision) -> dict[str, Any]:
-    """Ровно один workflow_dispatch trusted producer'а (не merger)."""
+    """Ровно один workflow_dispatch trusted producer'а (не merger).
+
+    Producer -- это verify-workflow САМОГО репозитория канала (mapping
+    ``PRODUCERS`` ключуется repository канала); запуск чужих workflow
+    запрещён: несовпадение репозитория -- fail-closed без dispatch'а.
+    """
     spec = decision.producer.spec if decision.producer is not None else None
     if spec is None:
         return {
             "dispatched": False,
             "reason": "producer mapping отсутствует",
         }
+    if spec.repository.casefold() != decision.repository.casefold():
+        raise MergeTrainError(
+            "producer repository не совпадает с repository канала: "
+            f"{spec.repository!r} != {decision.repository!r}"
+        )
     inputs = spec.inputs(decision.pr, decision.head_sha)
     if not all(isinstance(value, str) for value in inputs.values()):
         raise MergeTrainError("producer inputs обязаны быть строками")
     gh.post(
         f"/repos/{spec.repository}/actions/workflows/{spec.workflow}/dispatches",
         {"ref": spec.ref, "inputs": inputs},
+    )
+    print(
+        f"merge_train: dispatched producer {spec.workflow} for "
+        f"{decision.channel_id} @ {decision.head_sha}",
+        file=sys.stderr,
     )
     return {
         "dispatched": True,
