@@ -211,7 +211,11 @@ def _branch_policy_entry(
             f"contents API без base64 content (encoding={encoding or 'missing'})"
         )
     try:
-        raw = base64.b64decode(content, validate=True)
+        # GitHub отдаёт base64 с переводами строк (каждые ~60 символов):
+        # validate=True их отвергает, поэтому whitespace снимается явно,
+        # а прочие не-алфавитные символы по-прежнему fail-closed.
+        compact = "".join(content.split())
+        raw = base64.b64decode(compact, validate=True)
     except (binascii.Error, ValueError) as exc:
         raise MergeTrainError(f"contents API: невалидный base64: {exc}") from exc
     try:

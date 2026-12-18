@@ -643,6 +643,33 @@ class DispatchTest(MergeTrainTestCase):
         self.assertEqual(self.gh.posts, [])
         self.assertIn("policy ветки не читается", json.loads(stdout)["reason"])
 
+    def test_self_channel_wrapped_base64_is_decoded(self) -> None:
+        # GitHub отдаёт contents API base64 с переводами строк каждые ~60
+        # символов: строгий decode без снятия whitespace ломал self-канал.
+        policy = channel(
+            "manage-self",
+            repository=MANAGE_REPO,
+            pr=7,
+            head_ref="feat/policy-wave",
+            allowed_paths=("manual-dev-channels.yml",),
+        )
+        self.setup_channel(policy, file_names=["manual-dev-channels.yml"])
+        payload = contents_payload(policy_document(policy))
+        encoded = payload["content"]
+        payload["content"] = (
+            "\n".join(encoded[i:i + 60] for i in range(0, len(encoded), 60))
+            + "\n"
+        )
+        self.gh.on_get(
+            f"/repos/{MANAGE_REPO}/contents/manual-dev-channels.yml",
+            payload,
+        )
+        manifest = self.write_manifest(policy)
+        code, _, stderr = self.run_cli(self.base_argv(manifest) + ["--apply"])
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual(len(self.gh.posts), 1)
+        self.assertEqual(self.gh.posts[0][1]["ref"], "feat/policy-wave")
+
     def test_limit_caps_number_of_evaluated_channels(self) -> None:
         first = channel("aaa", pr=1)
         second = channel("bbb", pr=2, head_ref="manual/second")
