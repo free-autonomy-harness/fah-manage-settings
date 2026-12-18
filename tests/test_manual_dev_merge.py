@@ -6199,6 +6199,13 @@ class WorkflowTest(unittest.TestCase):
         self.assertTrue(inputs["channel_id"]["required"])
         self.assertTrue(inputs["expected_head_sha"]["required"])
 
+    def test_merge_job_timeout_covers_review_retry_budget(self) -> None:
+        doc = self._doc()
+        job = (doc.get("jobs") or {}).get("merge") or {}
+        # 2 попытки meta-review × 1500s budget + merge/read-back overhead
+        # физически не вмещаются в 45 минут.
+        self.assertEqual(job.get("timeout-minutes"), 120)
+
     def test_operator_gate_is_fail_closed(self) -> None:
         doc = self._doc()
         gate = self._step(doc, "Operator gate")
