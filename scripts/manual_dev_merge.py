@@ -85,6 +85,10 @@ CHANNEL_ID_RE = re.compile(r"^[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?$")
 REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 REF_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$")
+# Lane merger'а уходит в concurrency group workflow, поэтому разрешены только
+# безопасные символы; значение обязано указывать на repository канала.
+LANE_RE = re.compile(r"^[A-Za-z0-9._/-]+$")
+DEFAULT_LANE = "default"
 CHECK_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}$")
 
 IMMUNE_PATH_EXACT = frozenset({"manage-settings", "verify"})
@@ -179,6 +183,34 @@ def _validate_repo(raw: Any, *, field: str) -> str:
             f"{field}: repository должен принадлежать {OWNER}, got {value!r}"
         )
     return value
+
+
+def _normalize_lane(value: str) -> str:
+    """Casefold + схлопывание/срез слэшей: ``Owner//Repo/`` == ``owner/repo``."""
+    return re.sub(r"/+", "/", value.strip()).strip("/").casefold()
+
+
+def validate_lane(raw: Any, policy: ChannelPolicy) -> str:
+    """Fail-closed проверка lane против ``policy.repository``.
+
+    Один repository = одна последовательная полоса merger'а.  Пустой lane --
+    legacy ручной dispatch без lane: он попадает в общую группу ``default``.
+    Train всегда передаёт lane явно, поэтому пустое значение для него
+    недостижимо (см. merge_train).
+    """
+    lane = str(raw or "").strip()
+    if not lane:
+        return DEFAULT_LANE
+    if not LANE_RE.fullmatch(lane):
+        raise ManualDevMergeError(
+            f"lane {raw!r}: разрешены только символы [A-Za-z0-9._/-]"
+        )
+    if _normalize_lane(lane) != policy.repository.casefold():
+        raise ManualDevMergeError(
+            f"lane {lane!r} не совпадает с repository канала "
+            f"{policy.repository!r}: одна полоса = один repository (fail-closed)"
+        )
+    return lane
 
 
 def _validate_channel(channel_id: str, raw: Any) -> ChannelPolicy:
@@ -1103,8 +1135,12 @@ def merge_manual_dev_pr(
     pause_value: str | None,
     review_wait_seconds: float = DEFAULT_REVIEW_WAIT_SECONDS,
     poll_interval: float = DEFAULT_POLL_SECONDS,
+    lane: str = "",
 ) -> dict[str, Any]:
     """Выполнить полный fail-closed manual-channel merge."""
+    # Lane проверяется ДО любых GitHub-вызовов и мутаций: чужая полоса
+    # означала бы параллельный merge того же repository.
+    lane = validate_lane(lane, policy)
     if not policy.enabled:
         raise ManualDevMergeError(
             f"channel {policy.channel_id!r} disabled — merge запрещён"
@@ -1123,6 +1159,7 @@ def merge_manual_dev_pr(
         "channel_id": policy.channel_id,
         "repo": policy.repository,
         "pr": policy.pr,
+        "lane": lane,
         "expected_head_sha": expected_head_sha,
         "merged": False,
         "paused": False,
@@ -1367,12 +1404,21 @@ def main(argv: list[str] | None = None) -> int:
         default=DEFAULT_REVIEW_WAIT_SECONDS,
     )
     parser.add_argument("--poll-interval", type=float, default=DEFAULT_POLL_SECONDS)
+    parser.add_argument(
+        "--lane",
+        default="",
+        help=(
+            "полоса merger'а: owner/repo канала; пусто = legacy manual "
+            f"dispatch в общую группу {DEFAULT_LANE!r}"
+        ),
+    )
     parser.add_argument("--out", default="", help="JSON result path")
     args = parser.parse_args(argv)
 
     result: dict[str, Any] = {
         "mode": "manual-dev-merge",
         "channel_id": args.channel_id,
+        "lane": args.lane or DEFAULT_LANE,
         "expected_head_sha": args.expected_head_sha,
         "merged": False,
         "paused": False,
@@ -1410,6 +1456,7 @@ def main(argv: list[str] | None = None) -> int:
             pause_value=args.pause_value,
             review_wait_seconds=args.review_wait_seconds,
             poll_interval=args.poll_interval,
+            lane=args.lane,
         )
     except ManualDevMergeError as exc:
         result["merged"] = False

@@ -332,8 +332,15 @@ core (`vars` publish workflow). Если dispatch невозможен (нет
 замороженных dev-PR в leaf/work/core-репозиториях существует отдельный узкий
 контур. Он **не** является общим admin-merge и **не** обходом `kernel-merge`:
 
-- workflow имеет только `workflow_dispatch`; входы — ровно `channel_id` и
-  `expected_head_sha`;
+- workflow имеет только `workflow_dispatch`; входы — `channel_id`,
+  `expected_head_sha` и необязательный `lane` (полоса merger'а);
+- concurrency: один repository = одна последовательная полоса
+  (`manage-manual-dev-merge-<lane>`), разные repository идут параллельно;
+  пустой `lane` (legacy ручной запуск) попадает в общую группу `default`.
+  Полосы делят installation rate limit App'а и review streams (lease'ы
+  разрешают гонку), SubQ-ключ один — ёмкость полос не хардкодится;
+  `lane` обязан указывать на repository канала, иначе merge отклоняется
+  fail-closed до любых мутаций;
 - запускать может только actor из `vars.HARNESS_OPERATOR`;
 - repository, base ref, head ref, номер PR, native checks, issue-контекст и
   path-policy берутся только из `manual-dev-channels.yml`; неизвестное поле,
