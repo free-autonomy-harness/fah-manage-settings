@@ -452,6 +452,11 @@ class ManifestTest(unittest.TestCase):
         # fah-core-326) + self-76 → ровно 29 enabled.
         # P13 добавляет 4 канала волны 13 (fah-core-328, fah-verify-24,
         # fah-manage-settings-77, fah-verify-27) + self-79 → ровно 34 enabled.
+        # P14 выключает 14 merged-каналов (core-209, core-chronicle-v2,
+        # fah-work-41, fah-manage-settings-63/67/1, fah-verify-20,
+        # fah-core-317, core-207, core-264, fah-manage-settings-55,
+        # fah-core-326, fah-manage-settings-76, fah-manage-settings-79)
+        # и добавляет 29 каналов волны 14, затем self-82 → ровно 50 enabled.
         self.assertEqual(
             {cid for cid, p in POLICIES.items() if p.enabled},
             {
@@ -462,50 +467,64 @@ class ManifestTest(unittest.TestCase):
                 "core-282",
                 "fah-work-28",
                 "oauth-worker-tool-7",
-                # 5 still-open из policy#60 (остальные merged → P4/P9/P11 cleanup)
-                "core-209",
+                # 3 still-open из policy#60 (остальные merged → P4/P9/P11/P14 cleanup)
                 "core-265",
-                "core-chronicle-v2",
                 "fah-manage-settings-59",
-                # 2 still-open канала P2
-                "fah-work-41",
+                # 1 still-open канал P2
                 "fah-console-34",
                 # P3: shell-26/27/28, console-35 и verify-23 merged → P9 cleanup
                 "fah-verify-19",
                 "fah-work-22",
                 "fah-core-210",
-                # 2 still-open канала P4 (core-272 merged → P10 cleanup)
-                "fah-manage-settings-63",
-                "fah-manage-settings-1",
-                # 1 канал P6
-                "fah-verify-20",
-                # still-open каналы P8 (core-312/316 merged → P11 cleanup)
+                # still-open каналы P8 (core-312/316/317 merged → P11/P14 cleanup)
                 "fah-core-313",
-                "fah-core-317",
                 "fah-core-318",
                 # 1 still-open канал P9 (319/29/25 merged → P11 cleanup)
                 "fah-work-45",
-                # 1 канал P10 (work-49 и self-73 merged → P11 cleanup)
-                "fah-manage-settings-67",
-                # 4 канала P11
-                "core-207",
-                "core-264",
+                # 1 канал P11
                 "fah-docs-30",
-                "fah-manage-settings-55",
-                # 4 канала P12 (self-74 merged → P12 cleanup)
+                # 3 канала P12 (self-74, fah-core-326 merged → P12/P14 cleanup)
                 "fah-core-193",
                 "fah-work-50",
                 "fah-manage-settings-75",
-                "fah-core-326",
-                # self-76: this policy PR's self channel
-                "fah-manage-settings-76",
                 # 4 канала P13 wave 13
                 "fah-core-328",
                 "fah-verify-24",
                 "fah-manage-settings-77",
                 "fah-verify-27",
-                # self-79: this policy PR's self channel
-                "fah-manage-settings-79",
+                # self-79 выключен P14 (merged)
+                # 29 каналов P14 wave 14
+                "fah-verify-26",
+                "fah-verify-21",
+                "fah-verify-22",
+                "fah-work-43",
+                "fah-work-44",
+                "fah-work-46",
+                "fah-work-47",
+                "fah-work-48",
+                "fah-work-51",
+                "fah-work-52",
+                "fah-manage-settings-58",
+                "fah-manage-settings-78",
+                "fah-console-38",
+                "fah-console-41",
+                "fah-connection-8",
+                "fah-connection-9",
+                "fah-shell-32",
+                "fah-shell-33",
+                "fah-shell-34",
+                "fah-shell-35",
+                "fah-shell-36",
+                "fah-manage-settings-80",
+                "fah-manage-settings-81",
+                "fah-work-53",
+                "fah-work-54",
+                "fah-verify-12",
+                "fah-core-269",
+                "fah-core-271",
+                "fah-core-309",
+                # self-82: this policy PR's self channel
+                "fah-manage-settings-82",
             },
         )
 
@@ -780,11 +799,44 @@ class ManifestTest(unittest.TestCase):
                 "fah-verify-24",
                 "fah-manage-settings-77",
                 "fah-verify-27",
+                # self-79 disabled in P14 (merged), kept for audit
                 "fah-manage-settings-79",
+                # P14 wave 14
+                "fah-verify-26",
+                "fah-verify-21",
+                "fah-verify-22",
+                "fah-work-43",
+                "fah-work-44",
+                "fah-work-46",
+                "fah-work-47",
+                "fah-work-48",
+                "fah-work-51",
+                "fah-work-52",
+                "fah-manage-settings-58",
+                "fah-manage-settings-78",
+                "fah-console-38",
+                "fah-console-41",
+                "fah-connection-8",
+                "fah-connection-9",
+                "fah-shell-32",
+                "fah-shell-33",
+                "fah-shell-34",
+                "fah-shell-35",
+                "fah-shell-36",
+                "fah-manage-settings-80",
+                "fah-manage-settings-81",
+                "fah-work-53",
+                "fah-work-54",
+                "fah-verify-12",
+                "fah-core-269",
+                "fah-core-271",
+                "fah-core-309",
+                # self-82: this policy PR's self channel
+                "fah-manage-settings-82",
             },
         )
-        self.assertEqual(len(POLICIES), 262)
-        self.assertEqual(sum(1 for policy in POLICIES.values() if policy.enabled), 34)
+        self.assertEqual(len(POLICIES), 292)
+        self.assertEqual(sum(1 for policy in POLICIES.values() if policy.enabled), 50)
         # P4 cleanup: merged-enabled channels are audit records now.
         for merged_channel in (
             "core-197",
@@ -4160,7 +4212,8 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual(len(verify_17.allowed_paths or ()), 2)
 
         verify_20 = POLICIES["fah-verify-20"]
-        self.assertTrue(verify_20.enabled)
+        # PR merged; P14 cleanup keeps it as an audit record.
+        self.assertFalse(verify_20.enabled)
         self.assertEqual(verify_20.repository, "free-autonomy-harness/fah-verify")
         self.assertEqual(verify_20.base_ref, "main")
         self.assertEqual(verify_20.head_ref, "feat/review-streams")
@@ -4314,7 +4367,8 @@ class ManifestTest(unittest.TestCase):
         # merged: paths are the exact Files API set on head 9dbb3bfa (19
         # files; the stacked-squash union A-files are removed by P11).
         core_317 = POLICIES["fah-core-317"]
-        self.assertTrue(core_317.enabled)
+        # PR merged; P14 cleanup keeps it as an audit record.
+        self.assertFalse(core_317.enabled)
         self.assertEqual(core_317.repository, "free-autonomy-harness/fah-core")
         self.assertEqual(core_317.base_ref, "main")
         self.assertEqual(core_317.head_ref, "feat/298-split-b")
@@ -4729,7 +4783,8 @@ class ManifestTest(unittest.TestCase):
 
         # P10 wave 10: live open PRs re-read from pulls/files/check-runs.
         manage_67 = POLICIES["fah-manage-settings-67"]
-        self.assertTrue(manage_67.enabled)
+        # PR merged; P14 cleanup keeps it as an audit record.
+        self.assertFalse(manage_67.enabled)
         self.assertEqual(
             manage_67.repository, "free-autonomy-harness/fah-manage-settings"
         )
@@ -4785,7 +4840,8 @@ class ManifestTest(unittest.TestCase):
 
         # P11 wave 11: live open PRs re-read from pulls/files/check-runs.
         core_207 = POLICIES["core-207"]
-        self.assertTrue(core_207.enabled)
+        # PR merged; P14 cleanup keeps it as an audit record.
+        self.assertFalse(core_207.enabled)
         self.assertEqual(core_207.repository, "free-autonomy-harness/fah-core")
         self.assertEqual(core_207.base_ref, "main")
         self.assertEqual(core_207.head_ref, "feat/bench-manifest-schema")
@@ -4800,7 +4856,8 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual(len(core_207.allowed_paths or ()), 2)
 
         core_264 = POLICIES["core-264"]
-        self.assertTrue(core_264.enabled)
+        # PR merged; P14 cleanup keeps it as an audit record.
+        self.assertFalse(core_264.enabled)
         self.assertEqual(core_264.repository, "free-autonomy-harness/fah-core")
         self.assertEqual(core_264.base_ref, "main")
         self.assertEqual(core_264.head_ref, "feat/ab-quality-score2")
@@ -4835,7 +4892,8 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual(len(docs_30.allowed_paths or ()), 1)
 
         manage_55 = POLICIES["fah-manage-settings-55"]
-        self.assertTrue(manage_55.enabled)
+        # PR merged; P14 cleanup keeps it as an audit record.
+        self.assertFalse(manage_55.enabled)
         self.assertEqual(
             manage_55.repository, "free-autonomy-harness/fah-manage-settings"
         )
@@ -4927,7 +4985,8 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual(len(manage_75.allowed_paths or ()), 2)
 
         core_326 = POLICIES["fah-core-326"]
-        self.assertTrue(core_326.enabled)
+        # PR merged; P14 cleanup keeps it as an audit record.
+        self.assertFalse(core_326.enabled)
         self.assertEqual(core_326.repository, "free-autonomy-harness/fah-core")
         self.assertEqual(core_326.base_ref, "main")
         self.assertEqual(core_326.head_ref, "fix/dispatch-unlabelled-intake")
@@ -4947,7 +5006,8 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual(len(core_326.allowed_paths or ()), 4)
 
         policy_self76 = POLICIES["fah-manage-settings-76"]
-        self.assertTrue(policy_self76.enabled)
+        # PR merged; P14 cleanup keeps it as an audit record.
+        self.assertFalse(policy_self76.enabled)
         self.assertEqual(
             policy_self76.repository, "free-autonomy-harness/fah-manage-settings"
         )
