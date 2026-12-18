@@ -1438,6 +1438,25 @@ class ProducerTest(MergeTrainTestCase):
             spec.inputs(318, HEAD_SHA), {"pr": "318", "head_sha": HEAD_SHA}
         )
 
+    def test_producers_are_only_trusted_verify_workflows(self) -> None:
+        # Единственная дополнительная мутация train'а -- dispatch producer'а;
+        # маппинг обязан указывать только trusted verify-workflow'ы (никаких
+        # merge- или admin-workflow'ов в других репозиториях).
+        allowed = {"verify-pr.yml", "verify.yml"}
+        self.assertTrue(mt.PRODUCERS)
+        for repo, spec in mt.PRODUCERS.items():
+            if spec is None:
+                continue
+            self.assertIn(spec.workflow, allowed, msg=repo)
+            self.assertTrue(spec.produced_statuses, msg=repo)
+            self.assertTrue(
+                all(
+                    status in ("harness/verify", "external/verify")
+                    for status in spec.produced_statuses
+                ),
+                msg=repo,
+            )
+
 
 # --------------------------------------------------- raw artifact download
 class RawArtifactDownloadTest(unittest.TestCase):
