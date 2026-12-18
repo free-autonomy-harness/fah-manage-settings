@@ -19,7 +19,9 @@
 |---|---|
 | `settings.yml` | источник истины для `manage / settings`: защита веток, discovery, targets, Pages |
 | `harness.yml` | декларативный конфиг GitHub Actions Variables инфра-репо (единственный владелец variables-слоя) |
+| `fah.config.yml` | декларативные провайдеры ключей: имена, диапазоны суффиксов и `limit` на ключ (без значений) |
 | `scripts/harness_config.py` | строгий YAML-loader + валидатор + CLI для `harness.yml` (без сети) |
+| `scripts/key_inventory.py` | динамический inventory имён ключей и числа слотов из окружения + `fah.config.yml` (значения не печатает) |
 | `scripts/reconcile.py` | reconcile GitHub Actions Variables из `harness.yml` (plan/apply/verify) + drift-отчёт одним комментарием |
 | `bootstrap/app-manifest.yml` | **единственный файл-источник прав** Admin App `free-autonomy-harness-settings` |
 | `bootstrap/manifest_url.py` | печатает одноразовую ссылку создания App по манифесту |
@@ -92,6 +94,18 @@ python3 scripts/harness_config.py harness.yml --owner free-autonomy-harness \
 
 Exit 0 — валидно, 1 — CONFIG. `--strict` делает SKIP cross-check'а ошибкой.
 Ошибки печатают YAML-путь и правило, но никогда значение переменной.
+
+Inventory имён ключей и число слотов не хранятся в `harness.yml` вручную:
+`scripts/key_inventory.py` перечисляет фактически настроенные имена
+(`NVIDIA_API_KEY` + `_1.._16`, `SUBQ_API_KEY` + `_2.._16`) и суммирует
+декларативные `providers.<name>.limit` из `fah.config.yml`. Значения ключей
+не читаются в вывод и не печатаются. Пустой набор ключей сохраняет прежний
+коридор `HARNESS_KEY_SLOTS` (иначе 1).
+
+```bash
+python3 scripts/key_inventory.py          # имена ключей и слоты
+python3 scripts/key_inventory.py --json   # value-free JSON
+```
 
 ## Что делает `manage / settings`
 

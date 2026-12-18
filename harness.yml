@@ -41,18 +41,17 @@ variables:
     value: "{owner}/{repos.manage}"
     scope: repo
     repos: [core]
-  # 1 ключ = 1 слот (HARNESS_KEY_SLOTS + *_API_KEY_1..N); ключи живут
-  # в secrets, это только счётчик.
-  HARNESS_KEY_SLOTS:
-    value: "1"
-    scope: repo
-    repos: [work]
+  # Ключи и слоты вручную здесь не считаются: inventory имён и число слотов
+  # даёт scripts/key_inventory.py из фактически настроенных ключей окружения
+  # (NVIDIA_API_KEY + _1.._16, SUBQ_API_KEY + _2.._16) и декларативных
+  # лимитов fah.config.yml (providers.<name>.limit). Константу
+  # HARNESS_KEY_SLOTS не держим.
 
 # Вне harness.yml: только имена/описания, никогда значения. Reconcile
-# никогда не читает secrets API.
+# никогда не читает secrets API. Inventory имён ключей динамический
+# (scripts/key_inventory.py + fah.config.yml) — статический список не
+# дублируем.
 impure:
-  secrets:
-    - NVIDIA_API_KEY_1
   manual_actions:
     - "owner deploys oauth-worker-tool (wrangler deploy)"
     - "owner rotates provider keys in GitHub secrets"
