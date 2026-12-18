@@ -36,16 +36,21 @@ dispatch'и бессмысленны и опасны, поэтому train са�
 6. нет cached reject meta-review на exact SHA; ``unavailable`` допускает
    не более одного автоматического повтора на SHA (лимит
    ``MAX_UNAVAILABLE_RETRIES`` check run'ов unavailable);
-7. нет active (queued/in_progress) run'а ``manual-dev-merge``;
-8. по истории runs с этим ``expected_head_sha`` нет уже merged/success
+7. required producer commit-statuses (``harness/verify``/``external/verify``,
+   которые реально требует live branch protection) на exact SHA в success;
+   missing при известном mapping -- dispatch producer'а вместо merger'а,
+   pending/failure -- skip, mapping None -- честный skip с причиной;
+8. нет active (queued/in_progress) run'а ``manual-dev-merge``;
+9. по истории runs с этим ``expected_head_sha`` нет уже merged/success
    dispatch'а и нет нерассмотренного failure; повтор разрешён только после
-   unavailable в пределах лимита;
-9. actor, которым будет запущен merger, допускается его operator gate
-   (``HARNESS_OPERATOR``), иначе apply отказывается до dispatch'а.
+   unavailable или одного failure до meta-review в пределах лимита;
+10. actor, которым будет запущен merger, допускается его operator gate
+    (``HARNESS_OPERATOR``), иначе apply отказывается до dispatch'а.
 
-Никаких direct merge/force/самодельных check-run'ов: единственная
-мутирующая операция -- ``POST .../actions/workflows/manual-dev-merge.yml/
-dispatches``.
+Никаких direct merge/force/самодельных check-run'ов: мутирующие операции --
+``POST .../manual-dev-merge.yml/dispatches`` и (только когда required
+producer-статуса нет) ``POST <repo>/actions/workflows/<producer>/dispatches``.
+За прогон выполняется ровно один dispatch: либо producer, либо merger.
 """
 from __future__ import annotations
 
@@ -56,9 +61,10 @@ import os
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import zipfile
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
@@ -79,6 +85,11 @@ TRAIN_WORKFLOW_NAME = "manage / merge-train"
 POLICY_FILE = "manual-dev-channels.yml"
 RESULT_ARTIFACT = "manual-dev-merge-result"
 
+# Commit-status contexts, которые ставит trusted producer, а не native CI.
+# Только они участвуют в producer-гейте; native check runs (test/verify/...)
+# проверяет сам merger.
+PRODUCER_STATUS_NAMES = frozenset({"harness/verify", "external/verify"})
+
 ACTIVE_STATUSES = frozenset(
     {"queued", "in_progress", "waiting", "pending", "requested"}
 )
@@ -87,6 +98,11 @@ ACTIVE_STATUSES = frozenset(
 # ровно один повтор после unavailable; два unavailable run'а означают, что
 # этот лимит уже исчерпан, и новый dispatch ничего не изменит.
 MAX_UNAVAILABLE_RETRIES = 2
+# Один повтор после failure, который merger поставил ДО dispatch'а meta-review
+# (например blocked из-за отсутствующего producer-статуса). После producer
+# success ситуация изменилась, поэтому слепой запрет повтора запер бы PR
+# навсегда; больше одного повтора не даём, чтобы не крутить цикл.
+MAX_PRE_REVIEW_RETRIES = 1
 MAX_RUN_PAGES = 10
 DEFAULT_RUN_HISTORY = 30
 DEFAULT_WAIT_TIMEOUT = 1800.0
@@ -123,6 +139,82 @@ def dispatch_ref(policy: mdm.ChannelPolicy) -> str:
     if is_self_channel(policy):
         return policy.head_ref
     return policy.base_ref
+
+
+# ---------------------------------------------------------------- producers
+@dataclass(frozen=True)
+class ProducerSpec:
+    """Как запустить trusted producer commit-status'ов для репозитория.
+
+    ``produced_statuses`` -- контексты, которые ставит именно этот workflow
+    (или его downstream), а не native CI. ``inputs`` получает номер PR и exact
+    head SHA и возвращает workflow_dispatch inputs строками.
+    """
+
+    repository: str
+    workflow: str
+    ref: str
+    produced_statuses: tuple[str, ...]
+    inputs: Callable[[int, str], dict[str, str]]
+    note: str = ""
+
+
+def _fah_core_producer_inputs(pr: int, head_sha: str) -> dict[str, str]:
+    return {"pr": str(pr), "head_sha": head_sha}
+
+
+def _fah_verify_producer_inputs(pr: int, head_sha: str) -> dict[str, str]:
+    # external / verify (verify.yml): ref-режим проверяет уже запушенный
+    # commit по SHA; target_repo -- проверяемый репозиторий (self-verify
+    # в PR использует target=core, target_repo=github.repository).
+    del pr  # verify.yml не принимает номер PR
+    return {
+        "mode": "ref",
+        "target": "core",
+        "target_repo": "free-autonomy-harness/fah-verify",
+        "head_sha": head_sha,
+    }
+
+
+# Live survey 2026-12-18 (workflow_dispatch + commit status producer):
+#   * fah-core     -- core / verify-pr (verify-pr.yml) ставит harness/verify
+#                     и запускает external/verify через fah-verify;
+#   * fah-verify   -- external / verify (verify.yml) ставит только
+#                     external/verify; workflow'а, который ставит
+#                     harness/verify, в fah-verify нет;
+#   * fah-work/fah-shell/fah-console/fah-connection/fah-manage-settings/
+#     fah-docs/oauth-worker-tool -- workflow_dispatch workflow'а, который
+#     постит harness/verify, не найдено: mapping None, train это логирует
+#     и не выдумывает producer.
+PRODUCERS: dict[str, ProducerSpec | None] = {
+    "free-autonomy-harness/fah-core": ProducerSpec(
+        repository="free-autonomy-harness/fah-core",
+        workflow="verify-pr.yml",
+        ref="main",
+        produced_statuses=("harness/verify", "external/verify"),
+        inputs=_fah_core_producer_inputs,
+        note="core / verify-pr: trusted harness/verify + external verify dispatch",
+    ),
+    "free-autonomy-harness/fah-verify": ProducerSpec(
+        repository="free-autonomy-harness/fah-verify",
+        workflow="verify.yml",
+        ref="main",
+        produced_statuses=("external/verify",),
+        inputs=_fah_verify_producer_inputs,
+        note="external / verify: ставит external/verify, harness/verify не производит",
+    ),
+    "free-autonomy-harness/fah-work": None,
+    "free-autonomy-harness/fah-shell": None,
+    "free-autonomy-harness/fah-console": None,
+    "free-autonomy-harness/fah-connection": None,
+    "free-autonomy-harness/fah-manage-settings": None,
+    "free-autonomy-harness/fah-docs": None,
+    "free-autonomy-harness/oauth-worker-tool": None,
+}
+
+
+def producer_spec(repository: str) -> ProducerSpec | None:
+    return PRODUCERS.get(repository)
 
 
 # -------------------------------------------------------------------- event
@@ -249,6 +341,7 @@ class DispatchRecord:
     conclusion: str
     head_sha: str
     merged: bool
+    meta_review_dispatched: bool = False
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -368,6 +461,9 @@ class RunHistory:
                     conclusion=str(run.get("conclusion") or ""),
                     head_sha=head_sha,
                     merged=bool(result.get("merged")),
+                    meta_review_dispatched=bool(
+                        result.get("meta_review_dispatched")
+                    ),
                 )
             )
         self._records = records
@@ -474,23 +570,226 @@ def classify_meta_review(
     )
 
 
+# ----------------------------------------------------------------- producer
+@dataclass(frozen=True)
+class ProducerState:
+    kind: str  # ready | missing | pending | failure | no_mapping
+    reason: str
+    spec: ProducerSpec | None = None
+    required: tuple[str, ...] = ()
+    statuses: dict[str, str] = field(default_factory=dict)
+
+
+def required_status_contexts(
+    gh: Any,
+    policy: mdm.ChannelPolicy,
+    cache: dict[tuple[str, str], tuple[str, ...] | None],
+) -> tuple[str, ...] | None:
+    """Required status contexts из live branch protection (кэш на прогон).
+
+    404 = ветка без protection -> пусто; 403/прочие ошибки = неизвестно
+    (None), тогда используется declared mapping. Native check names тоже
+    попадают в contexts, но producer-гейт берёт только
+    ``PRODUCER_STATUS_NAMES``.
+    """
+    key = (policy.repository, policy.base_ref)
+    if key in cache:
+        return cache[key]
+    quoted = urllib.parse.quote(policy.base_ref, safe="")
+    contexts: tuple[str, ...] | None
+    try:
+        data = gh.get(
+            f"/repos/{policy.repository}/branches/{quoted}"
+            "/protection/required_status_checks"
+        )
+    except GitHubError as exc:
+        if exc.status == 404:
+            contexts = ()
+        elif exc.status in (401, 403):
+            contexts = None
+        else:
+            raise
+    else:
+        if isinstance(data, dict):
+            raw = data.get("contexts") or []
+            contexts = tuple(
+                str(item) for item in raw if isinstance(item, str) and item
+            )
+        else:
+            contexts = None
+    cache[key] = contexts
+    return contexts
+
+
+def latest_status_contexts(gh: Any, repository: str, head_sha: str) -> dict[str, str]:
+    """Последний state каждого commit-status context на exact SHA."""
+    data = gh.get(
+        f"/repos/{repository}/commits/{head_sha}/statuses?per_page=100"
+    ) or []
+    if not isinstance(data, list):
+        raise MergeTrainError("GitHub вернул неожиданный payload commit statuses")
+    latest: dict[str, str] = {}
+    for item in data:  # API отдаёт новые первыми
+        if not isinstance(item, dict):
+            continue
+        context = str(item.get("context") or "")
+        if context and context not in latest:
+            latest[context] = str(item.get("state") or "")
+    return latest
+
+
+def active_producer_run(
+    gh: Any, spec: ProducerSpec, policy: mdm.ChannelPolicy, head_sha: str
+) -> dict[str, Any] | None:
+    """Активный run producer'а, который можно привязать к этому PR/SHA.
+
+    Producer диспатчится в main (как verify-pr), поэтому run.head_sha там --
+    SHA main, а не head PR. Точная привязка возможна только когда run
+    запущен на ветке PR (head_branch/head_sha); иначе pending-статус на PR
+    остаётся главным идемпотентным признаком.
+    """
+    try:
+        runs = list_workflow_runs(
+            gh, spec.repository, spec.workflow, max_runs=20
+        )
+    except (GitHubError, MergeTrainError):
+        return None
+    for run in runs:
+        if str(run.get("status") or "") not in ACTIVE_STATUSES:
+            continue
+        if str(run.get("head_sha") or "") == head_sha:
+            return run
+        if str(run.get("head_branch") or "") == policy.head_ref:
+            return run
+    return None
+
+
+def producer_state(
+    gh: Any,
+    policy: mdm.ChannelPolicy,
+    head_sha: str,
+    *,
+    protection_cache: dict[tuple[str, str], tuple[str, ...] | None],
+) -> ProducerState:
+    """Проверить required producer-statuses на exact head SHA.
+
+    Источник required contexts -- live branch protection; если она
+    недоступна, используется declared mapping. Pending/failure блокируют,
+    missing при известном mapping требует dispatch producer'а, missing без
+    mapping -- честный skip.
+    """
+    spec = producer_spec(policy.repository)
+    contexts = required_status_contexts(gh, policy, protection_cache)
+    if contexts is None:
+        contexts = spec.produced_statuses if spec is not None else ()
+        source = "producer-declared (branch protection unavailable)"
+    else:
+        source = "branch protection"
+    needed = tuple(context for context in contexts if context in PRODUCER_STATUS_NAMES)
+    if not needed:
+        return ProducerState(
+            kind="ready",
+            reason=f"required producer-statuses нет ({source})",
+            spec=spec,
+        )
+    statuses = latest_status_contexts(gh, policy.repository, head_sha)
+    states = {context: statuses.get(context, "missing") for context in needed}
+    failing = [c for c, state in states.items() if state in ("failure", "error")]
+    if failing:
+        return ProducerState(
+            kind="failure",
+            reason=f"{source}: {', '.join(failing)} = failure",
+            spec=spec,
+            required=needed,
+            statuses=states,
+        )
+    pending = [c for c, state in states.items() if state == "pending"]
+    if pending:
+        return ProducerState(
+            kind="pending",
+            reason=f"{source}: {', '.join(pending)} = pending",
+            spec=spec,
+            required=needed,
+            statuses=states,
+        )
+    missing = [c for c, state in states.items() if state == "missing"]
+    if missing:
+        if spec is None:
+            return ProducerState(
+                kind="no_mapping",
+                reason=(
+                    f"{source}: required status {', '.join(missing)} отсутствует, "
+                    f"producer для {policy.repository} неизвестен"
+                ),
+                required=needed,
+                statuses=states,
+            )
+        unproduced = [c for c in missing if c not in spec.produced_statuses]
+        if unproduced:
+            return ProducerState(
+                kind="no_mapping",
+                reason=(
+                    f"{source}: {', '.join(unproduced)} не производится "
+                    f"mapping'ом {spec.workflow}"
+                ),
+                spec=spec,
+                required=needed,
+                statuses=states,
+            )
+        active = active_producer_run(gh, spec, policy, head_sha)
+        if active is not None:
+            return ProducerState(
+                kind="pending",
+                reason=(
+                    f"producer run {_run_int_id(active)} уже active "
+                    f"({active.get('status')})"
+                ),
+                spec=spec,
+                required=needed,
+                statuses=states,
+            )
+        return ProducerState(
+            kind="missing",
+            reason=(
+                f"{source}: {', '.join(missing)} отсутствует -- нужен dispatch "
+                f"{spec.workflow}"
+            ),
+            spec=spec,
+            required=needed,
+            statuses=states,
+        )
+    return ProducerState(
+        kind="ready",
+        reason=f"{source}: {', '.join(needed)} success",
+        spec=spec,
+        required=needed,
+        statuses=states,
+    )
+
+
 # ----------------------------------------------------------------- decision
 @dataclass
 class Decision:
     channel_id: str
-    action: str  # dispatch | skip
+    action: str  # dispatch_merger | dispatch_producer | skip
     reason: str
     repository: str = ""
     pr: int = 0
     head_sha: str = ""
     dispatch_ref: str = ""
+    producer: ProducerState | None = None
 
     @property
     def dispatch(self) -> bool:
-        return self.action == "dispatch"
+        """True, когда диспатчится merger (обратная совместимость плана)."""
+        return self.action == "dispatch_merger"
+
+    @property
+    def dispatches(self) -> bool:
+        return self.action in ("dispatch_merger", "dispatch_producer")
 
     def as_dict(self) -> dict[str, Any]:
-        return {
+        data: dict[str, Any] = {
             "channel_id": self.channel_id,
             "action": self.action,
             "reason": self.reason,
@@ -499,10 +798,27 @@ class Decision:
             "head_sha": self.head_sha,
             "dispatch_ref": self.dispatch_ref,
         }
+        if self.producer is not None:
+            data["producer"] = {
+                "kind": self.producer.kind,
+                "reason": self.producer.reason,
+                "workflow": (
+                    self.producer.spec.workflow
+                    if self.producer.spec is not None
+                    else None
+                ),
+                "required": list(self.producer.required),
+                "statuses": dict(self.producer.statuses),
+            }
+        return data
 
 
 def _skip(
-    policy: mdm.ChannelPolicy, reason: str, head_sha: str = ""
+    policy: mdm.ChannelPolicy,
+    reason: str,
+    head_sha: str = "",
+    *,
+    producer: ProducerState | None = None,
 ) -> Decision:
     return Decision(
         channel_id=policy.channel_id,
@@ -511,6 +827,7 @@ def _skip(
         repository=policy.repository,
         pr=policy.pr,
         head_sha=head_sha,
+        producer=producer,
     )
 
 
@@ -523,6 +840,7 @@ def evaluate_channel(
     pause_value: str | None,
     history: RunHistory,
     exclude_head_sha: str = "",
+    protection_cache: dict[tuple[str, str], tuple[str, ...] | None] | None = None,
 ) -> Decision:
     """Решить, готов ли канал; ничего не мутирует."""
     try:
@@ -596,6 +914,31 @@ def evaluate_channel(
             head_sha,
         )
 
+    if protection_cache is None:
+        protection_cache = {}
+    producer = producer_state(
+        gh, policy, head_sha, protection_cache=protection_cache
+    )
+    if producer.kind == "failure":
+        return _skip(policy, f"producer: {producer.reason}", head_sha, producer=producer)
+    if producer.kind == "pending":
+        return _skip(policy, f"producer: {producer.reason}", head_sha, producer=producer)
+    if producer.kind == "no_mapping":
+        return _skip(policy, f"producer: {producer.reason}", head_sha, producer=producer)
+    if producer.kind == "missing":
+        return Decision(
+            channel_id=policy.channel_id,
+            action="dispatch_producer",
+            reason=f"producer: {producer.reason}; merger в этом прогоне не диспатчится",
+            repository=policy.repository,
+            pr=policy.pr,
+            head_sha=head_sha,
+            dispatch_ref=(
+                producer.spec.ref if producer.spec is not None else ""
+            ),
+            producer=producer,
+        )
+
     previous = history.for_sha(head_sha)
     active = [
         record for record in previous if record.status in ACTIVE_STATUSES
@@ -613,31 +956,49 @@ def evaluate_channel(
             f"SHA уже смержен merger run {merged[0].run_id}",
             head_sha,
         )
-    retry_after_unavailable = False
+    retry_note = ""
     if previous:
         latest = max(previous, key=lambda record: record.run_id)
         if latest.conclusion == "failure":
             if review.kind == "unavailable":
-                retry_after_unavailable = True
+                retry_note = "; повтор после meta-review unavailable (в пределах лимита)"
             else:
-                return _skip(
-                    policy,
-                    f"предыдущий dispatch (run {latest.run_id}) на этот SHA "
-                    "завершился failure; без нового SHA не повторяем",
-                    head_sha,
-                )
+                pre_review_failures = [
+                    record
+                    for record in previous
+                    if record.conclusion == "failure"
+                    and not record.meta_review_dispatched
+                ]
+                if (
+                    not latest.meta_review_dispatched
+                    and len(pre_review_failures) <= MAX_PRE_REVIEW_RETRIES
+                ):
+                    # Merger упал ДО dispatch'а meta-review (например blocked
+                    # без producer-статуса). Train только что перепроверил все
+                    # pre-review гейты, поэтому один повтор допустим.
+                    retry_note = (
+                        "; один повтор после failure до meta-review "
+                        f"(run {latest.run_id})"
+                    )
+                else:
+                    return _skip(
+                        policy,
+                        f"предыдущий dispatch (run {latest.run_id}) на этот SHA "
+                        "завершился failure; без нового SHA не повторяем",
+                        head_sha,
+                    )
 
     reason = "готов: PR open/non-draft, refs/SHA exact, files=allowed_paths, native success"
-    if retry_after_unavailable:
-        reason += "; повтор после meta-review unavailable (в пределах лимита)"
+    reason += retry_note
     return Decision(
         channel_id=policy.channel_id,
-        action="dispatch",
+        action="dispatch_merger",
         reason=reason,
         repository=policy.repository,
         pr=policy.pr,
         head_sha=head_sha,
         dispatch_ref=dispatch_ref(policy),
+        producer=producer,
     )
 
 
@@ -672,9 +1033,37 @@ def dispatch_merger(
     )
     return {
         "dispatched": True,
+        "kind": "merger",
         "channel_id": decision.channel_id,
         "head_sha": decision.head_sha,
         "ref": decision.dispatch_ref,
+    }
+
+
+def dispatch_producer(gh: Any, decision: Decision) -> dict[str, Any]:
+    """Ровно один workflow_dispatch trusted producer'а (не merger)."""
+    spec = decision.producer.spec if decision.producer is not None else None
+    if spec is None:
+        return {
+            "dispatched": False,
+            "reason": "producer mapping отсутствует",
+        }
+    inputs = spec.inputs(decision.pr, decision.head_sha)
+    if not all(isinstance(value, str) for value in inputs.values()):
+        raise MergeTrainError("producer inputs обязаны быть строками")
+    gh.post(
+        f"/repos/{spec.repository}/actions/workflows/{spec.workflow}/dispatches",
+        {"ref": spec.ref, "inputs": inputs},
+    )
+    return {
+        "dispatched": True,
+        "kind": "producer",
+        "repository": spec.repository,
+        "workflow": spec.workflow,
+        "ref": spec.ref,
+        "channel_id": decision.channel_id,
+        "head_sha": decision.head_sha,
+        "inputs": inputs,
     }
 
 
@@ -875,6 +1264,7 @@ def run_train(
     channel_ids = sorted(channels)
     if args.limit > 0:
         channel_ids = channel_ids[: args.limit]
+    protection_cache: dict[tuple[str, str], tuple[str, ...] | None] = {}
     decisions: list[Decision] = []
     chosen: Decision | None = None
     for channel_id in channel_ids:
@@ -886,9 +1276,10 @@ def run_train(
             pause_value=pause_value,
             history=history,
             exclude_head_sha=plan["exclude_head_sha"],
+            protection_cache=protection_cache,
         )
         decisions.append(decision)
-        if decision.dispatch and chosen is None:
+        if decision.dispatches and chosen is None:
             chosen = decision
             if mode == "apply":
                 break
@@ -896,10 +1287,21 @@ def run_train(
     plan["ready"] = [
         decision.channel_id for decision in decisions if decision.dispatch
     ]
+    plan["producer_ready"] = [
+        decision.channel_id
+        for decision in decisions
+        if decision.action == "dispatch_producer"
+    ]
 
     if chosen is None or mode != "apply":
         emit()
         return 0
+
+    if chosen.action == "dispatch_producer":
+        dispatched = dispatch_producer(gh, chosen)
+        plan["dispatched"] = dispatched
+        emit()
+        return 0 if dispatched.get("dispatched") else 1
 
     before = set()
     for run in list_workflow_runs(gh, args.repo, MERGER_WORKFLOW_FILE, max_runs=10):

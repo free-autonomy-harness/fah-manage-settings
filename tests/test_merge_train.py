@@ -340,6 +340,7 @@ class MergeTrainTestCase(unittest.TestCase):
         conclusion: str = "failure",
         merged: bool = False,
         status: str = "completed",
+        meta_review_dispatched: bool = True,
     ) -> None:
         artifact_url = (
             f"https://api.github.com/repos/{MANAGE_REPO}/actions/artifacts/{run_id}/zip"
@@ -357,7 +358,11 @@ class MergeTrainTestCase(unittest.TestCase):
             },
         )
         self.gh.downloads[artifact_url] = artifact_zip(
-            {"expected_head_sha": sha, "merged": merged}
+            {
+                "expected_head_sha": sha,
+                "merged": merged,
+                "meta_review_dispatched": meta_review_dispatched,
+            }
         )
         runs = self._runs_payload()
         runs.append(
@@ -625,6 +630,32 @@ class IdempotencyTest(MergeTrainTestCase):
         self.assertFalse(decision.dispatch)
         self.assertIn("завершился failure", decision.reason)
 
+    def test_pre_review_failure_allows_single_retry(self) -> None:
+        policy = channel()
+        self.setup_channel(policy)
+        self.add_run(
+            904,
+            HEAD_SHA,
+            conclusion="failure",
+            meta_review_dispatched=False,
+        )
+        decision = self.evaluate(policy, runs=self._runs_payload())
+        self.assertTrue(decision.dispatch)
+        self.assertIn("один повтор", decision.reason)
+
+    def test_two_pre_review_failures_block(self) -> None:
+        policy = channel()
+        self.setup_channel(policy)
+        self.add_run(
+            904, HEAD_SHA, conclusion="failure", meta_review_dispatched=False
+        )
+        self.add_run(
+            905, HEAD_SHA, conclusion="failure", meta_review_dispatched=False
+        )
+        decision = self.evaluate(policy, runs=self._runs_payload())
+        self.assertFalse(decision.dispatch)
+        self.assertIn("завершился failure", decision.reason)
+
     def test_existing_merged_run_for_sha_blocks_retry(self) -> None:
         policy = channel()
         self.setup_channel(policy)
@@ -759,6 +790,210 @@ class EventModeTest(MergeTrainTestCase):
         self.assertEqual(code, 0)
         self.assertEqual(self.gh.posts, [])
         self.assertIn("WARNING", stderr)
+
+
+# ---------------------------------------------------------------- producers
+class ProducerTest(MergeTrainTestCase):
+    def core_channel(self, channel_id: str = "core-318", pr: int = 318) -> mdm.ChannelPolicy:
+        return channel(
+            channel_id,
+            repository="free-autonomy-harness/fah-core",
+            pr=pr,
+            head_ref=f"feat/core-{pr}",
+        )
+
+    def set_protection(self, repository: str, contexts: list[str]) -> None:
+        self.gh.on_get(
+            f"/repos/{repository}/branches/main/protection/required_status_checks",
+            {"contexts": contexts},
+        )
+
+    def set_statuses(
+        self, repository: str, sha: str, statuses: list[tuple[str, str]]
+    ) -> None:
+        self.gh.on_get(
+            f"/repos/{repository}/commits/{sha}/statuses",
+            [
+                {"context": context, "state": state}
+                for context, state in statuses
+            ],
+        )
+
+    def test_missing_producer_dispatches_producer_not_merger(self) -> None:
+        policy = self.core_channel()
+        self.setup_channel(policy)
+        self.set_protection(
+            policy.repository, ["test", "harness/verify", "external/verify"]
+        )
+        self.set_statuses(policy.repository, HEAD_SHA, [])
+        manifest = self.write_manifest(policy)
+        code, stdout, stderr = self.run_cli(
+            self.base_argv(manifest) + ["--apply"]
+        )
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual(len(self.gh.posts), 1)
+        path, data = self.gh.posts[0]
+        self.assertEqual(
+            path,
+            f"/repos/{policy.repository}/actions/workflows/"
+            "verify-pr.yml/dispatches",
+        )
+        self.assertEqual(data["ref"], "main")
+        self.assertEqual(
+            data["inputs"], {"pr": "318", "head_sha": HEAD_SHA}
+        )
+        plan = json.loads(stdout)
+        self.assertEqual(plan["producer_ready"], ["core-318"])
+        self.assertEqual(plan["ready"], [])
+        self.assertEqual(plan["dispatched"]["kind"], "producer")
+
+    def test_pending_producer_skips_both(self) -> None:
+        policy = self.core_channel()
+        self.setup_channel(policy)
+        self.set_protection(policy.repository, ["harness/verify"])
+        self.set_statuses(
+            policy.repository, HEAD_SHA, [("harness/verify", "pending")]
+        )
+        manifest = self.write_manifest(policy)
+        code, stdout, _ = self.run_cli(
+            self.base_argv(manifest) + ["--apply"]
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(self.gh.posts, [])
+        plan = json.loads(stdout)
+        self.assertEqual(plan["decisions"][0]["producer"]["kind"], "pending")
+
+    def test_producer_failure_skips(self) -> None:
+        policy = self.core_channel()
+        self.setup_channel(policy)
+        self.set_protection(policy.repository, ["harness/verify"])
+        self.set_statuses(
+            policy.repository, HEAD_SHA, [("harness/verify", "failure")]
+        )
+        manifest = self.write_manifest(policy)
+        code, stdout, _ = self.run_cli(
+            self.base_argv(manifest) + ["--apply"]
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(self.gh.posts, [])
+        plan = json.loads(stdout)
+        self.assertEqual(plan["decisions"][0]["producer"]["kind"], "failure")
+
+    def test_producer_success_dispatches_merger(self) -> None:
+        policy = self.core_channel()
+        self.setup_channel(policy)
+        self.set_protection(
+            policy.repository, ["test", "harness/verify", "external/verify"]
+        )
+        self.set_statuses(
+            policy.repository,
+            HEAD_SHA,
+            [("harness/verify", "success"), ("external/verify", "success")],
+        )
+        manifest = self.write_manifest(policy)
+        code, _, stderr = self.run_cli(
+            self.base_argv(manifest) + ["--apply"]
+        )
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual(len(self.gh.posts), 1)
+        self.assertIn("manual-dev-merge.yml/dispatches", self.gh.posts[0][0])
+
+    def test_mapping_none_skips_with_reason(self) -> None:
+        policy = channel(
+            "work-1", repository="free-autonomy-harness/fah-work", pr=1
+        )
+        self.setup_channel(policy)
+        self.set_protection(policy.repository, ["test", "harness/verify"])
+        self.set_statuses(policy.repository, HEAD_SHA, [])
+        manifest = self.write_manifest(policy)
+        code, stdout, _ = self.run_cli(
+            self.base_argv(manifest) + ["--apply"]
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(self.gh.posts, [])
+        plan = json.loads(stdout)
+        self.assertEqual(plan["decisions"][0]["producer"]["kind"], "no_mapping")
+        self.assertIn("producer", plan["decisions"][0]["reason"])
+        self.assertIn(
+            "неизвестен", plan["decisions"][0]["producer"]["reason"]
+        )
+
+    def test_cached_reject_blocks_producer(self) -> None:
+        policy = self.core_channel()
+        self.setup_channel(policy, review_runs=[review_run()])
+        self.set_protection(policy.repository, ["harness/verify"])
+        self.set_statuses(policy.repository, HEAD_SHA, [])
+        manifest = self.write_manifest(policy)
+        code, _, _ = self.run_cli(self.base_argv(manifest) + ["--apply"])
+        self.assertEqual(code, 0)
+        self.assertEqual(self.gh.posts, [])
+
+    def test_one_producer_dispatch_per_run(self) -> None:
+        first = self.core_channel("core-318", pr=318)
+        second = self.core_channel("core-319", pr=319)
+        self.setup_channel(first)
+        self.setup_channel(second)
+        self.set_protection(
+            "free-autonomy-harness/fah-core", ["harness/verify"]
+        )
+        self.set_statuses("free-autonomy-harness/fah-core", HEAD_SHA, [])
+        manifest = self.write_manifest(first, second)
+        code, stdout, _ = self.run_cli(
+            self.base_argv(manifest) + ["--apply"]
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(len(self.gh.posts), 1)
+        self.assertEqual(
+            self.gh.posts[0][1]["inputs"]["pr"], "318"
+        )
+        plan = json.loads(stdout)
+        self.assertEqual(len(plan["decisions"]), 1)
+
+    def test_active_producer_run_is_idempotent(self) -> None:
+        policy = self.core_channel()
+        self.setup_channel(policy)
+        self.set_protection(policy.repository, ["harness/verify"])
+        self.set_statuses(policy.repository, HEAD_SHA, [])
+        self.gh.on_get(
+            f"/repos/{policy.repository}/actions/workflows/verify-pr.yml/runs",
+            {
+                "workflow_runs": [
+                    {
+                        "id": 700,
+                        "status": "in_progress",
+                        "conclusion": None,
+                        "head_sha": HEAD_SHA,
+                    }
+                ]
+            },
+        )
+        manifest = self.write_manifest(policy)
+        code, _, _ = self.run_cli(self.base_argv(manifest) + ["--apply"])
+        self.assertEqual(code, 0)
+        self.assertEqual(self.gh.posts, [])
+
+    def test_fah_verify_mapping_is_honest(self) -> None:
+        spec = mt.PRODUCERS["free-autonomy-harness/fah-verify"]
+        self.assertIsNotNone(spec)
+        self.assertEqual(spec.workflow, "verify.yml")
+        self.assertEqual(spec.produced_statuses, ("external/verify",))
+        self.assertEqual(
+            spec.inputs(19, HEAD_SHA),
+            {
+                "mode": "ref",
+                "target": "core",
+                "target_repo": "free-autonomy-harness/fah-verify",
+                "head_sha": HEAD_SHA,
+            },
+        )
+
+    def test_core_mapping_inputs(self) -> None:
+        spec = mt.PRODUCERS["free-autonomy-harness/fah-core"]
+        self.assertIsNotNone(spec)
+        self.assertEqual(spec.workflow, "verify-pr.yml")
+        self.assertEqual(
+            spec.inputs(318, HEAD_SHA), {"pr": "318", "head_sha": HEAD_SHA}
+        )
 
 
 # -------------------------------------------------------------------- wait

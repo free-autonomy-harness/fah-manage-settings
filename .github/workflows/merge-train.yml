@@ -160,12 +160,33 @@ jobs:
           ready = plan.get("ready") or []
           if ready:
               print(f"- Ready: {', '.join('`' + c + '`' for c in ready)}")
+          producer_ready = plan.get("producer_ready") or []
+          if producer_ready:
+              print(
+                  "- Producer ready: "
+                  + ", ".join("`" + c + "`" for c in producer_ready)
+              )
           for decision in plan.get("decisions") or []:
-              if decision.get("action") == "dispatch":
+              action = decision.get("action")
+              if action == "dispatch_merger":
                   print(
-                      f"- Dispatch: `{decision.get('channel_id')}` "
+                      f"- Dispatch merger: `{decision.get('channel_id')}` "
                       f"({decision.get('repository')}#{decision.get('pr')}) "
                       f"sha=`{decision.get('head_sha')}` ref=`{decision.get('dispatch_ref')}`"
+                  )
+              elif action == "dispatch_producer":
+                  producer = decision.get("producer") or {}
+                  print(
+                      f"- Dispatch producer: `{decision.get('channel_id')}` "
+                      f"({decision.get('repository')}#{decision.get('pr')}) "
+                      f"workflow=`{producer.get('workflow')}` "
+                      f"sha=`{decision.get('head_sha')}`"
+                  )
+              elif decision.get("producer"):
+                  producer = decision["producer"]
+                  print(
+                      f"- Skip `{decision.get('channel_id')}`: producer "
+                      f"{producer.get('kind')} — {producer.get('reason')}"
                   )
           dispatched = plan.get("dispatched")
           if dispatched:
