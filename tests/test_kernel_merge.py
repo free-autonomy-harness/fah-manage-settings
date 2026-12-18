@@ -26,6 +26,8 @@ from __future__ import annotations
 
 import io
 import json
+import os
+import subprocess
 import sys
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
@@ -1159,6 +1161,67 @@ class KernelMergeWorkflowTest(unittest.TestCase):
     def test_default_verify_repo_is_fah_verify(self) -> None:
         self.assertEqual(km.DEFAULT_VERIFY_REPO, "free-autonomy-harness/fah-verify")
         self.assertEqual(km.DEFAULT_REVIEW_WAIT_SECONDS, 1200.0)
+
+    def _step(self, name: str) -> dict:
+        doc = yaml.safe_load(KERNEL_WORKFLOW.read_text(encoding="utf-8")) or {}
+        return next(
+            step for step in doc["jobs"]["merge"]["steps"] if step.get("name") == name
+        )
+
+    def _run_preflight(self, env: dict[str, str]) -> subprocess.CompletedProcess:
+        preflight = self._step("Preflight reviewer App id")
+        base = {"PATH": os.environ.get("PATH", "")}
+        base.update(env)
+        return subprocess.run(
+            ["bash", "-c", preflight["run"]],
+            env=base,
+            text=True,
+            capture_output=True,
+        )
+
+    def test_reviewer_preflight_uses_reviewer_app_id_without_fallback(self) -> None:
+        text = KERNEL_WORKFLOW.read_text(encoding="utf-8")
+        self.assertNotIn("secrets.APP_ID", text)
+        preflight = self._step("Preflight reviewer App id")
+        self.assertEqual(
+            preflight["env"]["REVIEW_APP_ID"], "${{ secrets.REVIEWER_APP_ID }}"
+        )
+        merge_step = self._step("Merge kernel PR")
+        self.assertEqual(
+            merge_step["env"]["META_REVIEW_APP_ID"], "${{ secrets.REVIEWER_APP_ID }}"
+        )
+
+    def test_reviewer_preflight_fails_closed_when_reviewer_app_id_empty(self) -> None:
+        proc = self._run_preflight({"MERGE_APP_ID": str(MERGE_APP_ID)})
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("REVIEWER_APP_ID", proc.stdout)
+        self.assertIn("APP_ID запрещён", proc.stdout)
+
+    def test_reviewer_preflight_accepts_distinct_reviewer_app(self) -> None:
+        proc = self._run_preflight(
+            {
+                "MERGE_APP_ID": str(MERGE_APP_ID),
+                "REVIEW_APP_ID": str(REVIEW_APP_ID),
+            }
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+
+    def test_reviewer_preflight_rejects_reviewer_equal_to_merger(self) -> None:
+        proc = self._run_preflight(
+            {
+                "MERGE_APP_ID": str(MERGE_APP_ID),
+                "REVIEW_APP_ID": str(MERGE_APP_ID),
+            }
+        )
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("совпадает с MANAGE_APP_ID", proc.stdout)
+
+    def test_admin_token_path_is_untouched(self) -> None:
+        token = self._step("Admin App token")
+        self.assertEqual(token["with"]["app-id"], "${{ secrets.MANAGE_APP_ID }}")
+        self.assertEqual(
+            token["with"]["private-key"], "${{ secrets.MANAGE_APP_PRIVATE_KEY }}"
+        )
 
 
 class MiscTest(unittest.TestCase):
