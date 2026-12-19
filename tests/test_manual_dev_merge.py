@@ -471,6 +471,7 @@ class ManifestTest(unittest.TestCase):
         # fah-manage-settings-84/87/89) и добавляет 3 канала волны 17
         # (fah-core-335, fah-work-56, fah-shell-38); + self-91 из main
         # + self-90 → ровно 56 enabled.
+        # P18: удалены 3 merged audit-канала (fah-manage-settings-80/91/90), добавлены 4 канала волны 18 (fah-core-325/321, fah-manage-settings-65, fah-shell-22) → ровно 60 enabled.
         self.assertEqual(
             {cid for cid, p in POLICIES.items() if p.enabled},
             {
@@ -522,7 +523,6 @@ class ManifestTest(unittest.TestCase):
                 "fah-shell-34",
                 "fah-shell-35",
                 "fah-shell-36",
-                "fah-manage-settings-80",
                 "fah-work-53",
                 "fah-work-54",
                 "fah-verify-12",
@@ -546,8 +546,6 @@ class ManifestTest(unittest.TestCase):
                 "fah-core-336",
                 # self-83 merged → P16 cleanup
                 # self-89: wave 16 self channel (disabled in P17), kept for audit
-                # self-91: this policy PR's self channel
-                "fah-manage-settings-91",
                 # self-92: this policy PR's self channel
                 "fah-manage-settings-92",
                 # self-94: this policy PR's self channel
@@ -558,14 +556,16 @@ class ManifestTest(unittest.TestCase):
                 "fah-core-335",
                 "fah-work-56",
                 "fah-shell-38",
-                # self-90: this policy PR's self channel
-                "fah-manage-settings-90",
+                "fah-core-325",
+                "fah-core-321",
+                "fah-manage-settings-65",
+                "fah-shell-22",
             },
         )
 
     def test_required_channels_and_frozen_policy_are_exact(self) -> None:
-        self.assertEqual(len(POLICIES), 318)
-        self.assertEqual(sum(1 for policy in POLICIES.values() if policy.enabled), 59)
+        self.assertEqual(len(POLICIES), 319)
+        self.assertEqual(sum(1 for policy in POLICIES.values() if policy.enabled), 60)
         self.assertEqual(
             set(POLICIES),
             {
@@ -860,7 +860,6 @@ class ManifestTest(unittest.TestCase):
                 "fah-shell-34",
                 "fah-shell-35",
                 "fah-shell-36",
-                "fah-manage-settings-80",
                 "fah-manage-settings-81",
                 "fah-work-53",
                 "fah-work-54",
@@ -890,7 +889,6 @@ class ManifestTest(unittest.TestCase):
                 "fah-manage-settings-87",
                 "fah-manage-settings-88",
                 "fah-core-336",
-                "fah-manage-settings-91",
                 "fah-manage-settings-92",
                 # self-94: this policy PR's self channel
                 "fah-manage-settings-94",
@@ -902,8 +900,10 @@ class ManifestTest(unittest.TestCase):
                 "fah-core-335",
                 "fah-work-56",
                 "fah-shell-38",
-                # self-90: this policy PR's self channel
-                "fah-manage-settings-90",
+                "fah-core-325",
+                "fah-core-321",
+                "fah-manage-settings-65",
+                "fah-shell-22",
             },
         )
         # P4 cleanup: merged-enabled channels are audit records now.
