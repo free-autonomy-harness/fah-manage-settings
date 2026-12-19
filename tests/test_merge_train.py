@@ -569,6 +569,27 @@ class DispatchTest(MergeTrainTestCase):
         )
         self.assertEqual(self.reader.posts, [])
 
+    def test_unreadable_pause_does_not_block_dispatch(self) -> None:
+        # Target HARNESS_PAUSED не читается ни одним токеном train'а (403):
+        # dispatch разрешён, merger сам проверит pause fail-closed.
+        policy = channel()
+        self.setup_channel(policy)
+        self.reader.on_get(
+            f"/repos/{policy.repository}/actions/variables/HARNESS_PAUSED",
+            lambda _path: (_ for _ in ()).throw(mt.GitHubError(403, "Forbidden")),
+        )
+        self.app.on_get(
+            f"/repos/{policy.repository}/actions/variables/HARNESS_PAUSED",
+            lambda _path: (_ for _ in ()).throw(mt.GitHubError(403, "Forbidden")),
+        )
+        manifest = self.write_manifest(policy)
+        code, stdout, stderr = self.run_cli(self.base_argv(manifest) + ["--apply"])
+        self.assertEqual(code, 0, stderr)
+        self.assertIn("target pause неизвестен", stderr)
+        self.assertEqual(len(self.app.posts), 1)
+        plan = json.loads(stdout)
+        self.assertEqual(plan["ready"], [policy.channel_id])
+
     def test_dispatch_merger_refuses_empty_lane(self) -> None:
         decision = mt.Decision(
             channel_id="broken",
