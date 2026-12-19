@@ -6364,34 +6364,24 @@ channels:
       - tests/test_manual_dev_merge.py
       - tests/test_repository_names.py
 
-  # Policy wave 31: fresh live-check at policy time (2026-12-19), rebased on
-  # main with fah-proxy-1/fah-manage-settings-104 (PR #104). Every entry below
-  # was checked against the live pulls API: repository+PR and
+  # Policy wave 31 (reduced after meta-review reject on trust expansion): the
+  # previous head of this wave bundled guard/merge scripts and workflow files
+  # (fah-core-358 premerge_gate.py, fah-core-360 workflows + actor_gate.py,
+  # fah-core-361 progress_check.py) behind a single native test, so a green
+  # test could not prove the checks stayed intact. This wave now keeps only
+  # low-risk channels: fah-core-362 (test-only path), fah-connection-11
+  # (module contract code/docs/tests, no guard/merge scripts) and this PR's
+  # self channel. fah-core-358/360/361 return in a separate policy wave with
+  # per-PR justification after independent review.
+  # Live-check at policy time (2026-12-19), rebased on main with
+  # fah-proxy-1/fah-manage-settings-104 (PR #104): repository+PR and
   # repository+head_ref are unique against all channels above, expected head
-  # SHAs match (fah-core#361 ab5bc15e1178b9cd09903dcb48ff2cbc216ca886,
-  # fah-core#362 422cf742b70b9fe398a2a733fec0ce89cf535bd7,
-  # fah-connection#11 0a5eca8c6981985100bc59f2eea17efe95d1f17d,
-  # fah-core#358 babef2d8a027e0c37d1feb2f0c820b069818c0b5,
-  # fah-core#360 778910f5ce9646c426064f7889b3c49da353d8cb), native
+  # SHAs match (fah-core#362 422cf742b70b9fe398a2a733fec0ce89cf535bd7,
+  # fah-connection#11 0a5eca8c6981985100bc59f2eea17efe95d1f17d), native
   # test=success on each head, and allowed_paths is the exact pulls/N/files
   # set (alphabetical). fah-connection#10 already has the enabled
   # fah-connection-10 channel (wave 27, same head ef7ef494af37..., 5 paths):
   # not duplicated.
-  fah-core-361:
-    # Verified head ab5bc15e1178b9cd09903dcb48ff2cbc216ca886; native test=success;
-    # live pulls/361/files == allowed_paths (2 paths).
-    enabled: true
-    repository: free-autonomy-harness/fah-core
-    base_ref: main
-    head_ref: fix/progress-validator-consistency
-    pr: 361
-    native_checks: [test]
-    issue: null
-    issue_repo: null
-    allowed_paths:
-      - scripts/progress_check.py
-      - tests/test_progress_check.py
-
   fah-core-362:
     # Verified head 422cf742b70b9fe398a2a733fec0ce89cf535bd7; native test=success;
     # live pulls/362/files == allowed_paths (1 path).
@@ -6426,42 +6416,6 @@ channels:
       - modules/_template/module.yml
       - tests/test_module_contract.py
       - tests/test_modules_isolation.py
-
-  fah-core-358:
-    # Verified head babef2d8a027e0c37d1feb2f0c820b069818c0b5; native test=success;
-    # live pulls/358/files == allowed_paths (2 paths).
-    enabled: true
-    repository: free-autonomy-harness/fah-core
-    base_ref: main
-    head_ref: fix/t77-premerge-gate-nits
-    pr: 358
-    native_checks: [test]
-    issue: null
-    issue_repo: null
-    allowed_paths:
-      - scripts/premerge_gate.py
-      - tests/test_premerge_gate.py
-
-  fah-core-360:
-    # Verified head 778910f5ce9646c426064f7889b3c49da353d8cb; native test=success;
-    # live pulls/360/files == allowed_paths (8 paths).
-    enabled: true
-    repository: free-autonomy-harness/fah-core
-    base_ref: main
-    head_ref: feat/contributor-gate-core
-    pr: 360
-    native_checks: [test]
-    issue: null
-    issue_repo: null
-    allowed_paths:
-      - .github/workflows/ab-batch.yml
-      - .github/workflows/harness-edit.yml
-      - .github/workflows/publish.yml
-      - .github/workflows/resume.yml
-      - .github/workflows/state.yml
-      - scripts/actor_gate.py
-      - tests/test_actor_gate.py
-      - tests/test_actor_gate_workflow.py
 
   fah-manage-settings-112:
     # Self channel for policy wave 31 (PR #112); head advances with each push;

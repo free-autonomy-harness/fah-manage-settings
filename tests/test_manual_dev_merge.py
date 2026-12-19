@@ -496,8 +496,9 @@ class ManifestTest(unittest.TestCase):
         # P29 добавляет 2 канала волны 29 (fah-core-270/357) + self-109
         # → ровно 79 enabled.
         # P30 добавляет канал волны 30 (fah-core-359) + self-110 → ровно 81 enabled.
-        # P31 добавляет 5 каналов волны 31 (fah-core-361/362, fah-connection-11,
-        # fah-core-358/360) + self-112 → ровно 89 enabled.
+        # P31 добавляет 3 канала волны 31 (fah-core-362, fah-connection-11)
+        # + self-112 → ровно 86 enabled (fah-core-358/360/361 отложены
+        # в отдельную policy-волну после meta-review reject).
         self.assertEqual(
             {cid for cid, p in POLICIES.items() if p.enabled},
             {
@@ -634,20 +635,17 @@ class ManifestTest(unittest.TestCase):
                 "fah-proxy-1",
                 # self-104: this policy PR's self channel
                 "fah-manage-settings-104",
-                # P31 wave 31
-                "fah-core-361",
+                # P31 wave 31 (reduced: 358/360/361 deferred to a separate wave)
                 "fah-core-362",
                 "fah-connection-11",
-                "fah-core-358",
-                "fah-core-360",
                 # self-112: this policy PR's self channel
                 "fah-manage-settings-112",
             },
         )
 
     def test_required_channels_and_frozen_policy_are_exact(self) -> None:
-        self.assertEqual(len(POLICIES), 363)
-        self.assertEqual(sum(1 for policy in POLICIES.values() if policy.enabled), 89)
+        self.assertEqual(len(POLICIES), 360)
+        self.assertEqual(sum(1 for policy in POLICIES.values() if policy.enabled), 86)
         self.assertEqual(
             set(POLICIES),
             {
@@ -1047,12 +1045,9 @@ class ManifestTest(unittest.TestCase):
                 "fah-proxy-1",
                 # self-104: this policy PR's self channel
                 "fah-manage-settings-104",
-                # P31 wave 31
-                "fah-core-361",
+                # P31 wave 31 (reduced: 358/360/361 deferred to a separate wave)
                 "fah-core-362",
                 "fah-connection-11",
-                "fah-core-358",
-                "fah-core-360",
                 # self-112: this policy PR's self channel
                 "fah-manage-settings-112",
             },
