@@ -604,6 +604,7 @@ class ManifestTest(unittest.TestCase):
         # (fah-verify-30b, fah-work-55b, fah-core-313b, fah-core-352b) для
         # дрейфа allowed_paths у открытых PR: старые main-каналы нельзя
         # править (field-diff), а дубли с РАЗНЫМИ путями -- W-DUP, не E-DUP.
+        # + self-118 → ровно 58 enabled.
         self.assertEqual(
             {cid for cid, p in POLICIES.items() if p.enabled},
             {
@@ -721,12 +722,13 @@ class ManifestTest(unittest.TestCase):
                 "fah-work-55b",
                 "fah-core-313b",
                 "fah-core-352b",
+                "fah-manage-settings-118",
             },
         )
 
     def test_required_channels_and_frozen_policy_are_exact(self) -> None:
-        self.assertEqual(len(POLICIES), 376)
-        self.assertEqual(sum(1 for policy in POLICIES.values() if policy.enabled), 57)
+        self.assertEqual(len(POLICIES), 377)
+        self.assertEqual(sum(1 for policy in POLICIES.values() if policy.enabled), 58)
         self.assertEqual(
             set(POLICIES),
             {
@@ -1152,6 +1154,7 @@ class ManifestTest(unittest.TestCase):
                 "fah-work-55b",
                 "fah-core-313b",
                 "fah-core-352b",
+                "fah-manage-settings-118",
             },
         )
         # P4 cleanup: merged-enabled channels are audit records now.
