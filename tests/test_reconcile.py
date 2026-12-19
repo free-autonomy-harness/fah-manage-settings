@@ -1484,6 +1484,28 @@ class LockIndexTest(unittest.TestCase):
         )
         self.assertNotIn("OLD", pruned.variables)
 
+    def test_write_lock_prune_keeps_absent_copies(self) -> None:
+        # prune не трогает копии absent-записи: они авторизуют CAS-delete
+        # источника. Без lock absent-запись в lock не добавляется.
+        config = make_config(config_text(self.ABSENT))
+        self.assertNotIn(
+            "FOO", self._parse_text(reconcile.render_lock(config)).variables
+        )
+        existing = make_lock(
+            {
+                "FOO": ("repo", {"fah-core": reconcile.hash_value("bar")}),
+                "OLD": ("repo", {"fah-work": "a" * 16}),
+            }
+        )
+        pruned = self._parse_text(
+            reconcile.render_lock(config, existing, prune=True)
+        )
+        self.assertEqual(
+            pruned.variables["FOO"].copies,
+            {"fah-core": reconcile.hash_value("bar")},
+        )
+        self.assertNotIn("OLD", pruned.variables)
+
     def test_write_lock_cli_merges_existing_file(self) -> None:
         fake = FakeGitHub()
         with tempfile.TemporaryDirectory() as tmp:
