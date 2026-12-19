@@ -210,7 +210,9 @@ jobs:
                   print(
                       f"- Dispatch merger: `{decision.get('channel_id')}` "
                       f"({decision.get('repository')}#{decision.get('pr')}) "
-                      f"sha=`{decision.get('head_sha')}` ref=`{decision.get('dispatch_ref')}`"
+                      f"sha=`{decision.get('head_sha')}` "
+                      f"ref=`{decision.get('dispatch_ref')}` "
+                      f"policy_ref=`{decision.get('policy_ref')}`"
                   )
               elif action == "dispatch_producer":
                   producer = decision.get("producer") or {}

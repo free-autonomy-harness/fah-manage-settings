@@ -197,19 +197,19 @@ python3 scripts/app_permissions.py \
 В `repo-new.yml`, `app-permissions.yml`, `spec-merge.yml`,
 `harness-edit-merge.yml`, `kernel-merge.yml` и `manual-dev-merge.yml` у шага
 `actions/create-github-app-token@v2` намеренно **не** перечислены инпуты
-`permission-*`: заданы только `app-id`, `private-key` и `owner` (и
-`repositories`, где токен надо сузить). Токен получает все права, реально
-выданные установке App, поэтому новое право, выданное в UI, подхватывается
-сразу — без правки workflow. Явный список сужал бы токен и ломал шаги:
-`create-github-app-token` падает целиком, если у установки нет запрошенного
-права.
+`permission-*`: заданы только `app-id`, `private-key` и `owner`. Токен
+получает все права, реально выданные установке App, поэтому новое право,
+выданное в UI, подхватывается сразу — без правки workflow. Явный список
+сужал бы токен и ломал шаги: `create-github-app-token` падает целиком, если
+у установки нет запрошенного права.
 
 `owner` без `repositories` означает токен на все репозитории установки, а не
-только на `manage-settings` (так в `repo-new`, `app-permissions` и
-`spec-merge`). Где scope надо сузить, `repositories` задан: `kernel-merge.yml`
-— `fah-core,fah-verify`, `harness-edit-merge.yml` — `fah-work`,
-`manual-dev-merge.yml` — замороженные репозитории каналов. Какие репозитории
-настраивать, ограничивает `settings.yml`, а не scope токена.
+только на `manage-settings`. Так во всех workflow, включая `repo-new`,
+`app-permissions`, `spec-merge`, `kernel-merge`, `harness-edit-merge` и
+`manual-dev-merge`: хардкод-список репо ломал контур при ренейме (инцидент
+2026-12-19 12:22-12:30Z: oauth-worker-tool → dev-oauth). Какие репозитории
+настраивать, ограничивает `settings.yml`, а не scope токена; замороженный
+периметр каналов merger'а живёт в `manual-dev-channels.yml`.
 
 `manage.yml` — осознанное исключение: его основной токен запрашивает явно
 `administration: write`, `contents: write`, `issues: read`. Pages вынесен в
@@ -342,6 +342,14 @@ core (`vars` publish workflow). Если dispatch невозможен (нет
   alias-формы отклоняются fail-closed до любых мутаций; fallback-группы
   `default` нет. Полосы делят installation rate limit App'а и review streams
   (lease'ы разрешают гонку), SubQ-ключ один — ёмкость полос не хардкодится;
+- dispatch всегда выполняется с `ref=main`: исполняются доверенные workflow и
+  скрипт из main. `policy_ref` (опциональный input, default `main`) задаёт ref,
+  откуда `manual-dev-channels.yml` читается через contents API **как данные**
+  (файл парсится, не исполняется). Non-main `policy_ref` разрешён только для
+  self-канала (manage-репо, `allowed_paths` содержит policy-файл) и только
+  если запись канала совпадает с main-записью либо это новый `channel_id`;
+  любое расхождение существующей записи отклоняется до мутаций. Для обычных
+  каналов `policy_ref` обязан быть `main`;
 - запускать может только actor из `vars.HARNESS_OPERATOR`;
 - repository, base ref, head ref, номер PR, native checks, issue-контекст и
   path-policy берутся только из `manual-dev-channels.yml`; неизвестное поле,
@@ -538,14 +546,11 @@ statuses), `issues: write`, `variables: read`. Если бы эти права �
 менять защиту веток. Разделение ключей не даёт рантайм-агенту админских прав.
 
 Токен выдаётся `actions/create-github-app-token@v2`. `owner` передан во всех
-workflow; `repositories` задан только там, где scope надо сузить
-(`kernel-merge` → `fah-core,fah-verify`, `harness-edit-merge` →
-`fah-work`, `manual-dev-merge` → frozen-репозитории каналов). В
-`repo-new`/`app-permissions`/`spec-merge` `repositories` нет — токен действует
-на все репозитории установки Admin App, а не только на `manage-settings`.
-Список `settings.yml` ограничивает то, что меняет код, но не scope самого
-токена. Это осознанно для discovery новых репозиториев и для работы
-`repo-new` с только что созданным репозиторием; учитывайте при аудите прав.
+workflow, а `repositories` не задан нигде: токен действует на все репозитории
+установки Admin App, а не только на `manage-settings`. Список `settings.yml`
+ограничивает то, что меняет код, но не scope самого токена. Это осознанно для
+discovery новых репозиториев и для работы `repo-new` с только что созданным
+репозиторием; учитывайте при аудите прав.
 
 ## Устаревшее (не использовать)
 

@@ -155,12 +155,16 @@ class FakeGH:
         dispatched_reviews: list[dict] | None = None,
         status_check_rollup: list[dict] | None = None,
         contents_blobs: dict[str, bytes] | None = None,
+        contents_by_ref: dict[tuple[str, str], bytes] | None = None,
+        git_refs: dict[str, str] | None = None,
+        git_refs_after_dispatch: dict[str, str] | None = None,
         head_after_dispatch: str | None = None,
         files_after_dispatch: list[str] | None = None,
         pause_after_dispatch: str | None = None,
         native_after_dispatch: list[dict] | None = None,
         review_after_dispatch: list[dict] | None = None,
         merge_response: dict | None = None,
+        pr_list: list[dict] | None = None,
     ) -> None:
         self.policy = policy or TEST_POLICY
         self.head_sha = head_sha
@@ -193,13 +197,25 @@ class FakeGH:
         self.dispatched_reviews = list(dispatched_reviews or [])
         self.status_check_rollup = status_check_rollup
         self.contents_blobs = dict(contents_blobs or {})
+        self.contents_by_ref = dict(contents_by_ref or {})
+        self.git_refs = dict(git_refs or {})
+        self.git_refs_after_dispatch = (
+            None
+            if git_refs_after_dispatch is None
+            else dict(git_refs_after_dispatch)
+        )
+        self.ref_requests: list[str] = []
         self.contents_requests: list[str] = []
+        self.pull_list_requests: list[str] = []
         self.head_after_dispatch = head_after_dispatch
         self.files_after_dispatch = files_after_dispatch
         self.pause_after_dispatch = pause_after_dispatch
         self.native_after_dispatch = native_after_dispatch
         self.review_after_dispatch = review_after_dispatch
         self.merge_response = merge_response
+        # None -- list endpoint отдаёт ровно текущий PR; список (в т.ч.
+        # пустой) -- явный ответ для new self-канал тестов.
+        self.pr_list = None if pr_list is None else [dict(item) for item in pr_list]
         self.merge_calls: list[tuple[str, dict]] = []
         self.dispatches: list[tuple[str, dict]] = []
         self.deletes: list[str] = []
@@ -233,6 +249,11 @@ class FakeGH:
             out.extend(self.review_after_dispatch)
         return out
 
+    def _current_git_refs(self) -> dict[str, str]:
+        if self.git_refs_after_dispatch is not None and self.dispatches:
+            return self.git_refs_after_dispatch
+        return self.git_refs
+
     def _file_entries(self) -> list[dict]:
         if self.file_entries is not None:
             return [dict(item) for item in self.file_entries]
@@ -246,14 +267,32 @@ class FakeGH:
         ]
 
     def get(self, path: str) -> object:
+        if "/git/ref/" in path:
+            self.ref_requests.append(path)
+            parsed = urlparse(path)
+            marker = "/git/ref/heads/"
+            if marker not in parsed.path:
+                raise AssertionError(f"unexpected git ref GET {path}")
+            name = unquote(parsed.path.split(marker, 1)[1])
+            sha = self._current_git_refs().get(name)
+            if sha is None:
+                raise GitHubError(404, "Not Found", path)
+            return {
+                "ref": f"refs/heads/{name}",
+                "object": {"sha": sha, "type": "commit"},
+            }
         if "/contents/" in path:
             self.contents_requests.append(path)
             parsed = urlparse(path)
             marker = "/contents/"
             literal = unquote(parsed.path.split(marker, 1)[1])
-            if literal not in self.contents_blobs:
+            ref = (parse_qs(parsed.query).get("ref") or [""])[0]
+            if (literal, ref) in self.contents_by_ref:
+                raw = self.contents_by_ref[(literal, ref)]
+            elif literal in self.contents_blobs:
+                raw = self.contents_blobs[literal]
+            else:
                 raise GitHubError(404, "Not Found", path)
-            raw = self.contents_blobs[literal]
             return {
                 "type": "file",
                 "encoding": "base64",
@@ -287,42 +326,51 @@ class FakeGH:
             if self.pause_value is None:
                 raise GitHubError(404, "Not Found", path)
             return {"name": "HARNESS_PAUSED", "value": self.pause_value}
+        if "/pulls" in path and "/pulls/" not in path:
+            # List endpoint (new self-канал ищет PR по head SHA ветки).
+            self.pull_list_requests.append(path)
+            if self.pr_list is not None:
+                return [dict(item) for item in self.pr_list]
+            return [self._pr_payload()]
         if "/pulls/" in path:
-            pr: dict[str, object] = {
-                "state": self.state,
-                "merged": self.merged,
-                "merged_at": "2026-12-14T00:00:00Z" if self.merged else None,
-                "draft": self.draft,
-                "title": self.title,
-                "body": self.body,
-                "head": {
-                    "sha": self.head_sha,
-                    "ref": self.head_ref,
-                    "repo": {"full_name": self.head_repo},
-                },
-                "base": {
-                    "sha": self._current_base_sha(),
-                    "ref": self.base_ref,
-                    "repo": {"full_name": self.base_repo},
-                },
-                "mergeable": self.mergeable,
-                "mergeable_state": self._current_mergeable_state(),
-                "changed_files": (
-                    self.changed_files
-                    if self.changed_files is not None
-                    else len(self._current_files())
-                ),
-            }
-            if self.status_check_rollup is not None:
-                pr["statusCheckRollup"] = [dict(x) for x in self.status_check_rollup]
-            if not self.omit_pr_number:
-                pr["number"] = self.pr_number
-            if not self.omit_changed_files:
-                pr["changed_files"] = len(self._current_files()) if self.changed_files is None else self.changed_files
-            else:
-                pr.pop("changed_files", None)
-            return pr
+            return self._pr_payload()
         raise AssertionError(f"unexpected GET {path}")
+
+    def _pr_payload(self) -> dict:
+        pr: dict[str, object] = {
+            "state": self.state,
+            "merged": self.merged,
+            "merged_at": "2026-12-14T00:00:00Z" if self.merged else None,
+            "draft": self.draft,
+            "title": self.title,
+            "body": self.body,
+            "head": {
+                "sha": self.head_sha,
+                "ref": self.head_ref,
+                "repo": {"full_name": self.head_repo},
+            },
+            "base": {
+                "sha": self._current_base_sha(),
+                "ref": self.base_ref,
+                "repo": {"full_name": self.base_repo},
+            },
+            "mergeable": self.mergeable,
+            "mergeable_state": self._current_mergeable_state(),
+            "changed_files": (
+                self.changed_files
+                if self.changed_files is not None
+                else len(self._current_files())
+            ),
+        }
+        if self.status_check_rollup is not None:
+            pr["statusCheckRollup"] = [dict(x) for x in self.status_check_rollup]
+        if not self.omit_pr_number:
+            pr["number"] = self.pr_number
+        if not self.omit_changed_files:
+            pr["changed_files"] = len(self._current_files()) if self.changed_files is None else self.changed_files
+        else:
+            pr.pop("changed_files", None)
+        return pr
 
     def post(self, path: str, data: dict | None = None) -> object:
         payload = data or {}
@@ -372,6 +420,49 @@ class FakeGH:
 
 
 POLICIES = mdm.load_policy(MANIFEST)
+
+# Self-канал policy-PR: канал для PR, меняющего policy-файл этого же репо.
+SELF_POLICY = mdm.ChannelPolicy(
+    channel_id="fah-manage-settings-999",
+    enabled=True,
+    repository="free-autonomy-harness/fah-manage-settings",
+    base_ref="main",
+    head_ref="feat/policy-wave",
+    pr=999,
+    native_checks=("test",),
+    issue=None,
+    issue_repo=None,
+    allowed_paths=("manual-dev-channels.yml", "tests/test_manual_dev_merge.py"),
+)
+
+
+def _channel_payload(policy: mdm.ChannelPolicy) -> dict:
+    return {
+        "enabled": policy.enabled,
+        "repository": policy.repository,
+        "base_ref": policy.base_ref,
+        "head_ref": policy.head_ref,
+        "pr": policy.pr,
+        "native_checks": list(policy.native_checks),
+        "issue": policy.issue,
+        "issue_repo": policy.issue_repo,
+        "allowed_paths": (
+            None if policy.allowed_paths is None else list(policy.allowed_paths)
+        ),
+    }
+
+
+def policy_document_bytes(*policies: mdm.ChannelPolicy) -> bytes:
+    return yaml.safe_dump(
+        {
+            "version": 1,
+            "owner": "free-autonomy-harness",
+            "channels": {
+                policy.channel_id: _channel_payload(policy) for policy in policies
+            },
+        },
+        sort_keys=False,
+    ).encode("utf-8")
 
 
 def merge(
@@ -496,7 +587,17 @@ class ManifestTest(unittest.TestCase):
         # P29 добавляет 2 канала волны 29 (fah-core-270/357) + self-109
         # → ровно 79 enabled.
         # P30 добавляет канал волны 30 (fah-core-359) + self-110 → ровно 81 enabled.
-        # PR#107 (rebased) добавляет self-107 → ровно 82 enabled.
+        # P31 добавляет 3 канала волны 31 (fah-core-362, fah-connection-11)
+        # + self-112 → ровно 86 enabled (fah-core-358/360/361 отложены
+        # в отдельную policy-волну после meta-review reject).
+        # P32 (стек на P31) добавляет 8 каналов волны 32 (fah-core-365/366/
+        # 358/360/361, fah-work-61, fah-manage-settings-113, fah-docs-32)
+        # + self-115 → ровно 95 enabled. Суффикс-дубли fah-work-55b,
+        # fah-verify-30b/31b и fah-manage-settings-111b убраны: без W-DUP
+        # ослабления они дают E-DUP по repo+PR/head.
+        # P33 возвращает 111b отдельной волной (111 остался открытым и без
+        # канала) + self-116 → ровно 97 enabled.
+        # PR#107 (rebased) добавляет self-107 → ровно 98 enabled.
         self.assertEqual(
             {cid for cid, p in POLICIES.items() if p.enabled},
             {
@@ -631,12 +732,36 @@ class ManifestTest(unittest.TestCase):
                 "fah-manage-settings-110",
                 # self-107: owner-only App token self channel
                 "fah-manage-settings-107",
+                # fah-proxy#1: first fah-proxy channel on the merger circuit
+                "fah-proxy-1",
+                # self-104: this policy PR's self channel
+                "fah-manage-settings-104",
+                # P31 wave 31 (reduced: 358/360/361 deferred to a separate wave)
+                "fah-core-362",
+                "fah-connection-11",
+                # self-112: this policy PR's self channel
+                "fah-manage-settings-112",
+                # P32 wave 32 (stacked on wave 31)
+                "fah-core-365",
+                "fah-core-366",
+                "fah-work-61",
+                "fah-manage-settings-113",
+                "fah-core-358",
+                "fah-core-360",
+                "fah-core-361",
+                "fah-docs-32",
+                # self-115: this policy PR's self channel
+                "fah-manage-settings-115",
+                # wave 33: parallel merge-train lanes (#111)
+                "fah-manage-settings-111b",
+                # self-116: this policy PR's self channel
+                "fah-manage-settings-116",
             },
         )
 
     def test_required_channels_and_frozen_policy_are_exact(self) -> None:
-        self.assertEqual(len(POLICIES), 356)
-        self.assertEqual(sum(1 for policy in POLICIES.values() if policy.enabled), 82)
+        self.assertEqual(len(POLICIES), 372)
+        self.assertEqual(sum(1 for policy in POLICIES.values() if policy.enabled), 98)
         self.assertEqual(
             set(POLICIES),
             {
@@ -1034,6 +1159,30 @@ class ManifestTest(unittest.TestCase):
                 "fah-manage-settings-110",
                 # self-107: owner-only App token self channel
                 "fah-manage-settings-107",
+                # fah-proxy#1: merger circuit for the new fah-proxy repo
+                "fah-proxy-1",
+                # self-104: this policy PR's self channel
+                "fah-manage-settings-104",
+                # P31 wave 31 (reduced: 358/360/361 deferred to a separate wave)
+                "fah-core-362",
+                "fah-connection-11",
+                # self-112: this policy PR's self channel
+                "fah-manage-settings-112",
+                # P32 wave 32 (stacked on wave 31)
+                "fah-core-365",
+                "fah-core-366",
+                "fah-work-61",
+                "fah-manage-settings-113",
+                "fah-core-358",
+                "fah-core-360",
+                "fah-core-361",
+                "fah-docs-32",
+                # self-115: this policy PR's self channel
+                "fah-manage-settings-115",
+                # wave 33: parallel merge-train lanes (#111)
+                "fah-manage-settings-111b",
+                # self-116: this policy PR's self channel
+                "fah-manage-settings-116",
             },
         )
         # P4 cleanup: merged-enabled channels are audit records now.
@@ -5492,6 +5641,10 @@ class HappyPathTest(unittest.TestCase):
                     "channel_id": "core-239",
                     "issue_repo": "free-autonomy-harness/fah-core",
                     "issue_number": 194,
+                    # Свободных lease нет → lowest free = поток 1
+                    # (minimax → glm), fallback — остальные по возрастанию.
+                    "stream": 1,
+                    "fallback_streams": "2,3,4",
                 },
             },
         )
@@ -6245,6 +6398,627 @@ class ToctouTest(unittest.TestCase):
         self.assertEqual(gh.merge_calls, [])
 
 
+class PolicyRefTest(unittest.TestCase):
+    """policy_ref: workflow/скрипт всегда из main, ветка -- только данные.
+
+    Self-канал может читать policy-ветку, но запись канала обязана совпадать
+    с main-записью; допускается только НОВЫЙ channel_id. Обычный канал с
+    policy_ref != main отклоняется до любых мутаций.
+    """
+
+    def _manifest(self, tmp: str, *policies: mdm.ChannelPolicy) -> str:
+        path = Path(tmp) / "main-channels.yml"
+        path.write_bytes(policy_document_bytes(*policies))
+        return str(path)
+
+    def _run(
+        self,
+        gh: FakeGH,
+        argv: list[str],
+        *,
+        token: str | None = "test-token",
+    ) -> tuple[int, dict | None]:
+        with tempfile.TemporaryDirectory() as tmp:
+            out = str(Path(tmp) / "result.json")
+            # lane обязателен на уровне merger'а; все PolicyRefTest-каналы
+            # принадлежат repository FakeGH-политики.
+            argv = argv + ["--lane", gh.policy.repository, "--out", out]
+            env = {"GH_TOKEN": token} if token is not None else {}
+            with mock.patch.dict(os.environ, env, clear=False), mock.patch.object(
+                mdm, "GitHub", return_value=gh
+            ), redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                rc = mdm.main(argv)
+            data = None
+            if Path(out).exists():
+                data = json.loads(Path(out).read_text(encoding="utf-8"))
+        return rc, data
+
+    def _argv(
+        self, manifest: str, channel_id: str, policy_ref: str
+    ) -> list[str]:
+        return [
+            "--channel-id",
+            channel_id,
+            "--manifest",
+            manifest,
+            "--expected-head-sha",
+            HEAD_SHA,
+            "--policy-ref",
+            policy_ref,
+            "--reviewer-app-id",
+            str(REVIEWER_APP_ID),
+            "--manage-app-id",
+            str(MANAGE_APP_ID),
+            "--pause-value",
+            "false",
+        ]
+
+    POLICY_SHA = HEAD_SHA
+
+    def _gh(
+        self,
+        policy: mdm.ChannelPolicy,
+        *,
+        contents: dict | None = None,
+        git_refs: dict | None = None,
+        git_refs_after_dispatch: dict | None = None,
+    ) -> FakeGH:
+        return FakeGH(
+            policy=policy,
+            files=list(policy.allowed_paths or ()),
+            native_runs=[native_run(name) for name in policy.native_checks],
+            contents_by_ref=contents,
+            git_refs=(
+                {"feat/policy-wave": self.POLICY_SHA}
+                if git_refs is None
+                else git_refs
+            ),
+            git_refs_after_dispatch=git_refs_after_dispatch,
+        )
+
+    def test_normalize_policy_ref_accepts_branch_forms(self) -> None:
+        self.assertEqual(mdm.normalize_policy_ref(None), "main")
+        self.assertEqual(mdm.normalize_policy_ref(""), "main")
+        self.assertEqual(mdm.normalize_policy_ref("main"), "main")
+        self.assertEqual(
+            mdm.normalize_policy_ref("refs/heads/feat/policy-wave"),
+            "feat/policy-wave",
+        )
+        self.assertEqual(
+            mdm.normalize_policy_ref("  refs/heads/feat/policy-wave  "),
+            "feat/policy-wave",
+        )
+
+    def test_normalize_policy_ref_rejects_unsafe_or_non_branch(self) -> None:
+        for raw in (
+            "refs/tags/v1.0",
+            "refs/pull/1/head",
+            "feat branch",
+            "feat/x;echo",
+            "$(whoami)",
+            "-x",
+            "feat/x..y",
+            "feat//x",
+            "feat/x/",
+            "feat/x@{y}",
+            "feat/x.lock",
+            123,
+        ):
+            with self.subTest(raw=raw):
+                with self.assertRaises(mdm.ManualDevMergeError):
+                    mdm.normalize_policy_ref(raw)
+
+    def test_normalize_policy_ref_rejects_nested_refs_after_heads(self) -> None:
+        # refs/heads/refs/pull/86/head раньше превращался в refs/pull/86/head
+        # и проходил allowlist, читая policy с PR-head вместо ветки.
+        for raw in (
+            "refs/heads/refs/pull/86/head",
+            "refs/heads/refs/tags/v1.0",
+            "refs/heads/refs/heads/main",
+        ):
+            with self.subTest(raw=raw):
+                with self.assertRaises(mdm.ManualDevMergeError):
+                    mdm.normalize_policy_ref(raw)
+
+    def test_self_channel_new_channel_id_is_allowed(self) -> None:
+        contents = {
+            ("manual-dev-channels.yml", self.POLICY_SHA): policy_document_bytes(
+                TEST_POLICY, SELF_POLICY
+            )
+        }
+        gh = self._gh(SELF_POLICY, contents=contents)
+        with tempfile.TemporaryDirectory() as tmp:
+            rc, data = self._run(
+                gh,
+                self._argv(
+                    self._manifest(tmp, TEST_POLICY),
+                    SELF_POLICY.channel_id,
+                    "feat/policy-wave",
+                ),
+            )
+        self.assertEqual(rc, 0)
+        self.assertTrue(data and data["merged"])
+        self.assertEqual(data["policy_ref"], "feat/policy-wave")
+        # SHA резолвится через git/refs API и фиксируется для аудита.
+        self.assertEqual(data["policy_ref_sha"], self.POLICY_SHA)
+        self.assertTrue(
+            any(
+                request.endswith("/git/ref/heads/feat/policy-wave")
+                for request in gh.ref_requests
+            ),
+            gh.ref_requests,
+        )
+        # Policy читается через contents API по exact SHA, а не по ветке.
+        self.assertTrue(gh.contents_requests)
+        for request in gh.contents_requests:
+            self.assertIn(f"ref={self.POLICY_SHA}", request)
+        # Номер PR нового канала сверен с pulls API по head ветки.
+        self.assertEqual(len(gh.pull_list_requests), 1)
+        pulls_request = gh.pull_list_requests[0]
+        self.assertIn("head=free-autonomy-harness%3Afeat%2Fpolicy-wave", pulls_request)
+        self.assertIn("state=open", pulls_request)
+
+    def test_new_self_channel_shape_must_be_exact(self) -> None:
+        # Новая запись приходит с ветки PR: любое отличие от замороженной
+        # формы (база/ветка/пути/native/repo/enabled) обязано отклоняться до
+        # dispatch и merge.
+        variants = (
+            ("base_ref", replace(SELF_POLICY, base_ref="release")),
+            ("head_ref", replace(SELF_POLICY, head_ref="feat/other")),
+            (
+                "repository",
+                replace(SELF_POLICY, repository="free-autonomy-harness/fah-shell"),
+            ),
+            ("native_checks-unit", replace(SELF_POLICY, native_checks=("unit",))),
+            (
+                "native_checks-extra",
+                replace(SELF_POLICY, native_checks=("test", "unit")),
+            ),
+            (
+                "allowed_paths-policy-only",
+                replace(
+                    SELF_POLICY, allowed_paths=("manual-dev-channels.yml",)
+                ),
+            ),
+            (
+                "allowed_paths-extra",
+                replace(
+                    SELF_POLICY,
+                    allowed_paths=(
+                        "manual-dev-channels.yml",
+                        "tests/test_manual_dev_merge.py",
+                        "scripts/manual_dev_merge.py",
+                    ),
+                ),
+            ),
+            ("allowed_paths-null", replace(SELF_POLICY, allowed_paths=None)),
+            ("enabled", replace(SELF_POLICY, enabled=False)),
+        )
+        for label, variant in variants:
+            with self.subTest(label=label, variant=variant):
+                contents = {
+                    (
+                        "manual-dev-channels.yml",
+                        self.POLICY_SHA,
+                    ): policy_document_bytes(TEST_POLICY, variant)
+                }
+                gh = self._gh(SELF_POLICY, contents=contents)
+                with tempfile.TemporaryDirectory() as tmp:
+                    rc, data = self._run(
+                        gh,
+                        self._argv(
+                            self._manifest(tmp, TEST_POLICY),
+                            variant.channel_id,
+                            "feat/policy-wave",
+                        ),
+                    )
+                self.assertEqual(rc, 1)
+                self.assertFalse(data and data["merged"])
+                self.assertEqual(gh.dispatches, [])
+                self.assertEqual(gh.merge_calls, [])
+                if label not in ("repository", "allowed_paths-null", "enabled"):
+                    # Форма отклоняется до pulls API.
+                    self.assertEqual(gh.pull_list_requests, [])
+
+    def test_new_self_channel_allowed_paths_order_is_normalized(self) -> None:
+        reversed_paths = replace(
+            SELF_POLICY,
+            allowed_paths=tuple(reversed(SELF_POLICY.allowed_paths or ())),
+        )
+        contents = {
+            ("manual-dev-channels.yml", self.POLICY_SHA): policy_document_bytes(
+                TEST_POLICY, reversed_paths
+            )
+        }
+        gh = self._gh(SELF_POLICY, contents=contents)
+        with tempfile.TemporaryDirectory() as tmp:
+            rc, data = self._run(
+                gh,
+                self._argv(
+                    self._manifest(tmp, TEST_POLICY),
+                    SELF_POLICY.channel_id,
+                    "feat/policy-wave",
+                ),
+            )
+        self.assertEqual(rc, 0)
+        self.assertTrue(data and data["merged"])
+
+    def test_new_self_channel_pr_must_match_open_pr_at_head(self) -> None:
+        # policy.pr -- просто число из YAML ветки; он обязан совпасть с
+        # единственным открытым PR этого репо на exact head SHA.
+        contents = {
+            ("manual-dev-channels.yml", self.POLICY_SHA): policy_document_bytes(
+                TEST_POLICY, SELF_POLICY
+            )
+        }
+
+        def run_with_pr_list(
+            pr_list: list[dict] | None,
+        ) -> tuple[int, dict | None, FakeGH]:
+            gh = self._gh(SELF_POLICY, contents=contents)
+            if pr_list is not None:
+                gh.pr_list = pr_list
+            with tempfile.TemporaryDirectory() as tmp:
+                rc, data = self._run(
+                    gh,
+                    self._argv(
+                        self._manifest(tmp, TEST_POLICY),
+                        SELF_POLICY.channel_id,
+                        "feat/policy-wave",
+                    ),
+                )
+            return rc, data, gh
+
+        base_gh = self._gh(SELF_POLICY)
+        valid_entry = base_gh._pr_payload()
+
+        def entry(**changes: object) -> dict:
+            item = json.loads(json.dumps(valid_entry))
+            for dotted, value in changes.items():
+                target = item
+                parts = dotted.split(".")
+                for part in parts[:-1]:
+                    target = target[part]
+                target[parts[-1]] = value
+            return item
+
+        cases = {
+            "no-open-pr": ([], "не найден"),
+            "closed": ([entry(state="closed")], "не найден"),
+            "fork-head": (
+                [entry(**{"head.repo.full_name": "someone/fork"})],
+                "не найден",
+            ),
+            "other-base-repo": (
+                [entry(**{"base.repo.full_name": "free-autonomy-harness/fah-shell"})],
+                "не найден",
+            ),
+            "other-base-ref": ([entry(**{"base.ref": "release"})], "не найден"),
+            "stale-head-sha": ([entry(**{"head.sha": NEW_HEAD_SHA})], "не найден"),
+            "other-head-ref": ([entry(**{"head.ref": "feat/other"})], "не найден"),
+            "ambiguous": (
+                [entry(number=999), entry(number=1000)],
+                "неоднозначный",
+            ),
+        }
+        for label, (pr_list, reason_part) in cases.items():
+            with self.subTest(label=label):
+                rc, data, gh = run_with_pr_list(pr_list)
+                self.assertEqual(rc, 1)
+                self.assertFalse(data and data["merged"])
+                self.assertIn(reason_part, data["reason"])
+                self.assertEqual(gh.dispatches, [])
+                self.assertEqual(gh.merge_calls, [])
+
+        # Номер в записи не совпадает с реальным открытым PR -- отказ.
+        wrong_number = replace(SELF_POLICY, pr=SELF_POLICY.pr + 1)
+        contents[("manual-dev-channels.yml", self.POLICY_SHA)] = (
+            policy_document_bytes(TEST_POLICY, wrong_number)
+        )
+        rc, data, gh = run_with_pr_list(None)
+        self.assertEqual(rc, 1)
+        self.assertFalse(data and data["merged"])
+        self.assertIn("не совпадает", data["reason"])
+        self.assertEqual(gh.dispatches, [])
+        self.assertEqual(gh.merge_calls, [])
+
+    def test_self_channel_matching_record_is_allowed(self) -> None:
+        contents = {
+            ("manual-dev-channels.yml", self.POLICY_SHA): policy_document_bytes(
+                SELF_POLICY
+            )
+        }
+        gh = self._gh(SELF_POLICY, contents=contents)
+        with tempfile.TemporaryDirectory() as tmp:
+            rc, data = self._run(
+                gh,
+                self._argv(
+                    self._manifest(tmp, SELF_POLICY),
+                    SELF_POLICY.channel_id,
+                    "refs/heads/feat/policy-wave",
+                ),
+            )
+        self.assertEqual(rc, 0)
+        self.assertTrue(data and data["merged"])
+        self.assertEqual(data["policy_ref_sha"], self.POLICY_SHA)
+        # self-канал: policy_ref == head_ref PR, поэтому SHA ветки == head PR.
+        self.assertEqual(data["policy_ref_sha"], HEAD_SHA)
+        # Перед merge ref перечитан и снова совпал с head.
+        self.assertEqual(data["policy_ref_sha_recheck"], HEAD_SHA)
+
+    def test_policy_ref_sha_must_equal_pr_head(self) -> None:
+        # force-push: policy-ветка ушла с head PR на другой коммит.  Policy,
+        # прочитанная с этого коммита, не может авторизовать merge head
+        # (TOCTOU): отказ обязан случиться до dispatch meta-review и merge.
+        stale_sha = "8" * 40
+        contents = {
+            ("manual-dev-channels.yml", stale_sha): policy_document_bytes(
+                SELF_POLICY
+            )
+        }
+        gh = self._gh(
+            SELF_POLICY,
+            contents=contents,
+            git_refs={"feat/policy-wave": stale_sha},
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            rc, data = self._run(
+                gh,
+                self._argv(
+                    self._manifest(tmp, SELF_POLICY),
+                    SELF_POLICY.channel_id,
+                    "feat/policy-wave",
+                ),
+            )
+        self.assertEqual(rc, 1)
+        self.assertFalse(data and data["merged"])
+        self.assertIn("head PR", data["reason"])
+        # SHA зафиксирован в структурированном результате, а не только в reason.
+        self.assertEqual(data["policy_ref_sha"], stale_sha)
+        self.assertEqual(gh.dispatches, [])
+        self.assertEqual(gh.merge_calls, [])
+
+    def test_policy_ref_moving_after_dispatch_blocks_merge(self) -> None:
+        # Между чтением policy и merge-вызовом ветку force-push'нули: повторная
+        # сверка git/ref прямо перед merge обязана поймать это и не мержить.
+        moved_sha = "7" * 40
+        contents = {
+            ("manual-dev-channels.yml", self.POLICY_SHA): policy_document_bytes(
+                SELF_POLICY
+            )
+        }
+        gh = self._gh(
+            SELF_POLICY,
+            contents=contents,
+            git_refs={"feat/policy-wave": self.POLICY_SHA},
+            git_refs_after_dispatch={"feat/policy-wave": moved_sha},
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            rc, data = self._run(
+                gh,
+                self._argv(
+                    self._manifest(tmp, SELF_POLICY),
+                    SELF_POLICY.channel_id,
+                    "feat/policy-wave",
+                ),
+            )
+        self.assertEqual(rc, 1)
+        self.assertFalse(data and data["merged"])
+        self.assertIn("перед merge", data["reason"])
+        self.assertIn(moved_sha, data["reason"])
+        self.assertEqual(data["policy_ref_sha"], self.POLICY_SHA)
+        self.assertEqual(len(gh.dispatches), 1)
+        self.assertEqual(gh.merge_calls, [])
+
+    def test_new_self_channel_requires_policy_ref_equal_head_ref(self) -> None:
+        contents = {
+            ("manual-dev-channels.yml", self.POLICY_SHA): policy_document_bytes(
+                TEST_POLICY, SELF_POLICY
+            )
+        }
+        gh = self._gh(
+            SELF_POLICY,
+            contents=contents,
+            git_refs={"feat/other-policy-branch": self.POLICY_SHA},
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            rc, data = self._run(
+                gh,
+                self._argv(
+                    self._manifest(tmp, TEST_POLICY),
+                    SELF_POLICY.channel_id,
+                    # SELF_POLICY.head_ref -- feat/policy-wave
+                    "feat/other-policy-branch",
+                ),
+            )
+        self.assertEqual(rc, 1)
+        self.assertFalse(data and data["merged"])
+        self.assertIn("head_ref", data["reason"])
+        self.assertEqual(gh.dispatches, [])
+        self.assertEqual(gh.merge_calls, [])
+
+    def _extra_channel(self) -> mdm.ChannelPolicy:
+        # Обычный новый канал волны (как fah-core-362 в policy-волне #112):
+        # он не dispatched, просто присутствует в policy-документе на ветке.
+        return mdm.ChannelPolicy(
+            channel_id="fah-core-1000",
+            enabled=True,
+            repository="free-autonomy-harness/fah-core",
+            base_ref="main",
+            head_ref="test/extra-wave",
+            pr=1000,
+            native_checks=("test",),
+            issue=None,
+            issue_repo=None,
+            allowed_paths=("tests/test_extra.py",),
+        )
+
+    def test_extra_new_channel_is_rejected_when_pr_does_not_change_policy(self) -> None:
+        # Extra-канал в policy_ref легитимен только как часть диффа самого
+        # мерджащегося PR: если PR не меняет policy-файл, ветка -- чужие данные.
+        extra = self._extra_channel()
+        contents = {
+            ("manual-dev-channels.yml", self.POLICY_SHA): policy_document_bytes(
+                TEST_POLICY, SELF_POLICY, extra
+            )
+        }
+        gh = self._gh(SELF_POLICY, contents=contents)
+        gh.files = ["src/main.py"]
+        with tempfile.TemporaryDirectory() as tmp:
+            rc, data = self._run(
+                gh,
+                self._argv(
+                    self._manifest(tmp, TEST_POLICY),
+                    SELF_POLICY.channel_id,
+                    "feat/policy-wave",
+                ),
+            )
+        self.assertEqual(rc, 1)
+        self.assertFalse(data and data["merged"])
+        self.assertIn(extra.channel_id, data["reason"])
+        self.assertIn("не меняет", data["reason"])
+        self.assertEqual(gh.dispatches, [])
+        self.assertEqual(gh.merge_calls, [])
+
+    def test_extra_new_channels_allowed_when_policy_ref_is_pr_head(self) -> None:
+        # Policy-волна: несколько новых каналов одним PR.  policy_ref == head
+        # этого PR, и PR меняет policy-файл -- extra-каналы входят в его дифф
+        # и после merge станут обычной main-политикой.
+        extra = self._extra_channel()
+        contents = {
+            ("manual-dev-channels.yml", self.POLICY_SHA): policy_document_bytes(
+                TEST_POLICY, SELF_POLICY, extra
+            )
+        }
+        gh = self._gh(SELF_POLICY, contents=contents)
+        with tempfile.TemporaryDirectory() as tmp:
+            rc, data = self._run(
+                gh,
+                self._argv(
+                    self._manifest(tmp, TEST_POLICY),
+                    SELF_POLICY.channel_id,
+                    "feat/policy-wave",
+                ),
+            )
+        self.assertEqual(rc, 0)
+        self.assertTrue(data and data["merged"])
+        self.assertEqual(len(gh.merge_calls), 1)
+
+    def test_extra_new_channel_rejected_when_policy_ref_is_not_pr_head(self) -> None:
+        # policy_ref сдвинут с head PR (force-push/чужая ветка): extra-каналы
+        # с такой ветки не могут авторизовать merge.
+        stale_sha = "8" * 40
+        extra = self._extra_channel()
+        contents = {
+            ("manual-dev-channels.yml", stale_sha): policy_document_bytes(
+                TEST_POLICY, SELF_POLICY, extra
+            )
+        }
+        gh = self._gh(
+            SELF_POLICY,
+            contents=contents,
+            git_refs={"feat/policy-wave": stale_sha},
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            rc, data = self._run(
+                gh,
+                self._argv(
+                    # SELF_POLICY уже в main: сначала проверяется именно
+                    # extra-канал/пин, а не форма нового self-канала.
+                    self._manifest(tmp, TEST_POLICY, SELF_POLICY),
+                    SELF_POLICY.channel_id,
+                    "feat/policy-wave",
+                ),
+            )
+        self.assertEqual(rc, 1)
+        self.assertFalse(data and data["merged"])
+        self.assertIn(extra.channel_id, data["reason"])
+        self.assertIn("не совпадает с head PR", data["reason"])
+        self.assertEqual(gh.dispatches, [])
+        self.assertEqual(gh.merge_calls, [])
+
+    def test_self_channel_changed_record_is_rejected_before_mutations(self) -> None:
+        variants = (
+            replace(
+                SELF_POLICY,
+                allowed_paths=(
+                    "manual-dev-channels.yml",
+                    "scripts/manual_dev_merge.py",
+                ),
+            ),
+            replace(SELF_POLICY, native_checks=("test", "unit")),
+            replace(SELF_POLICY, head_ref="feat/other"),
+            replace(SELF_POLICY, pr=1000),
+            replace(SELF_POLICY, enabled=False),
+        )
+        for variant in variants:
+            with self.subTest(variant=variant):
+                contents = {
+                    (
+                        "manual-dev-channels.yml",
+                        self.POLICY_SHA,
+                    ): policy_document_bytes(variant)
+                }
+                gh = self._gh(SELF_POLICY, contents=contents)
+                with tempfile.TemporaryDirectory() as tmp:
+                    rc, data = self._run(
+                        gh,
+                        self._argv(
+                            self._manifest(tmp, SELF_POLICY),
+                            SELF_POLICY.channel_id,
+                            "feat/policy-wave",
+                        ),
+                    )
+                self.assertEqual(rc, 1)
+                self.assertFalse(data and data["merged"])
+                self.assertEqual(gh.dispatches, [])
+                self.assertEqual(gh.merge_calls, [])
+
+    def test_ordinary_channel_requires_main_policy_ref(self) -> None:
+        other_sha = "8" * 40
+        contents = {
+            ("manual-dev-channels.yml", other_sha): policy_document_bytes(
+                TEST_POLICY
+            )
+        }
+        gh = self._gh(
+            TEST_POLICY, contents=contents, git_refs={"feat/other": other_sha}
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            rc, data = self._run(
+                gh,
+                self._argv(
+                    self._manifest(tmp, TEST_POLICY),
+                    TEST_POLICY.channel_id,
+                    "feat/other",
+                ),
+            )
+        self.assertEqual(rc, 1)
+        self.assertFalse(data and data["merged"])
+        self.assertIn("разрешён только для self-канала", data["reason"])
+        self.assertEqual(gh.dispatches, [])
+        self.assertEqual(gh.merge_calls, [])
+
+    def test_unreadable_policy_ref_is_rejected(self) -> None:
+        gh = self._gh(SELF_POLICY, git_refs={})
+        with tempfile.TemporaryDirectory() as tmp:
+            rc, data = self._run(
+                gh,
+                self._argv(
+                    self._manifest(tmp, TEST_POLICY),
+                    SELF_POLICY.channel_id,
+                    "feat/policy-wave",
+                ),
+            )
+        self.assertEqual(rc, 1)
+        self.assertFalse(data and data["merged"])
+        self.assertIn("не найден", data["reason"])
+        # Несуществующий ref отклоняется ДО чтения contents.
+        self.assertEqual(gh.contents_requests, [])
+        self.assertEqual(gh.dispatches, [])
+        self.assertEqual(gh.merge_calls, [])
+
+
 class LaneTest(unittest.TestCase):
     """Один repository = одна полоса merger'а; чужая полоса -- fail-closed."""
 
@@ -6540,9 +7314,15 @@ class WorkflowTest(unittest.TestCase):
         triggers = doc.get("on", doc.get(True))
         self.assertEqual(set(triggers), {"workflow_dispatch"})
         inputs = triggers["workflow_dispatch"]["inputs"]
-        self.assertEqual(set(inputs), {"channel_id", "expected_head_sha", "lane"})
+        self.assertEqual(
+            set(inputs), {"channel_id", "expected_head_sha", "lane", "policy_ref"}
+        )
         self.assertTrue(inputs["channel_id"]["required"])
         self.assertTrue(inputs["expected_head_sha"]["required"])
+        # policy_ref -- данные, а не обязательный ref запуска: default main.
+        self.assertFalse(inputs["policy_ref"]["required"])
+        self.assertEqual(inputs["policy_ref"]["type"], "string")
+        self.assertEqual(inputs["policy_ref"]["default"], "main")
         # Пустой lane невозможен на уровне GitHub: input required.
         self.assertTrue(inputs["lane"]["required"])
         self.assertEqual(inputs["lane"]["type"], "string")
@@ -6564,6 +7344,17 @@ class WorkflowTest(unittest.TestCase):
         # 2 попытки meta-review × 1500s budget + merge/read-back overhead
         # физически не вмещаются в 45 минут.
         self.assertEqual(job.get("timeout-minutes"), 120)
+
+    def test_merge_job_has_main_branch_ref_guard(self) -> None:
+        # Паритет с merge-train: workflow_dispatch с не-main ветки исполнял бы
+        # workflow ветки с секретами и App-токеном.
+        doc = self._doc()
+        job = (doc.get("jobs") or {}).get("merge") or {}
+        self.assertEqual(
+            job.get("if"),
+            "github.event_name != 'workflow_dispatch' "
+            "|| github.ref == 'refs/heads/main'",
+        )
 
     def test_operator_gate_is_fail_closed(self) -> None:
         doc = self._doc()
@@ -6694,9 +7485,13 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(
             step["env"]["EXPECTED_HEAD_SHA"], "${{ inputs.expected_head_sha }}"
         )
+        self.assertEqual(
+            step["env"]["POLICY_REF"], "${{ inputs.policy_ref || 'main' }}"
+        )
         self.assertEqual(step["env"]["LANE"], "${{ inputs.lane }}")
         self.assertIn('--channel-id "$CHANNEL_ID"', step["run"])
         self.assertIn('--expected-head-sha "$EXPECTED_HEAD_SHA"', step["run"])
+        self.assertIn('--policy-ref "$POLICY_REF"', step["run"])
         self.assertIn('--lane "$LANE"', step["run"])
         self.assertNotIn("${{ inputs.", step["run"])
 

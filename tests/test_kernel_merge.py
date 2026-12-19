@@ -708,6 +708,10 @@ class RebaseTest(unittest.TestCase):
                     "repo": REPO,
                     "pr": 7,
                     "head_sha": NEW_HEAD_SHA,
+                    # Свободных lease нет → lowest free = поток 1
+                    # (minimax → glm), fallback — остальные по возрастанию.
+                    "stream": 1,
+                    "fallback_streams": "2,3,4",
                 },
             },
         )
