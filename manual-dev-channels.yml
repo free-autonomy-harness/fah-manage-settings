@@ -6113,3 +6113,28 @@ channels:
     allowed_paths:
       - manual-dev-channels.yml
       - tests/test_manual_dev_merge.py
+
+  fah-manage-settings-105:
+    # Self-channel for PR #105 (dev-oauth rename fix); head advances with each push; re-GET before dispatch.
+    enabled: true
+    repository: free-autonomy-harness/fah-manage-settings
+    base_ref: main
+    head_ref: fix/merger-dev-oauth-rename
+    pr: 105
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - .github/workflows/manual-dev-merge.yml
+      - .github/workflows/merge-train.yml
+      - README.md
+      - harness.yml
+      - manual-dev-channels.yml
+      - scripts/channel_gen.py
+      - scripts/harness_config.py
+      - scripts/merge_train.py
+      - tests/test_channel_gen.py
+      - tests/test_harness_config.py
+      - tests/test_manual_dev_merge.py
+      - tests/test_repo_bootstrap.py
+      - tests/test_repository_names.py
