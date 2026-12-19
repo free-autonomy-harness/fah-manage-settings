@@ -341,6 +341,14 @@ core (`vars` publish workflow). Если dispatch невозможен (нет
   alias-формы отклоняются fail-closed до любых мутаций; fallback-группы
   `default` нет. Полосы делят installation rate limit App'а и review streams
   (lease'ы разрешают гонку), SubQ-ключ один — ёмкость полос не хардкодится;
+- dispatch всегда выполняется с `ref=main`: исполняются доверенные workflow и
+  скрипт из main. `policy_ref` (опциональный input, default `main`) задаёт ref,
+  откуда `manual-dev-channels.yml` читается через contents API **как данные**
+  (файл парсится, не исполняется). Non-main `policy_ref` разрешён только для
+  self-канала (manage-репо, `allowed_paths` содержит policy-файл) и только
+  если запись канала совпадает с main-записью либо это новый `channel_id`;
+  любое расхождение существующей записи отклоняется до мутаций. Для обычных
+  каналов `policy_ref` обязан быть `main`;
 - запускать может только actor из `vars.HARNESS_OPERATOR`;
 - repository, base ref, head ref, номер PR, native checks, issue-контекст и
   path-policy берутся только из `manual-dev-channels.yml`; неизвестное поле,

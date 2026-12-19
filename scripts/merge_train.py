@@ -6,9 +6,12 @@ Train ничего не мержит сам. Он читает frozen ``manual-d
 ОДИН ``workflow_dispatch`` workflow ``manage / manual-dev-merge`` с теми же
 входами, что и ручной запуск: ``channel_id`` + exact ``expected_head_sha`` +
 ``lane`` (= repository канала, чтобы merger шёл в последовательной полосе
-этого repository). Все real гейты (fresh meta-review, native checks, paths,
-pause, TOCTOU, сам merge) остаются внутри ``scripts/manual_dev_merge.py``;
-train только решает, стоит ли будить merger, и не создаёт собственных статусов.
+этого repository) + ``policy_ref`` (откуда merger ЧИТАЕТ policy как данные).
+Workflow всегда диспатчится с ``ref=main``: исполняются доверенные workflow и
+скрипт из main, а ветка policy-PR не даёт исполняемого кода. Все real гейты
+(fresh meta-review, native checks, paths, pause, TOCTOU, сверка policy_ref с
+main, сам merge) остаются внутри ``scripts/manual_dev_merge.py``; train
+только решает, стоит ли будить merger, и не создаёт собственных статусов.
 
 Почему один dispatch за прогон: у ``manual-dev-merge`` полосы per-repository
 без cancellation, а новый queued run в той же полосе отменяет предыдущий
@@ -109,6 +112,9 @@ DEFAULT_MANIFEST = ROOT / "manual-dev-channels.yml"
 
 MERGER_WORKFLOW_FILE = "manual-dev-merge.yml"
 MERGER_WORKFLOW_NAME = "manage / manual-dev-merge"
+# Merger всегда диспатчится с default branch: его workflow/скрипт -- trusted
+# код из main, а policy-ветка передаётся только input'ом policy_ref (данные).
+MERGER_WORKFLOW_REF = "main"
 TRAIN_WORKFLOW_FILE = "merge-train.yml"
 TRAIN_WORKFLOW_NAME = "manage / merge-train"
 POLICY_FILE = "manual-dev-channels.yml"
@@ -185,6 +191,18 @@ def dispatch_ref(policy: mdm.ChannelPolicy) -> str:
     (fah-manage-settings#86).
     """
     return DEFAULT_BRANCH
+
+
+def merger_policy_ref(policy: mdm.ChannelPolicy) -> str:
+    """Ref, откуда merger читает manual-dev-channels.yml как данные.
+
+    Self-канал policy-PR: его запись может существовать только в ветке PR,
+    поэтому policy_ref = ``head_ref`` (merger сверит запись с main).
+    Обычный канал: только main.
+    """
+    if is_self_channel(policy):
+        return policy.head_ref
+    return MERGER_WORKFLOW_REF
 
 
 def operator_gate_compatible(operator: str, dispatch_actor: str) -> bool:
@@ -271,16 +289,15 @@ def self_channel_policy_drift(
 ) -> str:
     """Проверить self-канал перед dispatch'ем; пустая строка = можно.
 
-    Merger всегда диспатчится из main (``dispatch_ref``), поэтому self-канал
-    безопасен только если его ``channel_id`` уже существует в policy main
-    (live, по ref=main):
+    Merger диспатчится из main (``dispatch_ref``), но policy для self-канала
+    читает с ветки через ``policy_ref``. Существующий ``channel_id``:
     запись ветки на exact head SHA обязана совпасть с live main-записью по
     всем полям (расширенный allowed_paths, ослабленные native checks, другой
     PR/head_ref -- отказ). Main читается в момент проверки, а не берётся из
     checkout: устаревший локальный main не эталон. НОВЫЙ self-канал (есть
-    только в ветке) не диспатчится: merger из main его не увидит, а branch-ref
-    попытка запрещена; его проведёт trusted-merger policy_ref-механизм
-    (fah-manage-settings#86).
+    только в ветке) пропускается к merger'у: он читает ветку как данные
+    policy_ref и сам проверяет строгую форму новой записи (repo/base/head_ref/
+    pr/native/paths) и номер открытого PR на exact head SHA до мутаций.
     """
     try:
         branch = _policy_entry(gh_read, policy, head_sha)
@@ -296,10 +313,9 @@ def self_channel_policy_drift(
     except (GitHubError, MergeTrainError, mdm.ManualDevMergeError) as exc:
         return f"self-channel: policy main не читается -- dispatch отменён: {exc}"
     if main_entry is None:
-        return (
-            "self-channel not in main yet; needs trusted-merger policy_ref "
-            "(fah-manage-settings#86)"
-        )
+        # Новый канал: merger получит policy_ref=ветка и валидирует запись
+        # строгой формой; train не блокирует и не сравнивает нечего.
+        return ""
     problems = []
     for name in _POLICY_COMPARED_FIELDS:
         # Эталон -- live main-entry, а не frozen policy из checkout: main мог
@@ -1110,6 +1126,7 @@ class Decision:
     pr: int = 0
     head_sha: str = ""
     dispatch_ref: str = ""
+    policy_ref: str = ""
     producer: ProducerState | None = None
 
     @property
@@ -1130,6 +1147,7 @@ class Decision:
             "pr": self.pr,
             "head_sha": self.head_sha,
             "dispatch_ref": self.dispatch_ref,
+            "policy_ref": self.policy_ref,
         }
         if self.producer is not None:
             data["producer"] = {
@@ -1325,6 +1343,7 @@ def evaluate_channel(
         pr=policy.pr,
         head_sha=head_sha,
         dispatch_ref=dispatch_ref(policy),
+        policy_ref=merger_policy_ref(policy),
         producer=producer,
     )
 
@@ -1364,16 +1383,22 @@ def dispatch_merger(
     previous_run_ids = sorted(
         _run_int_id(run) for run in runs if _run_int_id(run) > 0
     )
+    policy_ref = str(decision.policy_ref or "").strip() or MERGER_WORKFLOW_REF
     gh.post(
         f"/repos/{repo}/actions/workflows/{MERGER_WORKFLOW_FILE}/dispatches",
         {
+            # Всегда main: ветка никогда не даёт исполняемый workflow/скрипт.
             "ref": decision.dispatch_ref,
             "inputs": {
                 "channel_id": decision.channel_id,
                 "expected_head_sha": decision.head_sha,
                 # Полоса merger'а = repository канала; для self-канала это
-                # repository, а не head_ref (ref лишь откуда читается policy).
+                # repository, а не head_ref (policy_ref лишь откуда читается
+                # policy как данные).
                 "lane": lane,
+                # Для self-канала -- ветка policy-PR, иначе main. Merger
+                # сверяет запись канала с main до любых мутаций.
+                "policy_ref": policy_ref,
             },
         },
     )
@@ -1382,6 +1407,7 @@ def dispatch_merger(
         "kind": "merger",
         "channel_id": decision.channel_id,
         "lane": lane,
+        "policy_ref": policy_ref,
         "head_sha": decision.head_sha,
         "ref": decision.dispatch_ref,
         "previous_run_ids": previous_run_ids,

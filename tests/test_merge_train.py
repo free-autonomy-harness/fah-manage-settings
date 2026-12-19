@@ -5,8 +5,8 @@ manual-dev-merge за прогон. Dispatch разрешён только дл�
 открытым non-draft PR на exact head SHA, полным Files API == allowed_paths,
 успешными native checks, отсутствием cached reject (unavailable ограничен),
 свободным merger'ом и без уже смерженного/проваленного dispatch'а на этом SHA.
-Self-канал policy-PR и обычный канал диспатчатся только в main (default
-branch), никогда -- в ветку PR.
+Merger всегда диспатчится с ref=main: self-канал передаёт ветку policy-PR
+только input'ом policy_ref (policy как данные), обычный канал -- policy_ref=main.
 Event-режим workflow_run по умолчанию apply и не дублирует только что
 обработанный SHA; workflow_dispatch по умолчанию dry-run.
 """
@@ -509,6 +509,8 @@ class DispatchTest(MergeTrainTestCase):
                 "channel_id": policy.channel_id,
                 "expected_head_sha": HEAD_SHA,
                 "lane": policy.repository,
+                # Обычный канал: policy читается только из main.
+                "policy_ref": "main",
             },
         )
         plan = json.loads(stdout)
@@ -577,6 +579,21 @@ class DispatchTest(MergeTrainTestCase):
         with self.assertRaises(mt.MergeTrainError):
             mt.resolve_mode(event_name="schedule", dry_run=True, apply=True)
 
+    def test_merger_always_runs_from_main_and_only_policy_ref_differs(self) -> None:
+        ordinary = channel()
+        self.assertEqual(mt.dispatch_ref(ordinary), "main")
+        self.assertEqual(mt.merger_policy_ref(ordinary), "main")
+        self_channel = channel(
+            "manage-self",
+            repository=MANAGE_REPO,
+            pr=7,
+            head_ref="feat/policy-wave",
+            allowed_paths=("manual-dev-channels.yml",),
+        )
+        # Workflow/скрипт -- всегда main; ветка -- только данные policy_ref.
+        self.assertEqual(mt.dispatch_ref(self_channel), "main")
+        self.assertEqual(mt.merger_policy_ref(self_channel), "feat/policy-wave")
+
     def test_self_channel_dispatches_from_main(self) -> None:
         policy = channel(
             "manage-self",
@@ -600,6 +617,10 @@ class DispatchTest(MergeTrainTestCase):
         # Merger никогда не диспатчится с ветки PR: workflow исполнялся бы из
         # ветки с секретами и App-токеном.
         self.assertEqual(self.app.posts[0][1]["ref"], "main")
+        # Ветка -- только policy_ref (данные), workflow/скрипт -- из main.
+        self.assertEqual(
+            self.app.posts[0][1]["inputs"]["policy_ref"], "feat/policy-wave"
+        )
         # Полоса = repository канала, а не head_ref.
         self.assertEqual(self.app.posts[0][1]["inputs"]["lane"], MANAGE_REPO)
         # Policy ветки читается на exact head SHA, main -- для existence check.
@@ -612,9 +633,10 @@ class DispatchTest(MergeTrainTestCase):
         self.assertIn(f"ref={HEAD_SHA}", contents_gets[0])
         self.assertIn("ref=main", contents_gets[-1])
 
-    def test_new_self_channel_waits_for_policy_ref(self) -> None:
-        # Канал есть только в ветке PR: merger из main его не увидит, а
-        # branch-ref dispatch запрещён. Ждём policy_ref-механизм (#86).
+    def test_new_self_channel_dispatches_with_policy_ref(self) -> None:
+        # Канал есть только в ветке PR: merger читает ветку как policy_ref и
+        # сам проверяет строгую форму новой записи, поэтому train диспатчит
+        # его с ref=main, а не ждёт ручного вмешательства.
         policy = channel(
             "manage-self",
             repository=MANAGE_REPO,
@@ -635,10 +657,13 @@ class DispatchTest(MergeTrainTestCase):
         manifest = self.write_manifest(policy)
         code, stdout, _ = self.run_cli(self.base_argv(manifest) + ["--apply"])
         self.assertEqual(code, 0)
-        self.assertEqual(self.app.posts, [])
-        reason = json.loads(stdout)["reason"]
-        self.assertIn("not in main yet", reason)
-        self.assertIn("#86", reason)
+        self.assertEqual(len(self.app.posts), 1)
+        self.assertEqual(self.app.posts[0][1]["ref"], "main")
+        self.assertEqual(
+            self.app.posts[0][1]["inputs"]["policy_ref"], "feat/policy-wave"
+        )
+        plan = json.loads(stdout)
+        self.assertEqual(plan["ready"], [policy.channel_id])
 
     def test_head_sha_change_before_dispatch_cancels_post(self) -> None:
         policy = channel()
