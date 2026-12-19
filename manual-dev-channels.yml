@@ -6922,3 +6922,108 @@ channels:
     allowed_paths:
       - manual-dev-channels.yml
       - tests/test_manual_dev_merge.py
+
+  # Policy wave 37: live open PR queue re-checked through the GitHub API on
+  # 2026-12-20 (pulls API, pulls/N/files and check-runs on the exact head
+  # SHA): PR open, base main, not draft, mergeable, native check-runs on the
+  # head SHA success, and allowed_paths is the exact pulls/N/files set
+  # (alphabetical). Skipped candidates with reasons: fah-core#341 (already
+  # covered by enabled fah-core-341; live mergeable=false/dirty), fah-proxy#3
+  # (base feat/proxy-pr2-app-jwt, stacked), fah-work#51 and fah-shell#39
+  # (already covered by enabled channels), fah-verify#33 (mergeable=false/
+  # dirty).
+  fah-core-371:
+    # Verified head 6fb307dc86f68776239a197c4d9d6a1a99aa9852; native test=success;
+    # mergeable=true, mergeable_state=blocked (initial snapshot only);
+    # live pulls/371/files == allowed_paths (3 paths).
+    enabled: true
+    repository: free-autonomy-harness/fah-core
+    base_ref: main
+    head_ref: fix/idle-watchdog-live-run
+    pr: 371
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - .github/workflows/dispatch.yml
+      - scripts/dispatch.py
+      - tests/test_idle_watchdog.py
+
+  fah-work-65:
+    # Verified head 219b4f620fc0e0627ea0c3af144e149db6d5e853; native test=success;
+    # live pulls/65/files == allowed_paths (3 paths).
+    enabled: true
+    repository: free-autonomy-harness/fah-work
+    base_ref: main
+    head_ref: fix/runchain-timeouts
+    pr: 65
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - scripts/run_agent.sh
+      - scripts/run_chain.py
+      - tests/test_run_chain_timeouts.py
+
+  fah-work-67:
+    # Verified head 9cf912aa203c1609edefd89af4954ae3b757bb29; native test=success;
+    # live pulls/67/files == allowed_paths (3 paths).
+    enabled: true
+    repository: free-autonomy-harness/fah-work
+    base_ref: main
+    head_ref: t123-lessons-provenance
+    pr: 67
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - scripts/structured_memory.py
+      - tests/test_structured_memory.py
+      - tests/test_structured_memory_parity.py
+
+  fah-shell-44:
+    # Verified head b8f55be448577aadc964dcd8a5e140b1c6d4e2e7; native unit=success, parity=success;
+    # live pulls/44/files == allowed_paths (4 paths).
+    enabled: true
+    repository: free-autonomy-harness/fah-shell
+    base_ref: main
+    head_ref: t119-multi-key-lessons
+    pr: 44
+    native_checks: [unit, parity]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - scripts/ab_benchmark.py
+      - scripts/harness2_report.py
+      - tests/test_ab_benchmark.py
+      - tests/test_harness2_report.py
+
+  fah-docs-33:
+    # Verified head 33ece06f0b9529ed4833444faa85eb47e313ae4a; native docs=success;
+    # live pulls/33/files == allowed_paths (2 paths).
+    enabled: true
+    repository: free-autonomy-harness/fah-docs
+    base_ref: main
+    head_ref: t109-verify-agent-guide
+    pr: 33
+    native_checks: [docs]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - README.md
+      - guides/agent-guide-verify.md
+
+  fah-manage-settings-114:
+    # Verified head 62e9340b6ef9034e3d7e8330ce90b67b67d1061c; native test=success;
+    # live pulls/114/files == allowed_paths (2 paths).
+    enabled: true
+    repository: free-autonomy-harness/fah-manage-settings
+    base_ref: main
+    head_ref: fix/policy-ref-extra-channels
+    pr: 114
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - scripts/manual_dev_merge.py
+      - tests/test_manual_dev_merge.py
