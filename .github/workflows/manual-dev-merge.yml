@@ -1,5 +1,11 @@
 name: manage / manual-dev-merge
 
+# run-name виден в runs API без result-artifact: merge-train строит по нему
+# карту занятости полос (lane) и планирует по одному dispatch'у на свободную
+# полосу. Формат строго `manual-dev-merge <lane> <channel_id> <sha>` --
+# парсится merge_train.parse_run_lane.
+run-name: manual-dev-merge ${{ inputs.lane }} ${{ inputs.channel_id }} ${{ inputs.expected_head_sha }}
+
 # Узкий trusted merge для замороженных manual-development каналов.
 # Это НЕ kernel-merge и НЕ общий admin-merge: workflow_dispatch принимает
 # только channel_id + exact expected_head_sha (+ policy_ref), а

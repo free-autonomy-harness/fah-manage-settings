@@ -1,10 +1,12 @@
 """Тесты merge-train dispatcher'а.
 
-Контракт: train сам ничего не мержит и делает ровно один workflow_dispatch
-manual-dev-merge за прогон. Dispatch разрешён только для enabled канала с
-открытым non-draft PR на exact head SHA, полным Files API == allowed_paths,
-успешными native checks, отсутствием cached reject (unavailable ограничен),
-свободным merger'ом и без уже смерженного/проваленного dispatch'а на этом SHA.
+Контракт: train сам ничего не мержит и за прогон делает не больше одного
+workflow_dispatch manual-dev-merge на КАЖДУЮ свободную lane (per-repository
+полосу merger'а), а не один глобально. Dispatch разрешён только для enabled
+канала с открытым non-draft PR на exact head SHA, полным Files API ==
+allowed_paths, успешными native checks, отсутствием cached reject (unavailable
+ограничен), свободной lane канала и без уже смерженного/проваленного
+dispatch'а на этом SHA.
 Merger всегда диспатчится с ref=main: self-канал передаёт ветку policy-PR
 только input'ом policy_ref (policy как данные), обычный канал -- policy_ref=main.
 Event-режим workflow_run по умолчанию apply и не дублирует только что
@@ -45,6 +47,7 @@ MANAGE_APP_ID = 130773
 NATIVE_APP_ID = 15368
 MANAGE_REPO = "free-autonomy-harness/fah-manage-settings"
 WORKFLOW = ROOT / ".github" / "workflows" / "merge-train.yml"
+MERGER_WORKFLOW = ROOT / ".github" / "workflows" / "manual-dev-merge.yml"
 
 
 # -------------------------------------------------------------------- fakes
@@ -229,6 +232,29 @@ def check_runs_handler(runs_by_name: dict[str, list[dict]]):
         return {"check_runs": runs_by_name.get(name, [])}
 
     return handler
+
+
+def runs_pages_handler(
+    pages: dict[int, list[dict]], *, total_count: int | None = None
+):
+    """Постраничный ответ runs API: страница из query ``page``."""
+
+    def handler(path: str) -> dict:
+        query = parse_qs(urlparse(path).query)
+        page = int((query.get("page") or ["1"])[0])
+        payload: dict = {"workflow_runs": pages.get(page, [])}
+        if total_count is not None:
+            payload["total_count"] = total_count
+        return payload
+
+    return handler
+
+
+def completed_runs(start: int, count: int) -> list[dict]:
+    return [
+        {"id": start + index, "status": "completed", "conclusion": "success"}
+        for index in range(count)
+    ]
 
 
 def artifact_zip(result: dict) -> bytes:
@@ -756,7 +782,7 @@ class DispatchTest(MergeTrainTestCase):
         self.assertEqual(self.app.posts, [])
         plan = json.loads(stdout)
         self.assertIn("TOCTOU", plan["reason"])
-        self.assertFalse(plan["dispatched"]["dispatched"])
+        self.assertFalse(plan["dispatched"][0]["dispatched"])
 
     def test_self_channel_policy_drift_cancels_post(self) -> None:
         # Локальный manifest -- main на момент checkout (уже widened), ветка PR
@@ -867,6 +893,518 @@ class DispatchTest(MergeTrainTestCase):
             any("/pulls/2" in path for path in self.reader.gets),
             "второй канал не должен читаться при --limit 1",
         )
+
+
+# ------------------------------------------------------------ lane mapping
+class LaneParsingTest(unittest.TestCase):
+    REPO = "free-autonomy-harness/fah-shell"
+
+    def title(self, lane: str = REPO) -> str:
+        return f"manual-dev-merge {lane} fah-shell-1 {HEAD_SHA}"
+
+    def test_run_name_is_read_from_display_title(self) -> None:
+        self.assertEqual(
+            mt.parse_run_lane({"display_title": self.title()}), self.REPO
+        )
+
+    def test_run_name_falls_back_to_name(self) -> None:
+        self.assertEqual(mt.parse_run_lane({"name": self.title()}), self.REPO)
+
+    def test_display_title_wins_over_workflow_name(self) -> None:
+        run = {
+            "display_title": self.title(),
+            "name": "manage / manual-dev-merge",
+        }
+        self.assertEqual(mt.parse_run_lane(run), self.REPO)
+
+    def test_unrecognized_titles_are_none(self) -> None:
+        for run in (
+            {},
+            {"name": "manage / manual-dev-merge"},
+            {"display_title": "Merge pull request #1 from owner/branch"},
+            {"display_title": "manual-dev-merge"},
+            {"display_title": f"manual-dev-merge not-a-lane fah-shell-1 {HEAD_SHA}"},
+            {"display_title": f"manual-dev-merge owner/repo/extra fah-shell-1 {HEAD_SHA}"},
+            {"display_title": f"manual_dev_merge {self.REPO} fah-shell-1 {HEAD_SHA}"},
+        ):
+            with self.subTest(run=run):
+                self.assertIsNone(mt.parse_run_lane(run))
+
+    def test_occupancy_maps_only_active_runs(self) -> None:
+        runs = [
+            {"id": 1, "status": "in_progress", "display_title": self.title()},
+            {
+                "id": 2,
+                "status": "queued",
+                "display_title": self.title("free-autonomy-harness/fah-docs"),
+            },
+            {
+                "id": 3,
+                "status": "completed",
+                "conclusion": "success",
+                "display_title": self.title("free-autonomy-harness/fah-work"),
+            },
+        ]
+        occupancy = mt.lane_occupancy(runs)
+        self.assertFalse(occupancy.block_all)
+        self.assertEqual(occupancy.run_ids, (1, 2))
+        self.assertTrue(occupancy.is_busy(self.REPO))
+        # Регистр не делает полосу свободной: merger различает Owner/Repo.
+        self.assertTrue(occupancy.is_busy("Free-Autonomy-Harness/FAH-Docs"))
+        self.assertFalse(occupancy.is_busy("free-autonomy-harness/fah-work"))
+
+    def test_legacy_active_run_without_lane_blocks_all(self) -> None:
+        runs = [
+            {"id": 55, "status": "in_progress", "name": "manage / manual-dev-merge"},
+            {"id": 56, "status": "queued", "display_title": self.title()},
+        ]
+        occupancy = mt.lane_occupancy(runs)
+        self.assertTrue(occupancy.block_all)
+        self.assertTrue(occupancy.is_busy(self.REPO))
+        self.assertTrue(occupancy.is_busy("free-autonomy-harness/fah-docs"))
+
+
+# ----------------------------------------------------------- runs listing
+class WorkflowRunsListingTest(MergeTrainTestCase):
+    URL = (
+        f"/repos/{MANAGE_REPO}/actions/workflows/"
+        f"{mt.MERGER_WORKFLOW_FILE}/runs"
+    )
+
+    def test_full_listing_follows_pages_to_the_end(self) -> None:
+        # Верхнее окно в 10 runs теряло active run со второй страницы:
+        # occupancy обязана видеть ВСЕ runs, а не только свежие.
+        active = {
+            "id": 101,
+            "status": "in_progress",
+            "conclusion": None,
+            "display_title": (
+                "manual-dev-merge free-autonomy-harness/fah-shell "
+                f"shell {HEAD_SHA}"
+            ),
+        }
+        self.reader.on_get(
+            self.URL,
+            runs_pages_handler(
+                {1: completed_runs(1, 100), 2: [active]}, total_count=101
+            ),
+        )
+        runs, complete = mt.list_workflow_runs(
+            self.reader, MANAGE_REPO, mt.MERGER_WORKFLOW_FILE
+        )
+        self.assertTrue(complete)
+        self.assertEqual([run["id"] for run in runs], list(range(1, 102)))
+        self.assertTrue(
+            mt.lane_occupancy(runs).is_busy("free-autonomy-harness/fah-shell")
+        )
+
+    def test_page_cap_without_total_count_is_incomplete(self) -> None:
+        self.reader.on_get(
+            self.URL,
+            runs_pages_handler(
+                {1: completed_runs(1, 100), 2: completed_runs(101, 100)}
+            ),
+        )
+        with mock.patch.object(mt, "MAX_RUN_PAGES", 2):
+            runs, complete = mt.list_workflow_runs(
+                self.reader, MANAGE_REPO, mt.MERGER_WORKFLOW_FILE
+            )
+        self.assertFalse(complete)
+        self.assertEqual(len(runs), 200)
+
+    def test_page_cap_with_total_count_is_complete(self) -> None:
+        self.reader.on_get(
+            self.URL,
+            runs_pages_handler({1: completed_runs(1, 100)}, total_count=100),
+        )
+        with mock.patch.object(mt, "MAX_RUN_PAGES", 1):
+            runs, complete = mt.list_workflow_runs(
+                self.reader, MANAGE_REPO, mt.MERGER_WORKFLOW_FILE
+            )
+        self.assertTrue(complete)
+        self.assertEqual(len(runs), 100)
+
+    def test_bounded_window_still_trims(self) -> None:
+        self.reader.on_get(
+            self.URL, runs_pages_handler({1: completed_runs(1, 100)})
+        )
+        runs, _ = mt.list_workflow_runs(
+            self.reader, MANAGE_REPO, mt.MERGER_WORKFLOW_FILE, max_runs=10
+        )
+        self.assertEqual(len(runs), 10)
+
+    def test_truncated_listing_blocks_every_lane(self) -> None:
+        occupancy = mt.lane_occupancy([], truncated=True)
+        self.assertTrue(occupancy.is_busy("free-autonomy-harness/fah-shell"))
+        self.assertIn(
+            "неполон",
+            mt.lane_busy_reason("free-autonomy-harness/fah-shell", occupancy),
+        )
+
+
+# ----------------------------------------------------------- parallel lanes
+class ParallelLanesTest(MergeTrainTestCase):
+    def test_two_free_lanes_dispatch_two_mergers(self) -> None:
+        shell = channel(
+            "shell", repository="free-autonomy-harness/fah-shell", pr=1
+        )
+        docs = channel(
+            "docs",
+            repository="free-autonomy-harness/fah-docs",
+            pr=2,
+            head_ref="manual/docs",
+        )
+        self.setup_channel(shell)
+        self.setup_channel(docs)
+        manifest = self.write_manifest(shell, docs)
+        code, stdout, stderr = self.run_cli(
+            self.base_argv(manifest) + ["--apply"]
+        )
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual(len(self.app.posts), 2)
+        # Каналы оцениваются в порядке channel_id (docs < shell).
+        self.assertEqual(
+            [data["inputs"]["lane"] for _, data in self.app.posts],
+            [docs.repository, shell.repository],
+        )
+        plan = json.loads(stdout)
+        self.assertEqual(plan["busy_lanes"], [])
+        self.assertFalse(plan["lanes_blocked_all"])
+        self.assertEqual(plan["selected"], ["docs", "shell"])
+
+    def test_busy_lane_is_skipped_while_other_lane_dispatches(self) -> None:
+        shell = channel(
+            "shell", repository="free-autonomy-harness/fah-shell", pr=1
+        )
+        docs = channel(
+            "docs",
+            repository="free-autonomy-harness/fah-docs",
+            pr=2,
+            head_ref="manual/docs",
+        )
+        self.setup_channel(shell)
+        self.setup_channel(docs)
+        self.set_runs(
+            [
+                {
+                    "id": 55,
+                    "status": "in_progress",
+                    "conclusion": None,
+                    "display_title": (
+                        f"manual-dev-merge {shell.repository} shell {HEAD_SHA}"
+                    ),
+                }
+            ]
+        )
+        manifest = self.write_manifest(shell, docs)
+        code, stdout, stderr = self.run_cli(
+            self.base_argv(manifest) + ["--apply"]
+        )
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual(len(self.app.posts), 1)
+        self.assertEqual(
+            self.app.posts[0][1]["inputs"]["lane"], docs.repository
+        )
+        plan = json.loads(stdout)
+        self.assertEqual(plan["busy_lanes"], [shell.repository])
+        self.assertEqual(plan["selected"], ["docs"])
+
+    def test_active_run_beyond_first_page_still_blocks_its_lane(self) -> None:
+        # Регресс: окно в 10 runs не видело старый active run, и dispatch в
+        # занятую lane отменял его pending. Полная выборка видит 2-ю страницу.
+        shell = channel(
+            "shell", repository="free-autonomy-harness/fah-shell", pr=1
+        )
+        docs = channel(
+            "docs",
+            repository="free-autonomy-harness/fah-docs",
+            pr=2,
+            head_ref="manual/docs",
+        )
+        self.setup_channel(shell)
+        self.setup_channel(docs)
+        self.reader.on_get(
+            f"/repos/{MANAGE_REPO}/actions/workflows/"
+            f"{mt.MERGER_WORKFLOW_FILE}/runs",
+            runs_pages_handler(
+                {
+                    1: completed_runs(1, 100),
+                    2: [
+                        {
+                            "id": 999,
+                            "status": "in_progress",
+                            "conclusion": None,
+                            "display_title": (
+                                f"manual-dev-merge {shell.repository} "
+                                f"shell {HEAD_SHA}"
+                            ),
+                        }
+                    ],
+                },
+                total_count=101,
+            ),
+        )
+        manifest = self.write_manifest(shell, docs)
+        code, stdout, stderr = self.run_cli(
+            self.base_argv(manifest) + ["--apply", "--run-history", "0"]
+        )
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual(
+            [data["inputs"]["lane"] for _, data in self.app.posts],
+            [docs.repository],
+        )
+        plan = json.loads(stdout)
+        self.assertEqual(plan["busy_lanes"], [shell.repository])
+
+    def test_truncated_runs_listing_blocks_all_dispatch(self) -> None:
+        # Нельзя доказать, что lane свободна: хвост списка runs обрезан
+        # лимитом страниц -> консервативный block_all, ни одного POST.
+        shell = channel(
+            "shell", repository="free-autonomy-harness/fah-shell", pr=1
+        )
+        docs = channel(
+            "docs",
+            repository="free-autonomy-harness/fah-docs",
+            pr=2,
+            head_ref="manual/docs",
+        )
+        self.setup_channel(shell)
+        self.setup_channel(docs)
+        self.reader.on_get(
+            f"/repos/{MANAGE_REPO}/actions/workflows/"
+            f"{mt.MERGER_WORKFLOW_FILE}/runs",
+            runs_pages_handler({1: completed_runs(1, 100)}),
+        )
+        manifest = self.write_manifest(shell, docs)
+        with mock.patch.object(mt, "MAX_RUN_PAGES", 1):
+            code, stdout, _ = self.run_cli(
+                self.base_argv(manifest) + ["--apply", "--run-history", "0"]
+            )
+        self.assertEqual(code, 0)
+        self.assertEqual(self.app.posts, [])
+        plan = json.loads(stdout)
+        self.assertTrue(plan["lanes_blocked_all"])
+        self.assertIn("неполон", plan["reason"])
+
+    def test_legacy_active_run_without_run_name_blocks_all_lanes(self) -> None:
+        shell = channel(
+            "shell", repository="free-autonomy-harness/fah-shell", pr=1
+        )
+        docs = channel(
+            "docs",
+            repository="free-autonomy-harness/fah-docs",
+            pr=2,
+            head_ref="manual/docs",
+        )
+        self.setup_channel(shell)
+        self.setup_channel(docs)
+        self.set_runs(
+            [
+                {
+                    "id": 55,
+                    "status": "in_progress",
+                    "conclusion": None,
+                    "name": "manage / manual-dev-merge",
+                }
+            ]
+        )
+        manifest = self.write_manifest(shell, docs)
+        code, stdout, _ = self.run_cli(
+            self.base_argv(manifest) + ["--apply"]
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(self.app.posts, [])
+        plan = json.loads(stdout)
+        self.assertTrue(plan["lanes_blocked_all"])
+        self.assertIn("уже active", plan["reason"])
+        self.assertIn("консервативно", plan["reason"])
+
+    def test_no_more_than_one_dispatch_per_lane(self) -> None:
+        first = channel(
+            "first", repository="free-autonomy-harness/fah-shell", pr=1
+        )
+        second = channel(
+            "second",
+            repository="free-autonomy-harness/fah-shell",
+            pr=2,
+            head_ref="manual/second",
+        )
+        self.setup_channel(first)
+        self.setup_channel(second, sha=OTHER_SHA)
+        manifest = self.write_manifest(first, second)
+        code, stdout, stderr = self.run_cli(
+            self.base_argv(manifest) + ["--apply"]
+        )
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual(len(self.app.posts), 1)
+        plan = json.loads(stdout)
+        # Оба канала оценены и готовы, но lane одна -> выбран только первый.
+        self.assertEqual(plan["ready"], ["first", "second"])
+        self.assertEqual(plan["selected"], ["first"])
+
+    def test_wait_mode_keeps_single_merger_dispatch(self) -> None:
+        shell = channel(
+            "shell", repository="free-autonomy-harness/fah-shell", pr=1
+        )
+        docs = channel(
+            "docs",
+            repository="free-autonomy-harness/fah-docs",
+            pr=2,
+            head_ref="manual/docs",
+        )
+        self.setup_channel(shell)
+        self.setup_channel(docs)
+        manifest = self.write_manifest(shell, docs)
+        code, stdout, _ = self.run_cli(
+            self.base_argv(manifest)
+            + ["--apply", "--wait", "--wait-timeout", "0"]
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(len(self.app.posts), 1)
+        self.assertTrue(json.loads(stdout)["waited"]["timeout"])
+
+
+class DispatchPrecheckLaneTest(MergeTrainTestCase):
+    LANE = "free-autonomy-harness/fah-shell"
+
+    def decision(self) -> mt.Decision:
+        return mt.Decision(
+            channel_id="shell",
+            action="dispatch_merger",
+            reason="test",
+            repository=self.LANE,
+            pr=1,
+            head_sha=HEAD_SHA,
+            dispatch_ref="main",
+        )
+
+    def test_other_lane_activity_does_not_cancel(self) -> None:
+        self.set_runs(
+            [
+                {
+                    "id": 55,
+                    "status": "in_progress",
+                    "conclusion": None,
+                    "display_title": (
+                        "manual-dev-merge free-autonomy-harness/fah-docs "
+                        f"docs {HEAD_SHA}"
+                    ),
+                }
+            ]
+        )
+        result = mt.dispatch_merger(
+            self.app, self.reader, MANAGE_REPO, self.decision()
+        )
+        self.assertTrue(result["dispatched"])
+        self.assertEqual(len(self.app.posts), 1)
+        self.assertEqual(self.app.posts[0][1]["inputs"]["lane"], self.LANE)
+
+    def test_same_lane_activity_cancels(self) -> None:
+        self.set_runs(
+            [
+                {
+                    "id": 55,
+                    "status": "in_progress",
+                    "conclusion": None,
+                    "display_title": f"manual-dev-merge {self.LANE} shell {HEAD_SHA}",
+                }
+            ]
+        )
+        result = mt.dispatch_merger(
+            self.app, self.reader, MANAGE_REPO, self.decision()
+        )
+        self.assertFalse(result["dispatched"])
+        self.assertTrue(result["busy"])
+        self.assertEqual(self.app.posts, [])
+
+    def test_unrecognized_active_run_cancels_every_lane(self) -> None:
+        self.set_runs(
+            [
+                {
+                    "id": 55,
+                    "status": "in_progress",
+                    "conclusion": None,
+                    "name": "manage / manual-dev-merge",
+                }
+            ]
+        )
+        result = mt.dispatch_merger(
+            self.app, self.reader, MANAGE_REPO, self.decision()
+        )
+        self.assertFalse(result["dispatched"])
+        self.assertTrue(result["busy"])
+        self.assertIn("консервативно", result["reason"])
+        self.assertEqual(self.app.posts, [])
+
+    def test_truncated_runs_listing_cancels_dispatch(self) -> None:
+        # Pre-POST recheck не может доказать свободу lane при обрезанном
+        # списке runs -- dispatch отменяется консервативно.
+        self.set_runs(completed_runs(1, 100))
+        with mock.patch.object(mt, "MAX_RUN_PAGES", 1):
+            result = mt.dispatch_merger(
+                self.app, self.reader, MANAGE_REPO, self.decision()
+            )
+        self.assertFalse(result["dispatched"])
+        self.assertTrue(result["busy"])
+        self.assertIn("неполон", result["reason"])
+        self.assertEqual(self.app.posts, [])
+
+
+# -------------------------------------------------------- dispatch exit code
+class DispatchExitCodeTest(MergeTrainTestCase):
+    def two_lanes(self) -> str:
+        shell = channel(
+            "shell", repository="free-autonomy-harness/fah-shell", pr=1
+        )
+        docs = channel(
+            "docs",
+            repository="free-autonomy-harness/fah-docs",
+            pr=2,
+            head_ref="manual/docs",
+        )
+        self.setup_channel(shell)
+        self.setup_channel(docs)
+        return self.write_manifest(shell, docs)
+
+    def test_partial_dispatch_failure_is_nonzero(self) -> None:
+        # Один dispatch прошёл, другой упал: workflow не должен быть зелёным.
+        manifest = self.two_lanes()
+        results = [
+            {
+                "dispatched": True,
+                "kind": "merger",
+                "channel_id": "docs",
+                "lane": "free-autonomy-harness/fah-docs",
+            },
+            {
+                "dispatched": False,
+                "kind": "merger",
+                "channel_id": "shell",
+                "reason": "lane пуст: repository канала неизвестен",
+            },
+        ]
+        with mock.patch.object(mt, "dispatch_merger", side_effect=results):
+            code, stdout, stderr = self.run_cli(
+                self.base_argv(manifest) + ["--apply"]
+            )
+        self.assertEqual(code, 1)
+        self.assertIn("dispatch FAILED shell", stderr)
+        self.assertIn("lane пуст", stderr)
+        plan = json.loads(stdout)
+        self.assertEqual(
+            [result["dispatched"] for result in plan["dispatched"]],
+            [True, False],
+        )
+
+    def test_all_dispatches_successful_is_zero(self) -> None:
+        manifest = self.two_lanes()
+        code, stdout, stderr = self.run_cli(
+            self.base_argv(manifest) + ["--apply"]
+        )
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual(len(self.app.posts), 2)
+        plan = json.loads(stdout)
+        self.assertTrue(all(r["dispatched"] for r in plan["dispatched"]))
 
 
 # ------------------------------------------------------------------- skips
@@ -1013,7 +1551,7 @@ class SkipTest(MergeTrainTestCase):
         code, stdout, _ = self.run_cli(self.base_argv(manifest) + ["--apply"])
         self.assertEqual(code, 0)
         self.assertEqual(self.app.posts, [])
-        dispatched = json.loads(stdout)["dispatched"]
+        dispatched = json.loads(stdout)["dispatched"][0]
         self.assertFalse(dispatched["dispatched"])
         self.assertTrue(dispatched["busy"])
         self.assertIn("перед dispatch", dispatched["reason"])
@@ -1429,7 +1967,7 @@ class ProducerTest(MergeTrainTestCase):
         plan = json.loads(stdout)
         self.assertEqual(plan["producer_ready"], ["core-318"])
         self.assertEqual(plan["ready"], [])
-        self.assertEqual(plan["dispatched"]["kind"], "producer")
+        self.assertEqual(plan["dispatched"][0]["kind"], "producer")
         # Audit-лог dispatch'а producer'а (stderr), не merger'а.
         self.assertIn(
             "merge_train: dispatched producer verify-pr.yml", stderr
@@ -1552,12 +2090,15 @@ class ProducerTest(MergeTrainTestCase):
             self.base_argv(manifest) + ["--apply"]
         )
         self.assertEqual(code, 0)
+        # Обе полосы -- один repository fah-core: за цикл не больше одного
+        # dispatch в lane, поэтому второй канал только оценён, но не выбран.
         self.assertEqual(len(self.app.posts), 1)
         self.assertEqual(
             self.app.posts[0][1]["inputs"]["pr"], "318"
         )
         plan = json.loads(stdout)
-        self.assertEqual(len(plan["decisions"]), 1)
+        self.assertEqual(len(plan["decisions"]), 2)
+        self.assertEqual(plan["selected"], ["core-318"])
 
     def test_active_producer_run_is_idempotent(self) -> None:
         policy = self.core_channel()
@@ -1955,6 +2496,30 @@ class WorkflowTest(unittest.TestCase):
         )
         self.assertIn('dispatch_actor="${APP_SLUG}[bot]"', step["run"])
         self.assertNotIn("${{ github.actor }}", step["run"])
+
+
+class MergerWorkflowTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.doc = yaml.safe_load(MERGER_WORKFLOW.read_text(encoding="utf-8")) or {}
+
+    def test_run_name_exposes_lane_channel_and_sha(self) -> None:
+        # Lane в run-name -- источник карты занятости полос для merge-train
+        # (runs API без artifact). Формат парсится merge_train.parse_run_lane.
+        self.assertEqual(
+            self.doc.get("run-name"),
+            "manual-dev-merge ${{ inputs.lane }} ${{ inputs.channel_id }} "
+            "${{ inputs.expected_head_sha }}",
+        )
+
+    def test_run_name_format_round_trips_through_parser(self) -> None:
+        lane = "free-autonomy-harness/fah-shell"
+        title = f"manual-dev-merge {lane} fah-shell-1 {HEAD_SHA}"
+        self.assertEqual(mt.parse_run_lane({"display_title": title}), lane)
+        self.assertTrue(
+            mt.lane_occupancy(
+                [{"id": 1, "status": "in_progress", "display_title": title}]
+            ).is_busy(lane)
+        )
 
 
 if __name__ == "__main__":
