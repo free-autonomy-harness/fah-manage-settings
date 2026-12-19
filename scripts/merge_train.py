@@ -29,7 +29,7 @@ cron-watchdog'ом.
 
 * ``workflow_run`` completed от ``manual-dev-merge`` -- event-driven
   продолжение цепочки; default = apply;
-* ``schedule`` */15 -- fallback-watchdog; workflow явно передаёт --apply;
+* ``schedule`` */5 -- fallback-watchdog; workflow явно передаёт --apply;
 * ``workflow_dispatch`` -- ручной запуск; default = dry-run, реальный
   dispatch только при явном ``dry_run=false``. Разрешён только с default
   branch (``refs/heads/main``): dispatch с ветки исполнял бы её код с
@@ -80,13 +80,20 @@ producer-статуса нет) ``POST <repo>/actions/workflows/<producer>/dispa
 * ``gh`` -- App-токен ``MANAGE_APP_ID``: ТОЛЬКО POST dispatch'ей. App имеет
   actions: write, но НЕ имеет checks/statuses (это доказал live
   permission-зонд), поэтому читать им нельзя;
-* ``gh_read`` -- workflow ``GITHUB_TOKEN``: ВСЕ GET'ы (PR/files/check-runs/
-  commit statuses/workflow runs/artifacts/policy contents). Workflow
-  запрашивает ровно contents/pull-requests/checks/statuses/actions: read.
+* ``gh_read`` -- workflow ``GITHUB_TOKEN``: ВСЕ обычные GET'ы (PR/files/
+  check-runs/commit statuses/workflow runs/artifacts/policy contents).
+  Workflow запрашивает ровно contents/pull-requests/checks/statuses/actions:
+  read;
+* ``protection_gh`` -- read-only App-токен ``PROTECTION_TOKEN``
+  (administration: read): ТОЛЬКО GET branch protection. Никаких других
+  чтений и никогда POST.
 
 Branch protection (administration) для ``GITHUB_TOKEN`` недоступна: 403
 трактуется как раньше (R3) -- declared producer mapping или честный
-fail-closed skip, а не выдуманные required statuses.
+fail-closed skip, а не выдуманные required statuses. Отдельный read-only
+App-токен ``PROTECTION_TOKEN`` (administration: read) читает live protection,
+когда он передан: administration есть только у установки App, поэтому без
+этого токена required statuses честно неизвестны.
 """
 from __future__ import annotations
 
@@ -958,6 +965,8 @@ def required_status_contexts(
     gh_read: Any,
     policy: mdm.ChannelPolicy,
     cache: dict[tuple[str, str], tuple[str, ...] | None],
+    *,
+    protection_gh: Any | None = None,
 ) -> tuple[str, ...] | None:
     """Required status contexts из live branch protection (кэш на прогон).
 
@@ -966,17 +975,21 @@ def required_status_contexts(
     попадают в contexts, но producer-гейт берёт только
     ``PRODUCER_STATUS_NAMES``.
 
-    Читает read-клиент (workflow ``GITHUB_TOKEN``): administration ему
-    недоступна, поэтому 403 здесь -- ожидаемый R3-случай (declared mapping
-    или fail-closed skip), а не повод просить лишние права у App-токена.
+    ``protection_gh`` -- read-only App-клиент с administration: read
+    (``PROTECTION_TOKEN``). ``GITHUB_TOKEN`` administration не имеет никогда,
+    поэтому без этого клиента 403 -- ожидаемый R3-случай (declared mapping
+    или fail-closed skip), а не повод выдумывать required statuses. Клиент
+    используется ТОЛЬКО для этого GET'а: остальные чтения остаются на
+    ``gh_read``.
     """
     key = (policy.repository, policy.base_ref)
     if key in cache:
         return cache[key]
     quoted = urllib.parse.quote(policy.base_ref, safe="")
     contexts: tuple[str, ...] | None
+    client = protection_gh if protection_gh is not None else gh_read
     try:
-        data = gh_read.get(
+        data = client.get(
             f"/repos/{policy.repository}/branches/{quoted}"
             "/protection/required_status_checks"
         )
@@ -1094,17 +1107,21 @@ def producer_state(
     head_sha: str,
     *,
     protection_cache: dict[tuple[str, str], tuple[str, ...] | None],
+    protection_gh: Any | None = None,
 ) -> ProducerState:
     """Проверить required producer-statuses на exact head SHA.
 
-    Источник required contexts -- live branch protection; если она
-    недоступна (401/403), используется declared mapping, а без mapping --
-    честный fail-closed skip. Pending/failure/неизвестное состояние
-    блокируют, missing при известном mapping требует dispatch producer'а.
-    Ошибка API runs/statuses тоже даёт skip, а не повторный dispatch.
+    Источник required contexts -- live branch protection (читается
+    ``protection_gh``, если он есть); если она недоступна (401/403),
+    используется declared mapping, а без mapping -- честный fail-closed skip.
+    Pending/failure/неизвестное состояние блокируют, missing при известном
+    mapping требует dispatch producer'а. Ошибка API runs/statuses тоже даёт
+    skip, а не повторный dispatch.
     """
     spec = producer_spec(policy.repository)
-    contexts = required_status_contexts(gh_read, policy, protection_cache)
+    contexts = required_status_contexts(
+        gh_read, policy, protection_cache, protection_gh=protection_gh
+    )
     if contexts is None:
         if spec is None:
             return ProducerState(
@@ -1320,6 +1337,7 @@ def evaluate_channel(
     protection_cache: dict[tuple[str, str], tuple[str, ...] | None] | None = None,
     pause_fallback_gh: Any | None = None,
     allow_unverified_pause: bool = False,
+    protection_gh: Any | None = None,
 ) -> Decision:
     """Решить, готов ли канал; ничего не мутирует."""
     try:
@@ -1413,7 +1431,11 @@ def evaluate_channel(
     if protection_cache is None:
         protection_cache = {}
     producer = producer_state(
-        gh_read, policy, head_sha, protection_cache=protection_cache
+        gh_read,
+        policy,
+        head_sha,
+        protection_cache=protection_cache,
+        protection_gh=protection_gh,
     )
     if producer.kind == "failure":
         return _skip(policy, f"producer: {producer.reason}", head_sha, producer=producer)
@@ -1679,12 +1701,15 @@ def run_train(
     *,
     sleep: Callable[[float], None] = time.sleep,
     clock: Callable[[], float] = time.monotonic,
+    protection_gh: Any | None = None,
 ) -> int:
     """Один цикл train'а.
 
     ``gh`` -- App-клиент (только POST dispatch'ей), ``gh_read`` -- workflow
-    ``GITHUB_TOKEN`` (все GET'ы). Смешивать нельзя: App не имеет checks/
-    statuses, а GITHUB_TOKEN не имеет actions: write.
+    ``GITHUB_TOKEN`` (все GET'ы), ``protection_gh`` -- read-only App-клиент
+    administration: read для branch protection (единственное чтение,
+    которое GITHUB_TOKEN не может обслужить). Смешивать клиентов нельзя:
+    App не имеет checks/statuses, а GITHUB_TOKEN не имеет actions: write.
     """
     plan: dict[str, Any] = {
         "mode": mode,
@@ -1883,6 +1908,7 @@ def run_train(
                 protection_cache=protection_cache,
                 pause_fallback_gh=gh,
                 allow_unverified_pause=True,
+                protection_gh=protection_gh,
             )
         except GitHubError as exc:
             if exc.status not in (403, 404):
@@ -2024,19 +2050,37 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def protection_client(protection_gh: Any | None = None) -> Any | None:
+    """Read-only клиент branch protection: явный аргумент или PROTECTION_TOKEN.
+
+    Токен не обязателен: без него protection читается GITHUB_TOKEN'ом, его
+    403 ведёт к declared mapping / честному fail-closed skip. Отдельный
+    клиент нужен только потому, что administration есть у установки App.
+    """
+    if protection_gh is not None:
+        return protection_gh
+    token = os.environ.get("PROTECTION_TOKEN", "").strip()
+    if not token:
+        return None
+    return GitHub(token=token)
+
+
 def main(
     argv: list[str] | None = None,
     *,
     gh: Any = None,
     gh_read: Any = None,
+    protection_gh: Any = None,
     sleep: Callable[[float], None] = time.sleep,
     clock: Callable[[], float] = time.monotonic,
 ) -> int:
     """CLI entrypoint.
 
     ``gh`` -- write-клиент App'а (POST dispatch'ей), ``gh_read`` -- read-клиент
-    workflow ``GITHUB_TOKEN`` (все GET'ы). В workflow им соответствуют
-    ``APP_TOKEN`` и ``GH_TOKEN``; здесь они никогда не подменяют друг друга:
+    workflow ``GITHUB_TOKEN`` (все GET'ы), ``protection_gh`` -- read-only
+    App-клиент administration: read (branch protection; ``PROTECTION_TOKEN``).
+    В workflow им соответствуют ``APP_TOKEN``, ``GH_TOKEN`` и
+    ``PROTECTION_TOKEN``; здесь они никогда не подменяют друг друга:
     apply без App-токена -- fail-closed, а не dispatch read-токеном.
     """
     args = build_parser().parse_args(argv)
@@ -2074,8 +2118,19 @@ def main(
                     file=sys.stderr,
                 )
                 return 2
+    if protection_gh is None:
+        protection_gh = protection_client()
     try:
-        return run_train(gh, gh_read, args, event, mode, sleep=sleep, clock=clock)
+        return run_train(
+            gh,
+            gh_read,
+            args,
+            event,
+            mode,
+            sleep=sleep,
+            clock=clock,
+            protection_gh=protection_gh,
+        )
     except (MergeTrainError, mdm.ManualDevMergeError, GitHubError) as exc:
         print(f"merge_train: {exc}", file=sys.stderr)
         return 2
