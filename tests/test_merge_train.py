@@ -1731,6 +1731,32 @@ class WorkflowTest(unittest.TestCase):
         self.assertIn("Run merge train", steps)
         self.assertLess(steps.index("Admin App token"), steps.index("Run merge train"))
 
+    def test_app_token_is_least_privilege(self) -> None:
+        # Без permission-* App-токен получал ВСЕ права установки на 9 репо.
+        steps = {
+            str(step.get("name") or ""): step
+            for step in self.doc["jobs"]["train"]["steps"]
+        }
+        with_ = steps["Admin App token"]["with"]
+        self.assertEqual(
+            set(with_),
+            {
+                "app-id", "private-key", "owner", "repositories",
+                "permission-actions", "permission-contents",
+                "permission-pull-requests", "permission-checks",
+                "permission-statuses", "permission-administration",
+            },
+        )
+        self.assertEqual(with_["permission-actions"], "write")
+        for key in (
+            "permission-contents",
+            "permission-pull-requests",
+            "permission-checks",
+            "permission-statuses",
+            "permission-administration",
+        ):
+            self.assertEqual(with_[key], "read")
+
     def test_dispatch_actor_is_runtime_app_slug_bot(self) -> None:
         # Actor dispatch'а должен быть login'ом App'а из токена, а не
         # github.actor и не статичной строкой: иначе operator gate merger'а

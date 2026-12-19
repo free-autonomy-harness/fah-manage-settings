@@ -94,10 +94,13 @@ jobs:
             exit 1
           fi
 
-      # Admin App token без permission-*: сохраняются реально выданные права
-      # установки (actions: write нужен для workflow_dispatch, checks: read --
-      # для meta-review, pull_requests/contents -- для PR/files). repositories
-      # ограничивает токен девятью frozen репозиториями каналов.
+      # Admin App token со строгим сужением прав до необходимого:
+      # actions: write -- workflow_dispatch producer/merger, чтение runs и
+      # artifacts; contents: read -- policy/PR files; pull-requests: read --
+      # PR metadata; checks: read -- check-runs (meta-review); statuses:
+      # read -- commit statuses (harness/verify, external/verify);
+      # administration: read -- branch protection (required contexts).
+      # Без permission-* токен получал ВСЕ права установки на 9 репозиториев.
       - name: Admin App token
         id: app
         uses: actions/create-github-app-token@v2
@@ -106,6 +109,12 @@ jobs:
           private-key: ${{ secrets.MANAGE_APP_PRIVATE_KEY }}
           owner: ${{ github.repository_owner }}
           repositories: fah-core,fah-work,fah-console,fah-connection,fah-shell,fah-docs,fah-verify,oauth-worker-tool,fah-manage-settings
+          permission-actions: write
+          permission-contents: read
+          permission-pull-requests: read
+          permission-checks: read
+          permission-statuses: read
+          permission-administration: read
 
       - name: Run merge train
         env:
