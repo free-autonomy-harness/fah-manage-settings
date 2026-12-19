@@ -474,6 +474,9 @@ class ManifestTest(unittest.TestCase):
         # P18: удалены 3 merged audit-канала (fah-manage-settings-80/91/90), добавлены 4 канала волны 18 (fah-core-325/321, fah-manage-settings-65, fah-shell-22) + self-93 → ровно 61 enabled.
         # P19: добавлены 2 канала волны 19 (fah-core-324, fah-docs-31) + self-95 → ровно 64 enabled.
         # P20: добавлены 4 канала волны 20 (fah-work-57/58, fah-core-338/339) + self-97 → ровно 69 enabled.
+        # P21: удалены 4 merged-канала (fah-console-34/38/41/42), fah-verify-12
+        # переписан под часть A сплита #12 (head 16d4bba, 5 файлов), добавлен
+        # fah-verify-30 (часть B сплита) → ровно 66 enabled.
         self.assertEqual(
             {cid for cid, p in POLICIES.items() if p.enabled},
             {
@@ -487,8 +490,7 @@ class ManifestTest(unittest.TestCase):
                 # 3 still-open из policy#60 (остальные merged → P4/P9/P11/P14 cleanup)
                 "core-265",
                 "fah-manage-settings-59",
-                # 1 still-open канал P2
-                "fah-console-34",
+                # fah-console-34 merged → P21 cleanup
                 # P3: shell-26/27/28, console-35 и verify-23 merged → P9 cleanup; verify-19 → P16
                 "fah-work-22",
                 "fah-core-210",
@@ -517,8 +519,7 @@ class ManifestTest(unittest.TestCase):
                 "fah-work-48",
                 "fah-work-51",
                 "fah-manage-settings-58",
-                "fah-console-38",
-                "fah-console-41",
+                # fah-console-38/41 merged → P21 cleanup
                 "fah-connection-8",
                 "fah-connection-9",
                 "fah-shell-32",
@@ -541,7 +542,7 @@ class ManifestTest(unittest.TestCase):
                 "fah-verify-29",
                 "fah-manage-settings-85",
                 "fah-shell-39",
-                "fah-console-42",
+                # fah-console-42 merged → P21 cleanup
                 "fah-core-334",
                 "fah-manage-settings-86",
                 "fah-manage-settings-88",
@@ -574,12 +575,14 @@ class ManifestTest(unittest.TestCase):
                 "fah-core-339",
                 # self-97: this policy PR's self channel
                 "fah-manage-settings-97",
+                # P21 wave 21
+                "fah-verify-30",
             },
         )
 
     def test_required_channels_and_frozen_policy_are_exact(self) -> None:
-        self.assertEqual(len(POLICIES), 328)
-        self.assertEqual(sum(1 for policy in POLICIES.values() if policy.enabled), 69)
+        self.assertEqual(len(POLICIES), 325)
+        self.assertEqual(sum(1 for policy in POLICIES.values() if policy.enabled), 66)
         self.assertEqual(
             set(POLICIES),
             {
@@ -791,7 +794,6 @@ class ManifestTest(unittest.TestCase):
                 "core-206",
                 "fah-manage-settings-60",
                 "fah-work-41",
-                "fah-console-34",
                 "fah-shell-27",
                 "fah-shell-28",
                 "fah-shell-26",
@@ -865,8 +867,6 @@ class ManifestTest(unittest.TestCase):
                 "fah-work-52",
                 "fah-manage-settings-58",
                 "fah-manage-settings-78",
-                "fah-console-38",
-                "fah-console-41",
                 "fah-connection-8",
                 "fah-connection-9",
                 "fah-shell-32",
@@ -896,7 +896,6 @@ class ManifestTest(unittest.TestCase):
                 "fah-verify-29",
                 "fah-manage-settings-85",
                 "fah-shell-39",
-                "fah-console-42",
                 "fah-core-334",
                 "fah-manage-settings-84",
                 "fah-manage-settings-86",
@@ -930,6 +929,8 @@ class ManifestTest(unittest.TestCase):
                 "fah-core-339",
                 # self-97: this policy PR's self channel
                 "fah-manage-settings-97",
+                # P21 wave 21
+                "fah-verify-30",
             },
         )
         # P4 cleanup: merged-enabled channels are audit records now.
