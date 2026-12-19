@@ -6309,3 +6309,39 @@ channels:
     allowed_paths:
       - manual-dev-channels.yml
       - tests/test_manual_dev_merge.py
+
+  # fah-proxy#1 (auth shell) on the merger circuit: the repository is in the
+  # Admin App token scope of manual-dev-merge.yml, this channel freezes the
+  # exact PR/head/paths. allowed_paths is the exact live pulls/1/files set
+  # (20 files, alphabetical), re-read 2026-12-19; the head is
+  # 1f72523b251106011f57be35f0b2064b48bbe649 and native test=success.
+  fah-proxy-1:
+    enabled: true
+    repository: free-autonomy-harness/fah-proxy
+    base_ref: main
+    head_ref: feat/proxy-pr1-auth-shell
+    pr: 1
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - .github/workflows/ci.yml
+      - .gitignore
+      - README.md
+      - package-lock.json
+      - package.json
+      - src/auth.ts
+      - src/config.ts
+      - src/cors.ts
+      - src/index.ts
+      - src/rate-limit.ts
+      - src/router.ts
+      - test/auth.test.ts
+      - test/config.test.ts
+      - test/cors.test.ts
+      - test/helpers.ts
+      - test/index.test.ts
+      - test/rate-limit.test.ts
+      - test/router.test.ts
+      - tsconfig.json
+      - wrangler.toml
