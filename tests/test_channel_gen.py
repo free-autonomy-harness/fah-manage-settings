@@ -860,6 +860,59 @@ class GuardEditTest(ChannelGenCase):
         new = cg.guard_add_id(text, self.ID, "core-2")
         self.assertIn('"core-1",\n                "core-2",', new)
 
+    def test_append_after_last_element_without_comma_stays_separate(self) -> None:
+        # Последний элемент без запятой: наивная вставка новой строки склеила бы
+        # литералы в ОДИН элемент (implicit concatenation).
+        text = (
+            f"    def {self.ID}(self) -> None:\n"
+            "        self.assertEqual(\n"
+            "            set(POLICIES),\n"
+            "            {\n"
+            '                "core-1"\n'
+            "            },\n"
+            "        )\n"
+        )
+        new = cg.guard_add_id(text, self.ID, "core-2")
+        compile("class Fixture:\n" + new, "<fixture>", "exec")
+        self.assertIn('"core-1",', new)
+        guard = cg.GuardTest(self.write("g.py", new))
+        self.assertEqual(guard.element_ids(self.ID), {"core-1", "core-2"})
+
+    def test_append_after_last_element_same_line_closing_brace(self) -> None:
+        # Закрывающая скобка на строке последнего элемента: вставка идёт
+        # перед ней, а не после.
+        text = (
+            f"    def {self.ID}(self) -> None:\n"
+            "        self.assertEqual(\n"
+            "            set(POLICIES),\n"
+            "            {\n"
+            '                "core-1"},\n'
+            "        )\n"
+        )
+        new = cg.guard_add_id(text, self.ID, "core-2")
+        compile("class Fixture:\n" + new, "<fixture>", "exec")
+        guard = cg.GuardTest(self.write("g.py", new))
+        self.assertEqual(guard.element_ids(self.ID), {"core-1", "core-2"})
+
+    def test_implicit_concat_mutation_seen_by_ast_not_literal_scan(self) -> None:
+        # Мутация: убрать запятую между элементами → literal-скан видит оба id
+        # и compile проходит, но AST даёт один склеенный элемент.
+        text = (
+            f"    def {self.ID}(self) -> None:\n"
+            "        self.assertEqual(\n"
+            "            set(POLICIES),\n"
+            "            {\n"
+            '                "core-1",\n'
+            '                "core-2",\n'
+            "            },\n"
+            "        )\n"
+        )
+        mutated = text.replace('"core-1",', '"core-1"')
+        compile("class Fixture:\n" + mutated, "<fixture>", "exec")
+        guard = cg.GuardTest(self.write("g.py", mutated))
+        self.assertEqual(guard.literal_ids(self.ID), {"core-1", "core-2"})
+        self.assertEqual(guard.element_ids(self.ID), {"core-1core-2"})
+
     def test_inline_literal_splices(self) -> None:
         template = (
             f"    def {self.ID}(self) -> None:\n"
@@ -1879,6 +1932,34 @@ class WriteSafetyTest(ChannelGenCase):
             with self.assertRaises(cg.ChannelGenError) as ctx:
                 gen.add(CORE, [309], write=True)
         self.assertIn("reverted", str(ctx.exception))
+        self.assertEqual(manifest_path.read_text(encoding="utf-8"), manifest)
+        self.assertEqual(guard_path.read_text(encoding="utf-8"), guard)
+
+    def test_post_write_validation_catches_implicit_concat(self) -> None:
+        # Мутация guard_add_id: убрать запятую у предыдущего элемента.
+        # Literal-скан видит оба id, compile проходит, но AST-элемент один.
+        gh = FakeGH()
+        manifest = manifest_text(channel_yaml("core-1", pr=1, enabled=False))
+        guard = guard_text({"core-1"}, set())
+        manifest_path = self.write("manual-dev-channels.yml", manifest)
+        guard_path = self.write("test_guard.py", guard)
+        gen = cg.ChannelGen(
+            cg.ApiCache(gh),
+            cg.PolicyManifest(manifest_path),
+            cg.GuardTest(guard_path),
+        )
+        route_pr(gh, CORE, pull(309, head_ref="feat/pr-309"))
+        real = cg.guard_add_id
+
+        def concatenating(text: str, test_name: str, new_id: str) -> str:
+            edited = real(text, test_name, new_id)
+            return edited.replace('"core-1",', '"core-1"', 1)
+
+        with mock.patch.object(cg, "guard_add_id", side_effect=concatenating):
+            with self.assertRaises(cg.ChannelGenError) as ctx:
+                gen.add(CORE, [309], write=True)
+        self.assertIn("reverted", str(ctx.exception))
+        self.assertIn("separate element", str(ctx.exception))
         self.assertEqual(manifest_path.read_text(encoding="utf-8"), manifest)
         self.assertEqual(guard_path.read_text(encoding="utf-8"), guard)
 

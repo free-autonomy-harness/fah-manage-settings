@@ -41,6 +41,7 @@ GitHub-доступ только GET через ``scripts/gh.py::GitHub.get`` (�
 from __future__ import annotations
 
 import argparse
+import ast
 import bisect
 import datetime
 import difflib
@@ -1000,6 +1001,47 @@ def _expected_literal_span(text: str, name: str) -> tuple[int, int] | None:
     return best
 
 
+def _literal_elements(text: str, name: str) -> set[str] | None:
+    """Элементы ожидаемого множества через AST, а не literal-скан (§5.4).
+
+    Implicit concatenation соседних литералов даёт ОДИН элемент-склейку:
+    подстрочный скан видит оба id и ``compile`` проходит, AST — нет.
+    ``None``: span не найден или выражение не set-литерал строковых констант.
+    """
+    span = _expected_literal_span(text, name)
+    if span is None:
+        return None
+    try:
+        node = ast.parse(text[span[0] : span[1]], mode="eval").body
+    except SyntaxError:
+        return None
+    if not isinstance(node, ast.Set):
+        return None
+    elements: set[str] = set()
+    for element in node.elts:
+        if not (isinstance(element, ast.Constant) and isinstance(element.value, str)):
+            return None
+        elements.add(element.value)
+    return elements
+
+
+def _separate_before_insert(inner: str, offset: int) -> tuple[str, int]:
+    """Запятая между предыдущим литералом и точкой вставки (§5.4).
+
+    Без неё соседние строковые литералы склеиваются в ОДИН элемент
+    (implicit concatenation): literal-скан видит оба id, а множество содержит
+    склейку.  Комментарий разделителем не считается.
+    """
+    preceding = string_literals(inner[:offset])
+    if not preceding:
+        return inner, offset
+    _, _, literal_end = preceding[-1]
+    code = re.sub(r"#[^\n]*", "", inner[literal_end:offset])
+    if "," in code:
+        return inner, offset
+    return inner[:literal_end] + "," + inner[literal_end:], offset + 1
+
+
 def guard_add_id(text: str, test_name: str, new_id: str) -> str:
     """Текст guard-теста с ``new_id`` в ожидаемом множестве ``test_name``.
 
@@ -1061,6 +1103,7 @@ def guard_add_id(text: str, test_name: str, new_id: str) -> str:
     else:  # pragma: no cover - соседняя строка всегда цитирована
         indent, quote = "                ", '"'
     new_line = f"{indent}{quote}{new_id}{quote},"
+    target: int | None = None
     if ids == sorted(ids):
         target = next(
             (
@@ -1070,13 +1113,25 @@ def guard_add_id(text: str, test_name: str, new_id: str) -> str:
             ),
             None,
         )
-        offset = (
-            line_starts[target] if target is not None else last_end
-        )
+    if target is not None:
+        offset = line_starts[target]
     else:
-        offset = last_end
-    inner = inner[:offset] + new_line + "\n" + inner[offset:]
-    return text[: open_index + 1] + inner + text[close_index:]
+        # Вставка после последнего элемента: если закрывающая скобка на той же
+        # строке, вставляем перед ней, а не после неё.
+        offset = last_end if last_end < len(inner) else len(inner) - 1
+    inner, offset = _separate_before_insert(inner, offset)
+    prefix = "" if offset == 0 or inner[offset - 1] == "\n" else "\n"
+    inner = inner[:offset] + prefix + new_line + "\n" + inner[offset:]
+    result = text[: open_index + 1] + inner + text[close_index:]
+    elements = _literal_elements(result, test_name)
+    expected = set(ids) | {new_id}
+    if elements is None or expected - elements:
+        raise ChannelGenError(
+            f"guard_add_id: ids {sorted(expected - (elements or set()))} would "
+            f"not be separate elements of {test_name} after edit (implicit "
+            "string concatenation?); guard file is left unchanged (fail-closed)"
+        )
+    return result
 
 
 def _splice_inline_literal(
@@ -1170,6 +1225,16 @@ class GuardTest:
             content
             for content, _, _ in string_literals(self.text[span[0] : span[1]])
         }
+
+    def element_ids(self, name: str) -> set[str] | None:
+        """Отдельные элементы множества через AST: ловит implicit concatenation.
+
+        Literal-скан видит ``"a" "b"`` как два id, хотя множество содержит один
+        склеенный элемент ``ab``; AST возвращает фактические элементы.
+        """
+        if self.text is None:
+            return None
+        return _literal_elements(self.text, name)
 
     def add_id(self, test_name: str, new_id: str) -> str:
         """Новый текст файла с ``new_id`` в множестве ``test_name``."""
@@ -1838,11 +1903,26 @@ class ChannelGen:
                             f"post-write validation: cannot re-parse guard set "
                             f"{test_name}"
                         )
+                    # Literal-скан видит и склеенные литералы ("a" "b"), поэтому
+                    # отдельность элементов проверяется AST-парсером.
+                    elements = guard_after.element_ids(test_name)
+                    if elements is None:
+                        raise ChannelGenError(
+                            "post-write validation: guard set "
+                            f"{test_name} is not a parseable set of string "
+                            "constants (implicit concatenation?)"
+                        )
                     for channel_id in expected_enabled:
                         if channel_id not in ids:
                             raise ChannelGenError(
                                 f"post-write validation: {channel_id!r} missing "
                                 f"from guard set {test_name}"
+                            )
+                        if channel_id not in elements:
+                            raise ChannelGenError(
+                                f"post-write validation: {channel_id!r} is not a "
+                                f"separate element of guard set {test_name} "
+                                "(implicit string concatenation?)"
                             )
                 if len(after.blocks) != len(self.manifest.blocks) + blocks_delta:
                     raise ChannelGenError(
