@@ -2545,7 +2545,7 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(dry_run.get("type"), "choice")
         self.assertEqual(dry_run.get("options"), ["true", "false"])
         self.assertIn("schedule", self.on)
-        self.assertEqual(self.on["schedule"][0]["cron"], "*/15 * * * *")
+        self.assertEqual(self.on["schedule"][0]["cron"], "*/5 * * * *")
 
     def test_concurrency_and_permissions(self) -> None:
         self.assertEqual(self.doc["concurrency"]["group"], "manage-merge-train")

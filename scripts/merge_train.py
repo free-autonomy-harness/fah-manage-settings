@@ -29,7 +29,7 @@ cron-watchdog'ом.
 
 * ``workflow_run`` completed от ``manual-dev-merge`` -- event-driven
   продолжение цепочки; default = apply;
-* ``schedule`` */15 -- fallback-watchdog; workflow явно передаёт --apply;
+* ``schedule`` */5 -- fallback-watchdog; workflow явно передаёт --apply;
 * ``workflow_dispatch`` -- ручной запуск; default = dry-run, реальный
   dispatch только при явном ``dry_run=false``. Разрешён только с default
   branch (``refs/heads/main``): dispatch с ветки исполнял бы её код с
