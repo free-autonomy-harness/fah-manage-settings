@@ -15,6 +15,7 @@ import copy
 import dataclasses
 import datetime
 import io
+import os
 import re
 import subprocess
 import sys
@@ -1103,21 +1104,51 @@ class AddTest(ChannelGenCase):
         self.assertEqual(manifest_path.read_text(encoding="utf-8"), manifest)
 
     def test_add_batch_is_all_or_nothing(self) -> None:
+        """write=True: отказ посреди батча не оставляет ни одного блока."""
         gh = FakeGH()
         manifest = manifest_text(channel_yaml("core-1", pr=1, enabled=False))
         gen, manifest_path, guard_path = self.setup_gen(
             gh, manifest=manifest, guard=guard_text({"core-1"}, set())
         )
-        route_pr(gh, CORE, pull(30, head_ref="feat/pr-30"))
-        route_pr(
-            gh,
-            CORE,
-            pull(31, state="closed", merged_at="2026-12-18T04:10:07Z"),
-        )
-        outcome = gen.add(CORE, [30, 31])
+        # Второй PR батча дублирует head_ref первого → отказ посреди батча
+        # уже после того, как первый блок признан свежим.
+        route_pr(gh, CORE, pull(30, head_ref="feat/shared"))
+        route_pr(gh, CORE, pull(31, head_ref="feat/shared"))
+        before_manifest = manifest_path.read_bytes()
+        before_guard = guard_path.read_bytes()
+        outcome = gen.add(CORE, [30, 31], write=True)
         self.assertTrue(outcome.refused)
-        self.assertEqual(manifest_path.read_text(encoding="utf-8"), manifest)
-        self.assertEqual(guard_path.read_text(encoding="utf-8"), guard_text({"core-1"}, set()))
+        self.assertFalse(outcome.changed)
+        self.assertEqual(
+            [action.action for action in outcome.actions], ["append", "refused"]
+        )
+        # All-or-nothing на реальном пути записи: файл байт-в-байт прежний,
+        # ни один блок (в том числе первый) не записан.
+        self.assertEqual(manifest_path.read_bytes(), before_manifest)
+        self.assertEqual(guard_path.read_bytes(), before_guard)
+        # Успешный батч пишет оба блока.
+        route_pr(gh, CORE, pull(40, head_ref="feat/pr-40"))
+        route_pr(gh, CORE, pull(41, head_ref="feat/pr-41"))
+        outcome = gen.add(CORE, [40, 41], write=True)
+        self.assertFalse(outcome.refused)
+        self.assertTrue(outcome.changed)
+        self.assertEqual(
+            [action.action for action in outcome.actions], ["append", "append"]
+        )
+        after = cg.PolicyManifest(manifest_path)
+        self.assertEqual(after.raw_ids(), ["core-1", "core-40", "core-41"])
+        policies = mdm.load_policy(manifest_path)
+        self.assertEqual(policies["core-40"].head_ref, "feat/pr-40")
+        self.assertEqual(policies["core-41"].head_ref, "feat/pr-41")
+        guard_after = cg.GuardTest(guard_path)
+        self.assertEqual(
+            guard_after.literal_ids(cg.ID_GUARD_TEST),
+            {"core-1", "core-40", "core-41"},
+        )
+        self.assertEqual(
+            guard_after.literal_ids(cg.ENABLED_GUARD_TEST),
+            {"core-40", "core-41"},
+        )
 
     def test_add_requires_channel_keys(self) -> None:
         gh = FakeGH()
@@ -1741,6 +1772,37 @@ class WriteSafetyTest(ChannelGenCase):
         self.assertIn("reverted", str(ctx.exception))
         self.assertEqual(manifest_path.read_text(encoding="utf-8"), manifest)
         self.assertEqual(guard_path.read_text(encoding="utf-8"), guard)
+
+    def test_write_failure_on_second_target_reverts_both_files(self) -> None:
+        """Частичная запись (манифест записан, guard упал) откатывается."""
+        gh = FakeGH()
+        manifest = manifest_text(channel_yaml("core-1", pr=1, enabled=False))
+        guard = guard_text({"core-1"}, set())
+        manifest_path = self.write("manual-dev-channels.yml", manifest)
+        guard_path = self.write("test_guard.py", guard)
+        gen = cg.ChannelGen(
+            cg.ApiCache(gh),
+            cg.PolicyManifest(manifest_path),
+            cg.GuardTest(guard_path),
+        )
+        route_pr(gh, CORE, pull(309, head_ref="feat/pr-309"))
+        before_manifest = manifest_path.read_bytes()
+        before_guard = guard_path.read_bytes()
+        real_replace = os.replace
+
+        def failing_replace(src, dst):
+            # Падает только штатная запись второго target (guard); revert
+            # (.revert) и запись манифеста проходят.
+            if str(src).endswith(".channel-gen.tmp") and Path(dst) == guard_path:
+                raise OSError("simulated disk failure on second target")
+            return real_replace(src, dst)
+
+        with mock.patch.object(cg.os, "replace", side_effect=failing_replace):
+            with self.assertRaises(cg.ChannelGenError) as ctx:
+                gen.add(CORE, [309], write=True)
+        self.assertIn("reverted", str(ctx.exception))
+        self.assertEqual(manifest_path.read_bytes(), before_manifest)
+        self.assertEqual(guard_path.read_bytes(), before_guard)
 
     def test_write_refuses_dirty_worktree(self) -> None:
         gh = FakeGH()
