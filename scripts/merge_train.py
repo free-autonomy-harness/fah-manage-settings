@@ -1211,7 +1211,7 @@ def evaluate_channel(
                 explicit_value=pause_value,
                 fallback_gh=pause_fallback_gh,
             )
-        except mdm.ManualDevMergeError as exc:
+        except mdm.PauseUnknownError as exc:
             if not allow_unverified_pause:
                 return _skip(policy, f"pause state неизвестен: {exc}", head_sha)
             # Train -- планировщик, не гейт: target-переменную не может прочитать
@@ -1225,6 +1225,8 @@ def evaluate_channel(
                 file=sys.stderr,
             )
             paused, pause_source = False, "unverified (merger re-checks)"
+        except mdm.ManualDevMergeError as exc:
+            return _skip(policy, f"pause state неизвестен: {exc}", head_sha)
         if paused:
             return _skip(policy, f"HARNESS_PAUSED=true ({pause_source})", head_sha)
 

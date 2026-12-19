@@ -590,6 +590,24 @@ class DispatchTest(MergeTrainTestCase):
         plan = json.loads(stdout)
         self.assertEqual(plan["ready"], [policy.channel_id])
 
+    def test_non_http_pause_error_still_blocks(self) -> None:
+        # Только 403/404 advisory: сетевые/5xx ошибки чтения pause остаются
+        # фатальными (fail-closed), dispatch не происходит.
+        policy = channel()
+        self.setup_channel(policy)
+        self.reader.on_get(
+            f"/repos/{policy.repository}/actions/variables/HARNESS_PAUSED",
+            lambda _path: (_ for _ in ()).throw(mt.GitHubError(500, "Server Error")),
+        )
+        manifest = self.write_manifest(policy)
+        code, stdout, stderr = self.run_cli(self.base_argv(manifest) + ["--apply"])
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual(self.app.posts, [])
+        plan = json.loads(stdout)
+        self.assertEqual(plan["ready"], [])
+        decisions = {d["channel_id"]: d for d in plan["decisions"]}
+        self.assertEqual(decisions[policy.channel_id]["action"], "skip")
+
     def test_dispatch_merger_refuses_empty_lane(self) -> None:
         decision = mt.Decision(
             channel_id="broken",
