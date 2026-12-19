@@ -1,0 +1,1759 @@
+#!/usr/bin/env python3
+"""Автономный последовательный merge-train для manual-dev каналов.
+
+Train ничего не мержит сам. Он читает frozen ``manual-dev-channels.yml``,
+находит первый канал, который заведомо готов к trusted merge, и делает РОВНО
+ОДИН ``workflow_dispatch`` workflow ``manage / manual-dev-merge`` с теми же
+входами, что и ручной запуск: ``channel_id`` + exact ``expected_head_sha`` +
+``lane`` (= repository канала, чтобы merger шёл в последовательной полосе
+этого repository). Все real гейты (fresh meta-review, native checks, paths,
+pause, TOCTOU, сам merge) остаются внутри ``scripts/manual_dev_merge.py``;
+train только решает, стоит ли будить merger, и не создаёт собственных статусов.
+
+Почему один dispatch за прогон: у ``manual-dev-merge`` полосы per-repository
+без cancellation, а новый queued run в той же полосе отменяет предыдущий
+pending. Параллельные dispatch'и одного repository бессмысленны и опасны,
+поэтому train сам последовательный: один готовый канал -> один dispatch ->
+(опционально --wait) terminal result, следующий цикл запускается событием
+завершения merger'а или cron-watchdog'ом.
+
+Режимы запуска (workflow ``merge-train.yml``):
+
+* ``workflow_run`` completed от ``manual-dev-merge`` -- event-driven
+  продолжение цепочки; default = apply;
+* ``schedule`` */15 -- fallback-watchdog; workflow явно передаёт --apply;
+* ``workflow_dispatch`` -- ручной запуск; default = dry-run, реальный
+  dispatch только при явном ``dry_run=false``. Разрешён только с default
+  branch (``refs/heads/main``): dispatch с ветки исполнял бы её код с
+  секретами, поэтому такой запуск fail-closed (плюс job-guard в workflow).
+
+Готовность канала (fail-closed, всё перечисленное обязательно):
+
+1. канал ``enabled: true`` в frozen policy;
+2. PR открыт, не draft, не merged, repository/base/head/PR/SHA совпадают с
+   каналом (reuse ``manual_dev_merge.validate_pr``);
+3. ``HARNESS_PAUSED`` известен и не true (manage-repo + target-repo);
+4. Files API отдаёт полный список, literal paths PR == ``allowed_paths``
+   (или проходят проверки канала при ``allowed_paths: null``);
+5. каждый native check канала -- completed success на exact head SHA от
+   App, не являющегося reviewer/merger;
+6. нет cached reject meta-review на exact SHA; ``unavailable`` допускает
+   не более одного автоматического повтора на SHA (лимит
+   ``MAX_UNAVAILABLE_RETRIES`` check run'ов unavailable);
+7. required producer commit-statuses (``harness/verify``/``external/verify``,
+   которые реально требует live branch protection) на exact SHA в success;
+   missing при известном mapping -- dispatch producer'а вместо merger'а,
+   pending/failure/неизвестное состояние -- skip, mapping None или
+   недоступная protection без mapping -- честный skip с причиной;
+8. нет active (queued/in_progress) run'а ``manual-dev-merge``;
+9. по истории runs с этим ``expected_head_sha`` нет уже merged/success
+   dispatch'а и нет нерассмотренного failure; повтор разрешён только после
+   unavailable или одного failure до meta-review в пределах лимита;
+10. actor, которым будет запущен merger, допускается его operator gate
+    (``HARNESS_OPERATOR`` или trusted bot ``MERGER_BOT_ACTOR``), иначе apply
+    отказывается до dispatch'а;
+11. непосредственно перед POST PR перечитывается: head SHA обязан совпасть с
+    решением; для self-канала policy-запись ветки на exact head SHA сверяется
+    с frozen main-записью по всем полям, а channel_id обязан уже существовать
+    в main -- merger всегда диспатчится из main, поэтому новый self-канал
+    (есть только в ветке) пропускается до trusted-merger policy_ref-механизма
+    (fah-manage-settings#86); расхождение -> skip.
+
+Никаких direct merge/force/самодельных check-run'ов: мутирующие операции --
+``POST .../manual-dev-merge.yml/dispatches`` и (только когда required
+producer-статуса нет) ``POST <repo>/actions/workflows/<producer>/dispatches``.
+За прогон выполняется ровно один dispatch: либо producer, либо merger.
+"""
+from __future__ import annotations
+
+import argparse
+import base64
+import binascii
+import io
+import json
+import os
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import zipfile
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable
+
+import yaml
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import manual_dev_merge as mdm  # noqa: E402
+from gh import GitHub, GitHubError  # noqa: E402
+
+OWNER = "free-autonomy-harness"
+MANAGE_REPO = "free-autonomy-harness/fah-manage-settings"
+DEFAULT_MANIFEST = ROOT / "manual-dev-channels.yml"
+
+MERGER_WORKFLOW_FILE = "manual-dev-merge.yml"
+MERGER_WORKFLOW_NAME = "manage / manual-dev-merge"
+TRAIN_WORKFLOW_FILE = "merge-train.yml"
+TRAIN_WORKFLOW_NAME = "manage / merge-train"
+POLICY_FILE = "manual-dev-channels.yml"
+RESULT_ARTIFACT = "manual-dev-merge-result"
+
+# Commit-status contexts, которые ставит trusted producer, а не native CI.
+# Только они участвуют в producer-гейте; native check runs (test/verify/...)
+# проверяет сам merger.
+PRODUCER_STATUS_NAMES = frozenset({"harness/verify", "external/verify"})
+
+# Login trusted merger bot'а (App ``free-autonomy-harness-settings``), которым
+# merge-train диспатчит ``manual-dev-merge``. Синхронизирован с actor-гейтом
+# самого merger'а (#81): bot допускается наравне с ручным ``HARNESS_OPERATOR``.
+MERGER_BOT_ACTOR = "free-autonomy-harness-settings[bot]"
+
+ACTIVE_STATUSES = frozenset(
+    {"queued", "in_progress", "waiting", "pending", "requested"}
+)
+# Сколько unavailable meta-review check run'ов на exact SHA допустимо, прежде
+# чем train перестаёт повторять dispatch. Merger внутри одного run'а делает
+# ровно один повтор после unavailable; два unavailable run'а означают, что
+# этот лимит уже исчерпан, и новый dispatch ничего не изменит.
+MAX_UNAVAILABLE_RETRIES = 2
+# Один повтор после failure, который merger поставил ДО dispatch'а meta-review
+# (например blocked из-за отсутствующего producer-статуса). После producer
+# success ситуация изменилась, поэтому слепой запрет повтора запер бы PR
+# навсегда; больше одного повтора не даём, чтобы не крутить цикл.
+MAX_PRE_REVIEW_RETRIES = 1
+MAX_RUN_PAGES = 10
+DEFAULT_RUN_HISTORY = 30
+DEFAULT_WAIT_TIMEOUT = 1800.0
+DEFAULT_POLL_INTERVAL = 15.0
+
+# Default branch: единственный ref, с которого разрешён ручной
+# workflow_dispatch train'а, и единственный ref для dispatch'а merger'а.
+# Dispatch с любой другой ветки/tag исполняет workflow и скрипт из этого ref'а
+# с секретами и App-токеном, поэтому такой запуск запрещён
+# (см. enforce_dispatch_ref и dispatch_ref).
+DEFAULT_BRANCH = "main"
+DEFAULT_BRANCH_REF = f"refs/heads/{DEFAULT_BRANCH}"
+
+
+class MergeTrainError(RuntimeError):
+    """Fail-closed ошибка конфигурации/состояния train'а."""
+
+
+# ------------------------------------------------------------------- policy
+def load_channels(path: Path) -> dict[str, mdm.ChannelPolicy]:
+    """Строгая frozen policy; train работает только с enabled каналами."""
+    policies = mdm.load_policy(path)
+    return {cid: p for cid, p in policies.items() if p.enabled}
+
+
+def is_self_channel(policy: mdm.ChannelPolicy) -> bool:
+    """Self-канал policy-PR: меняет manual-dev-channels.yml в этом же репо."""
+    return (
+        policy.repository.casefold() == MANAGE_REPO.casefold()
+        and policy.allowed_paths is not None
+        and POLICY_FILE in policy.allowed_paths
+    )
+
+
+def dispatch_ref(policy: mdm.ChannelPolicy) -> str:
+    """Ref для workflow_dispatch merger'а: ВСЕГДА default branch (main).
+
+    Dispatch с ветки PR исполнял бы workflow-файл и checkout этой ветки с
+    секретами и App-токеном: ветка могла подменить шаги и забрать приватный
+    ключ App'а или выполнить произвольную мутацию. Поэтому branch-ref не
+    используется ни для одного канала, включая self-канал policy-PR.
+
+    Merger читает policy из main. Self-канал, которого в main ещё нет, не
+    диспатчится вовсе (см. ``self_channel_policy_drift``): провести его
+    запись в trusted merger сможет только policy_ref-механизм
+    (fah-manage-settings#86).
+    """
+    return DEFAULT_BRANCH
+
+
+def operator_gate_compatible(operator: str, dispatch_actor: str) -> bool:
+    """Пропустит ли operator gate merger'а dispatch от этого actor'а.
+
+    Merger разрешает ровно два случая (#81): trusted bot ``MERGER_BOT_ACTOR``
+    (merge-train) и ручной ``HARNESS_OPERATOR``. Bot проверяется ПЕРВЫМ и
+    пропускается до сверки с оператором, поэтому штатный кейс
+    ``HARNESS_OPERATOR=beassaf01`` (человек) + dispatch от App
+    ``free-autonomy-harness-settings`` (``dispatch_actor =
+    "free-autonomy-harness-settings[bot]"``) совместим именно через
+    bot-ветку; значение оператора в этом кейсе роли не играет (в т.ч.
+    пустое).
+
+    ``dispatch_actor`` обязан быть реальным login'ом App'а
+    (``<app-slug>[bot]`` из create-github-app-token), а не ``github.actor``
+    или статичной догадкой. Пустой actor не совместим ни с чем: это значит,
+    что workflow его не передал, и merger гарантированно упадёт на gate.
+    """
+    if not dispatch_actor:
+        return False
+    if dispatch_actor == MERGER_BOT_ACTOR:
+        return True
+    return bool(operator) and operator == dispatch_actor
+
+
+# ---------------------------------------------------------------- TOCTOU
+def _policy_entry(
+    gh: Any, policy: mdm.ChannelPolicy, ref: str
+) -> mdm.ChannelPolicy | None:
+    """Policy-запись канала из документа по ``ref``; None = канала там нет.
+
+    ``ref`` -- exact commit SHA или имя ветки: для ветки PR читается exact head
+    SHA (не подвижный head_ref), для main -- сам main. Документ -- только
+    данные: YAML парсится strict-валидатором канала и никогда не исполняется.
+    """
+    quoted = urllib.parse.quote(ref, safe="")
+    data = gh.get(
+        f"/repos/{policy.repository}/contents/{POLICY_FILE}?ref={quoted}"
+    )
+    if not isinstance(data, dict):
+        raise MergeTrainError("GitHub вернул неожиданный payload contents")
+    encoding = str(data.get("encoding") or "")
+    content = str(data.get("content") or "")
+    if encoding != "base64" or not content:
+        raise MergeTrainError(
+            f"contents API без base64 content (encoding={encoding or 'missing'})"
+        )
+    try:
+        # GitHub отдаёт base64 с переводами строк (каждые ~60 символов):
+        # validate=True их отвергает, поэтому whitespace снимается явно,
+        # а прочие не-алфавитные символы по-прежнему fail-closed.
+        compact = "".join(content.split())
+        raw = base64.b64decode(compact, validate=True)
+    except (binascii.Error, ValueError) as exc:
+        raise MergeTrainError(f"contents API: невалидный base64: {exc}") from exc
+    try:
+        doc = yaml.safe_load(raw)
+    except yaml.YAMLError as exc:
+        raise MergeTrainError(f"policy не YAML: {exc}") from exc
+    if not isinstance(doc, dict) or not isinstance(doc.get("channels"), dict):
+        raise MergeTrainError("policy не содержит channels mapping")
+    entry = doc["channels"].get(policy.channel_id)
+    if entry is None:
+        return None
+    return mdm._validate_channel(policy.channel_id, entry)
+
+
+_POLICY_COMPARED_FIELDS = (
+    "enabled",
+    "repository",
+    "base_ref",
+    "head_ref",
+    "pr",
+    "native_checks",
+    "issue",
+    "issue_repo",
+    "allowed_paths",
+)
+
+
+def self_channel_policy_drift(
+    gh: Any, policy: mdm.ChannelPolicy, head_sha: str
+) -> str:
+    """Проверить self-канал перед dispatch'ем; пустая строка = можно.
+
+    Merger всегда диспатчится из main (``dispatch_ref``), поэтому self-канал
+    безопасен только если его ``channel_id`` уже существует в policy main
+    (live, по ref=main):
+    запись ветки на exact head SHA обязана совпасть с live main-записью по
+    всем полям (расширенный allowed_paths, ослабленные native checks, другой
+    PR/head_ref -- отказ). Main читается в момент проверки, а не берётся из
+    checkout: устаревший локальный main не эталон. НОВЫЙ self-канал (есть
+    только в ветке) не диспатчится: merger из main его не увидит, а branch-ref
+    попытка запрещена; его проведёт trusted-merger policy_ref-механизм
+    (fah-manage-settings#86).
+    """
+    try:
+        branch = _policy_entry(gh, policy, head_sha)
+    except (GitHubError, MergeTrainError, mdm.ManualDevMergeError) as exc:
+        return f"self-channel: policy ветки не читается -- dispatch отменён: {exc}"
+    if branch is None:
+        return (
+            f"self-channel: канал {policy.channel_id!r} отсутствует в policy "
+            "ветки -- dispatch отменён"
+        )
+    try:
+        main_entry = _policy_entry(gh, policy, DEFAULT_BRANCH)
+    except (GitHubError, MergeTrainError, mdm.ManualDevMergeError) as exc:
+        return f"self-channel: policy main не читается -- dispatch отменён: {exc}"
+    if main_entry is None:
+        return (
+            "self-channel not in main yet; needs trusted-merger policy_ref "
+            "(fah-manage-settings#86)"
+        )
+    problems = []
+    for name in _POLICY_COMPARED_FIELDS:
+        # Эталон -- live main-entry, а не frozen policy из checkout: main мог
+        # уехать между checkout и POST, и ветка, равная устаревшему main, не
+        # должна проходить guard.
+        main_value = getattr(main_entry, name)
+        branch_value = getattr(branch, name)
+        if main_value != branch_value:
+            problems.append(f"{name} main={main_value!r} branch={branch_value!r}")
+    if problems:
+        return (
+            "self-channel policy drift: merger читал бы policy, отличную от "
+            "main-записи -- dispatch отменён: " + "; ".join(problems)
+        )
+    return ""
+
+
+def pre_dispatch_recheck(
+    gh: Any, policy: mdm.ChannelPolicy, decision: Decision
+) -> str:
+    """TOCTOU непосредственно перед POST; пустая строка = можно диспатчить.
+
+    Повторно читает PR и требует exact head SHA из решения: между оценкой и
+    dispatch ветку могли обновить. Для self-канала дополнительно сверяет
+    policy-запись ветки с main-записью.
+    """
+    try:
+        pr = mdm.get_pr(gh, policy)
+    except (mdm.ManualDevMergeError, GitHubError) as exc:
+        return f"TOCTOU recheck: PR недоступен -- dispatch отменён: {exc}"
+    current_sha = str((pr.get("head") or {}).get("sha") or "")
+    if current_sha != decision.head_sha:
+        return (
+            "TOCTOU recheck: head SHA изменился между оценкой и dispatch "
+            f"({decision.head_sha[:12] or 'missing'} -> "
+            f"{current_sha[:12] or 'missing'}) -- dispatch отменён"
+        )
+    if pr.get("merged") or pr.get("merged_at") or str(pr.get("state") or "") != "open":
+        return (
+            "TOCTOU recheck: PR больше не open/non-merged "
+            f"(state={pr.get('state') or 'missing'}) -- dispatch отменён"
+        )
+    if is_self_channel(policy):
+        drift = self_channel_policy_drift(gh, policy, decision.head_sha)
+        if drift:
+            return drift
+    return ""
+
+
+# ---------------------------------------------------------------- producers
+@dataclass(frozen=True)
+class ProducerSpec:
+    """Как запустить trusted producer commit-status'ов для репозитория.
+
+    ``produced_statuses`` -- контексты, которые ставит именно этот workflow
+    (или его downstream), а не native CI. ``inputs`` получает номер PR и exact
+    head SHA и возвращает workflow_dispatch inputs строками.
+    """
+
+    repository: str
+    workflow: str
+    ref: str
+    produced_statuses: tuple[str, ...]
+    inputs: Callable[[int, str], dict[str, str]]
+    note: str = ""
+
+
+def _fah_core_producer_inputs(pr: int, head_sha: str) -> dict[str, str]:
+    return {"pr": str(pr), "head_sha": head_sha}
+
+
+def _fah_verify_producer_inputs(pr: int, head_sha: str) -> dict[str, str]:
+    # external / verify (verify.yml): ref-режим проверяет уже запушенный
+    # commit по SHA; target_repo -- проверяемый репозиторий (self-verify
+    # в PR использует target=core, target_repo=github.repository).
+    del pr  # verify.yml не принимает номер PR
+    return {
+        "mode": "ref",
+        "target": "core",
+        "target_repo": "free-autonomy-harness/fah-verify",
+        "head_sha": head_sha,
+    }
+
+
+# Live survey 2026-12-18 (workflow_dispatch + commit status producer):
+#   * fah-core     -- core / verify-pr (verify-pr.yml) ставит harness/verify
+#                     и запускает external/verify через fah-verify;
+#   * fah-verify   -- external / verify (verify.yml) ставит только
+#                     external/verify; workflow'а, который ставит
+#                     harness/verify, в fah-verify нет;
+#   * fah-work/fah-shell/fah-console/fah-connection/fah-manage-settings/
+#     fah-docs/oauth-worker-tool -- workflow_dispatch workflow'а, который
+#     постит harness/verify, не найдено: mapping None, train это логирует
+#     и не выдумывает producer.
+PRODUCERS: dict[str, ProducerSpec | None] = {
+    "free-autonomy-harness/fah-core": ProducerSpec(
+        repository="free-autonomy-harness/fah-core",
+        workflow="verify-pr.yml",
+        ref="main",
+        produced_statuses=("harness/verify", "external/verify"),
+        inputs=_fah_core_producer_inputs,
+        note="core / verify-pr: trusted harness/verify + external verify dispatch",
+    ),
+    "free-autonomy-harness/fah-verify": ProducerSpec(
+        repository="free-autonomy-harness/fah-verify",
+        workflow="verify.yml",
+        ref="main",
+        produced_statuses=("external/verify",),
+        inputs=_fah_verify_producer_inputs,
+        note="external / verify: ставит external/verify, harness/verify не производит",
+    ),
+    "free-autonomy-harness/fah-work": None,
+    "free-autonomy-harness/fah-shell": None,
+    "free-autonomy-harness/fah-console": None,
+    "free-autonomy-harness/fah-connection": None,
+    "free-autonomy-harness/fah-manage-settings": None,
+    "free-autonomy-harness/fah-docs": None,
+    "free-autonomy-harness/oauth-worker-tool": None,
+}
+
+
+def producer_spec(repository: str) -> ProducerSpec | None:
+    return PRODUCERS.get(repository)
+
+
+# -------------------------------------------------------------------- event
+@dataclass(frozen=True)
+class EventContext:
+    name: str = ""
+    workflow_name: str = ""
+    workflow_path: str = ""
+    run_id: int = 0
+    status: str = ""
+    conclusion: str = ""
+
+    @property
+    def is_merger_workflow(self) -> bool:
+        if self.workflow_name == MERGER_WORKFLOW_NAME:
+            return True
+        return self.workflow_path.endswith("/" + MERGER_WORKFLOW_FILE)
+
+    @property
+    def is_train_workflow(self) -> bool:
+        if self.workflow_name == TRAIN_WORKFLOW_NAME:
+            return True
+        return self.workflow_path.endswith("/" + TRAIN_WORKFLOW_FILE)
+
+    @property
+    def ignored(self) -> bool:
+        """workflow_run от собственного workflow не должен запускать цикл."""
+        if self.name != "workflow_run":
+            return False
+        return self.is_train_workflow or not self.is_merger_workflow
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "name": self.name,
+            "workflow": self.workflow_name or self.workflow_path,
+            "run_id": self.run_id,
+            "status": self.status,
+            "conclusion": self.conclusion,
+        }
+
+
+def read_event(name: str, path: str | None) -> EventContext:
+    """Разобрать GITHUB_EVENT_PATH; вне Actions payload пустой."""
+    if not name:
+        return EventContext()
+    if not path or not Path(path).is_file():
+        return EventContext(name=name)
+    try:
+        payload = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise MergeTrainError(f"не читается event payload {path}: {exc}") from exc
+    if not isinstance(payload, dict):
+        return EventContext(name=name)
+    run = payload.get("workflow_run")
+    if not isinstance(run, dict):
+        return EventContext(name=name)
+    run_id = run.get("id")
+    return EventContext(
+        name=name,
+        workflow_name=str(run.get("name") or ""),
+        workflow_path=str(run.get("path") or ""),
+        run_id=int(run_id) if isinstance(run_id, int) and run_id > 0 else 0,
+        status=str(run.get("status") or ""),
+        conclusion=str(run.get("conclusion") or ""),
+    )
+
+
+def resolve_mode(
+    *, event_name: str, dry_run: bool, apply: bool
+) -> str:
+    """Явные флаги сильнее default'а; event-driven default = apply."""
+    if dry_run and apply:
+        raise MergeTrainError("--dry-run и --apply взаимоисключающие")
+    if apply:
+        return "apply"
+    if dry_run:
+        return "dry_run"
+    return "apply" if event_name == "workflow_run" else "dry_run"
+
+
+def enforce_dispatch_ref(event_name: str, ref: str) -> None:
+    """Ручной workflow_dispatch разрешён только с default branch.
+
+    workflow_dispatch можно запустить на произвольной ветке (UI/API ``ref``),
+    и GitHub исполняет workflow И скрипты из этого ref'а, выдавая им секреты и
+    App-токен: ветка могла бы подменить шаги и забрать
+    ``MANAGE_APP_PRIVATE_KEY``. ``merge-train.yml`` уже ограничивает dispatch
+    job-guard'ом; здесь defense in depth -- fail-closed до любых GitHub-
+    вызовов. ``workflow_run`` и ``schedule`` GitHub по дизайну исполняет из
+    default branch, их не трогаем. Пустой REF для dispatch тоже отказ: это
+    значит, что окружение не подтвердило default branch.
+    """
+    if event_name != "workflow_dispatch":
+        return
+    if ref != DEFAULT_BRANCH_REF:
+        raise MergeTrainError(
+            "workflow_dispatch разрешён только с "
+            f"{DEFAULT_BRANCH_REF}, GITHUB_REF={ref or 'missing'}: "
+            "dispatch с ветки исполняет её workflow/скрипт с секретами"
+        )
+
+
+# --------------------------------------------------------------------- runs
+def list_workflow_runs(
+    gh: Any, repo: str, workflow_file: str, *, max_runs: int
+) -> list[dict[str, Any]]:
+    """Последние runs workflow'а, новые первыми; все страницы до max_runs."""
+    runs: list[dict[str, Any]] = []
+    page = 1
+    while len(runs) < max_runs and page <= MAX_RUN_PAGES:
+        data = gh.get(
+            f"/repos/{repo}/actions/workflows/{workflow_file}/runs"
+            f"?per_page=100&page={page}"
+        ) or {}
+        if not isinstance(data, dict):
+            raise MergeTrainError("GitHub вернул неожиданный payload workflow runs")
+        page_runs = data.get("workflow_runs") or []
+        if not isinstance(page_runs, list):
+            raise MergeTrainError("GitHub вернул неожиданный payload workflow runs")
+        runs.extend(run for run in page_runs if isinstance(run, dict))
+        if len(page_runs) < 100:
+            break
+        page += 1
+    return runs[:max_runs]
+
+
+def _run_int_id(run: dict[str, Any]) -> int:
+    try:
+        return int(run.get("id") or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def active_run(runs: list[dict[str, Any]]) -> dict[str, Any] | None:
+    for run in runs:
+        if str(run.get("status") or "") in ACTIVE_STATUSES:
+            return run
+    return None
+
+
+# ------------------------------------------------------- dispatch history
+@dataclass(frozen=True)
+class DispatchRecord:
+    run_id: int
+    status: str
+    conclusion: str
+    head_sha: str
+    merged: bool
+    meta_review_dispatched: bool = False
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: ANN001
+        return None
+
+
+def _download_artifact_bytes(gh: Any, url: str) -> bytes:
+    """Скачать artifact zip: DI-хук ``download`` или raw HTTP с токеном."""
+    download = getattr(gh, "download", None)
+    if callable(download):
+        return download(url)
+    token = str(getattr(gh, "token", "") or "")
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+        "User-Agent": "free-autonomy-harness-merge-train",
+    }
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    request = urllib.request.Request(url, headers=headers)
+    opener = urllib.request.build_opener(_NoRedirect)
+    try:
+        with opener.open(request, timeout=60) as response:
+            return response.read()
+    except urllib.error.HTTPError as exc:
+        if exc.code not in (301, 302, 303, 307, 308):
+            raise
+        location = exc.headers.get("Location", "")
+        if not location:
+            raise
+        # Presigned storage URL: Authorization на чужой host отправлять нельзя.
+        # Явный Request без заголовков -- токен остаётся только у api.github.com.
+        redirect = urllib.request.Request(location)
+        with urllib.request.urlopen(redirect, timeout=60) as response:
+            return response.read()
+
+
+def artifact_result(gh: Any, artifact: dict[str, Any]) -> dict[str, Any] | None:
+    """Прочитать manual-dev-merge-result.json из artifact zip (best-effort)."""
+    url = str(artifact.get("archive_download_url") or "")
+    if not url:
+        return None
+    try:
+        raw = _download_artifact_bytes(gh, url)
+        with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+            for name in archive.namelist():
+                if name.endswith("manual-dev-merge-result.json"):
+                    data = json.loads(archive.read(name))
+                    return data if isinstance(data, dict) else None
+    except Exception:  # noqa: BLE001 -- history только оптимизация/лог
+        return None
+    return None
+
+
+def run_result(gh: Any, repo: str, run: dict[str, Any]) -> dict[str, Any] | None:
+    """expected_head_sha/merged из result-artifact завершённого run'а.
+
+    Workflow run payload НЕ содержит inputs workflow_dispatch, поэтому
+    единственный durable след входа -- artifact, который merger грузит
+    всегда (``if: always()``).
+    """
+    run_id = _run_int_id(run)
+    if run_id <= 0 or str(run.get("status") or "") != "completed":
+        return None
+    try:
+        artifacts = gh.get(
+            f"/repos/{repo}/actions/runs/{run_id}/artifacts"
+        ) or {}
+    except GitHubError:
+        return None
+    if not isinstance(artifacts, dict):
+        return None
+    for artifact in artifacts.get("artifacts") or []:
+        if not isinstance(artifact, dict):
+            continue
+        if str(artifact.get("name") or "") != RESULT_ARTIFACT:
+            continue
+        if artifact.get("expired"):
+            continue
+        return artifact_result(gh, artifact)
+    return None
+
+
+class RunHistory:
+    """Ленивый индекс expected_head_sha -> dispatch records по recent runs."""
+
+    def __init__(
+        self,
+        gh: Any,
+        repo: str,
+        runs: list[dict[str, Any]],
+        *,
+        limit: int,
+    ) -> None:
+        self._gh = gh
+        self._repo = repo
+        self._runs = runs[: max(0, limit)]
+        self._records: dict[str, list[DispatchRecord]] | None = None
+        self.unattributed: list[int] = []
+
+    def _build(self) -> None:
+        records: dict[str, list[DispatchRecord]] = {}
+        for run in self._runs:
+            if str(run.get("status") or "") != "completed":
+                continue
+            result = run_result(self._gh, self._repo, run)
+            if not isinstance(result, dict):
+                self.unattributed.append(_run_int_id(run))
+                continue
+            head_sha = str(result.get("expected_head_sha") or "")
+            if not mdm.SHA_RE.fullmatch(head_sha):
+                self.unattributed.append(_run_int_id(run))
+                continue
+            records.setdefault(head_sha, []).append(
+                DispatchRecord(
+                    run_id=_run_int_id(run),
+                    status=str(run.get("status") or ""),
+                    conclusion=str(run.get("conclusion") or ""),
+                    head_sha=head_sha,
+                    merged=bool(result.get("merged")),
+                    meta_review_dispatched=bool(
+                        result.get("meta_review_dispatched")
+                    ),
+                )
+            )
+        self._records = records
+
+    def for_sha(self, head_sha: str) -> list[DispatchRecord]:
+        if self._records is None:
+            self._build()
+        return list((self._records or {}).get(head_sha, []))
+
+
+# ------------------------------------------------------------------- review
+@dataclass(frozen=True)
+class ReviewState:
+    kind: str  # none | reject | unavailable | success | pending
+    reason: str
+    unavailable_count: int = 0
+    run_id: int = 0
+
+
+def classify_meta_review(
+    gh: Any,
+    policy: mdm.ChannelPolicy,
+    head_sha: str,
+    reviewer_app_id: int,
+) -> ReviewState:
+    """Классификация ровно теми же правилами, что и внутри merger'а.
+
+    ``_review_is_reject``/``_review_is_unavailable`` импортируются из
+    manual_dev_merge, чтобы train и merger не разошлись в трактовке verdict.
+    Без известного App ID reviewer'а любой failure считается reject
+    (fail-closed: provenance проверить нельзя).
+    """
+    runs = mdm.list_check_runs(gh, policy.repository, head_sha, mdm.REVIEW_CHECK_NAME)
+    if reviewer_app_id > 0:
+        candidates = mdm.review_runs_for_sha(runs, head_sha, reviewer_app_id, set())
+    else:
+        candidates = [
+            run
+            for run in runs
+            if str(run.get("name") or "") == mdm.REVIEW_CHECK_NAME
+            and str(run.get("head_sha") or "") == head_sha
+        ]
+    if not candidates:
+        return ReviewState(kind="none", reason="meta-review на exact SHA ещё нет")
+    latest = max(candidates, key=mdm._run_id)
+    unavailable_count = sum(
+        1 for run in candidates if mdm._review_is_unavailable(run)
+    )
+    status = str(latest.get("status") or "")
+    conclusion = str(latest.get("conclusion") or "")
+    run_id = mdm._run_id(latest)
+    if status != "completed":
+        return ReviewState(
+            kind="pending",
+            reason=f"meta-review ещё выполняется ({status or 'missing'}), check id={run_id}",
+            unavailable_count=unavailable_count,
+            run_id=run_id,
+        )
+    if reviewer_app_id <= 0 and conclusion == "failure":
+        return ReviewState(
+            kind="reject",
+            reason=(
+                f"meta-review failure без известного reviewer App ID — "
+                f"трактуется как reject (fail-closed), check id={run_id}"
+            ),
+            unavailable_count=unavailable_count,
+            run_id=run_id,
+        )
+    if mdm._review_is_reject(latest):
+        return ReviewState(
+            kind="reject",
+            reason=(
+                f"cached meta-review reject на exact SHA: check id={run_id}; "
+                "нужен новый SHA после исправления причин reject"
+            ),
+            unavailable_count=unavailable_count,
+            run_id=run_id,
+        )
+    if mdm._review_is_unavailable(latest):
+        return ReviewState(
+            kind="unavailable",
+            reason=(
+                f"meta-review verdict=unavailable (check id={run_id}); "
+                f"unavailable runs на SHA: {unavailable_count}"
+            ),
+            unavailable_count=unavailable_count,
+            run_id=run_id,
+        )
+    if conclusion == "success":
+        return ReviewState(
+            kind="success",
+            reason=f"старый meta-review success (check id={run_id})",
+            unavailable_count=unavailable_count,
+            run_id=run_id,
+        )
+    return ReviewState(
+        kind="reject",
+        reason=(
+            f"meta-review завершён {conclusion or 'none'} без unavailable-признака "
+            f"– трактуется как reject, check id={run_id}"
+        ),
+        unavailable_count=unavailable_count,
+        run_id=run_id,
+    )
+
+
+# ----------------------------------------------------------------- producer
+@dataclass(frozen=True)
+class ProducerState:
+    kind: str  # ready | missing | pending | failure | no_mapping | unknown
+    reason: str
+    spec: ProducerSpec | None = None
+    required: tuple[str, ...] = ()
+    statuses: dict[str, str] = field(default_factory=dict)
+
+
+def required_status_contexts(
+    gh: Any,
+    policy: mdm.ChannelPolicy,
+    cache: dict[tuple[str, str], tuple[str, ...] | None],
+) -> tuple[str, ...] | None:
+    """Required status contexts из live branch protection (кэш на прогон).
+
+    404 = ветка без protection -> пусто; 403/прочие ошибки = неизвестно
+    (None), тогда используется declared mapping. Native check names тоже
+    попадают в contexts, но producer-гейт берёт только
+    ``PRODUCER_STATUS_NAMES``.
+    """
+    key = (policy.repository, policy.base_ref)
+    if key in cache:
+        return cache[key]
+    quoted = urllib.parse.quote(policy.base_ref, safe="")
+    contexts: tuple[str, ...] | None
+    try:
+        data = gh.get(
+            f"/repos/{policy.repository}/branches/{quoted}"
+            "/protection/required_status_checks"
+        )
+    except GitHubError as exc:
+        if exc.status == 404:
+            contexts = ()
+        elif exc.status in (401, 403):
+            contexts = None
+        else:
+            raise
+    else:
+        if isinstance(data, dict):
+            # ``contexts`` -- legacy-поле, ``checks`` -- новое (context+app_id).
+            # Учитываем оба: protection может отдавать только checks.
+            raw: list[Any] = list(data.get("contexts") or [])
+            for check in data.get("checks") or []:
+                if isinstance(check, dict):
+                    raw.append(check.get("context"))
+            seen: list[str] = []
+            for item in raw:
+                if isinstance(item, str) and item and item not in seen:
+                    seen.append(item)
+            contexts = tuple(seen)
+        else:
+            contexts = None
+    cache[key] = contexts
+    return contexts
+
+
+def latest_status_contexts(gh: Any, repository: str, head_sha: str) -> dict[str, str]:
+    """Последний state каждого commit-status context на exact SHA."""
+    data = gh.get(
+        f"/repos/{repository}/commits/{head_sha}/statuses?per_page=100"
+    ) or []
+    if not isinstance(data, list):
+        raise MergeTrainError("GitHub вернул неожиданный payload commit statuses")
+    latest: dict[str, str] = {}
+    for item in data:  # API отдаёт новые первыми
+        if not isinstance(item, dict):
+            continue
+        context = str(item.get("context") or "")
+        if context and context not in latest:
+            latest[context] = str(item.get("state") or "")
+    return latest
+
+
+def active_producer_run(
+    gh: Any, spec: ProducerSpec, policy: mdm.ChannelPolicy, head_sha: str
+) -> dict[str, Any] | None:
+    """Активный run producer'а, который можно привязать к этому PR/SHA.
+
+    Producer диспатчится в main (как verify-pr), поэтому run.head_sha там --
+    SHA main, а не head PR. Точная привязка возможна только когда run
+    запущен на ветке PR (head_branch/head_sha); иначе pending-статус на PR
+    остаётся главным идемпотентным признаком. Ошибка API не глотается:
+    вызывающий обязан перейти в fail-closed skip, а не диспатчить повторно.
+    """
+    runs = list_workflow_runs(gh, spec.repository, spec.workflow, max_runs=20)
+    for run in runs:
+        if str(run.get("status") or "") not in ACTIVE_STATUSES:
+            continue
+        if str(run.get("head_sha") or "") == head_sha:
+            return run
+        if str(run.get("head_branch") or "") == policy.head_ref:
+            return run
+    return None
+
+
+def _status_verdict(
+    states: dict[str, str],
+    source: str,
+    *,
+    spec: ProducerSpec | None,
+    needed: tuple[str, ...],
+) -> ProducerState | None:
+    """Классифицировать commit-statuses: failure/pending/unknown или None.
+
+    Ready допускается только когда каждый required context ровно ``success``
+    (или отсутствует -- тогда решает producer-dispatch ветка). Любое
+    непустое неизвестное состояние (включая пустое) блокирует.
+    """
+    failing = [c for c, state in states.items() if state in ("failure", "error")]
+    if failing:
+        return ProducerState(
+            kind="failure",
+            reason=f"{source}: {', '.join(failing)} = failure",
+            spec=spec,
+            required=needed,
+            statuses=states,
+        )
+    blocked = [
+        c
+        for c, state in states.items()
+        if state not in ("success", "missing") and state not in ("failure", "error")
+    ]
+    if blocked:
+        detail = ", ".join(f"{c}={states[c] or 'unknown'}" for c in blocked)
+        return ProducerState(
+            kind="pending",
+            reason=f"{source}: {detail}",
+            spec=spec,
+            required=needed,
+            statuses=states,
+        )
+    return None
+
+
+def producer_state(
+    gh: Any,
+    policy: mdm.ChannelPolicy,
+    head_sha: str,
+    *,
+    protection_cache: dict[tuple[str, str], tuple[str, ...] | None],
+) -> ProducerState:
+    """Проверить required producer-statuses на exact head SHA.
+
+    Источник required contexts -- live branch protection; если она
+    недоступна (401/403), используется declared mapping, а без mapping --
+    честный fail-closed skip. Pending/failure/неизвестное состояние
+    блокируют, missing при известном mapping требует dispatch producer'а.
+    Ошибка API runs/statuses тоже даёт skip, а не повторный dispatch.
+    """
+    spec = producer_spec(policy.repository)
+    contexts = required_status_contexts(gh, policy, protection_cache)
+    if contexts is None:
+        if spec is None:
+            return ProducerState(
+                kind="no_mapping",
+                reason=(
+                    "branch protection недоступна (401/403), а declared "
+                    f"producer mapping для {policy.repository} отсутствует -- "
+                    "required statuses неизвестны, dispatch запрещён"
+                ),
+            )
+        contexts = spec.produced_statuses
+        source = "producer-declared (branch protection unavailable)"
+    else:
+        source = "branch protection"
+    needed = tuple(context for context in contexts if context in PRODUCER_STATUS_NAMES)
+    if not needed:
+        return ProducerState(
+            kind="ready",
+            reason=f"required producer-statuses нет ({source})",
+            spec=spec,
+        )
+    try:
+        statuses = latest_status_contexts(gh, policy.repository, head_sha)
+    except (GitHubError, MergeTrainError) as exc:
+        return ProducerState(
+            kind="unknown",
+            reason=f"commit statuses недоступны: {exc}",
+            spec=spec,
+            required=needed,
+        )
+    states = {context: statuses.get(context, "missing") for context in needed}
+    verdict = _status_verdict(states, source, spec=spec, needed=needed)
+    if verdict is not None:
+        return verdict
+    missing = [c for c, state in states.items() if state == "missing"]
+    if missing:
+        if spec is None:
+            return ProducerState(
+                kind="no_mapping",
+                reason=(
+                    f"{source}: required status {', '.join(missing)} отсутствует, "
+                    f"producer для {policy.repository} неизвестен"
+                ),
+                required=needed,
+                statuses=states,
+            )
+        unproduced = [c for c in missing if c not in spec.produced_statuses]
+        if unproduced:
+            return ProducerState(
+                kind="no_mapping",
+                reason=(
+                    f"{source}: {', '.join(unproduced)} не производится "
+                    f"mapping'ом {spec.workflow}"
+                ),
+                spec=spec,
+                required=needed,
+                statuses=states,
+            )
+        try:
+            active = active_producer_run(gh, spec, policy, head_sha)
+        except (GitHubError, MergeTrainError) as exc:
+            return ProducerState(
+                kind="unknown",
+                reason=(
+                    "producer runs недоступны -- повторный dispatch запрещён: "
+                    f"{exc}"
+                ),
+                spec=spec,
+                required=needed,
+                statuses=states,
+            )
+        if active is not None:
+            return ProducerState(
+                kind="pending",
+                reason=(
+                    f"producer run {_run_int_id(active)} уже active "
+                    f"({active.get('status')})"
+                ),
+                spec=spec,
+                required=needed,
+                statuses=states,
+            )
+        # R2: run producer'а мог стартовать на main и ещё не поставить pending
+        # в первом снимке статусов; перед повторным dispatch перечитываем
+        # статусы на exact SHA.
+        try:
+            fresh = latest_status_contexts(gh, policy.repository, head_sha)
+        except (GitHubError, MergeTrainError) as exc:
+            return ProducerState(
+                kind="unknown",
+                reason=(
+                    "повторная проверка commit statuses недоступна -- "
+                    f"dispatch запрещён: {exc}"
+                ),
+                spec=spec,
+                required=needed,
+                statuses=states,
+            )
+        fresh_states = {context: fresh.get(context, "missing") for context in needed}
+        if fresh_states != states:
+            verdict = _status_verdict(
+                fresh_states, source + " (recheck)", spec=spec, needed=needed
+            )
+            if verdict is not None:
+                return verdict
+            if all(state == "success" for state in fresh_states.values()):
+                return ProducerState(
+                    kind="ready",
+                    reason=(
+                        f"{source}: {', '.join(needed)} success "
+                        "(появились между снимками)"
+                    ),
+                    spec=spec,
+                    required=needed,
+                    statuses=fresh_states,
+                )
+            states = fresh_states
+        still_missing = [c for c, state in states.items() if state == "missing"]
+        return ProducerState(
+            kind="missing",
+            reason=(
+                f"{source}: {', '.join(still_missing)} отсутствует -- нужен dispatch "
+                f"{spec.workflow}"
+            ),
+            spec=spec,
+            required=needed,
+            statuses=states,
+        )
+    return ProducerState(
+        kind="ready",
+        reason=f"{source}: {', '.join(needed)} success",
+        spec=spec,
+        required=needed,
+        statuses=states,
+    )
+
+
+# ----------------------------------------------------------------- decision
+@dataclass
+class Decision:
+    channel_id: str
+    action: str  # dispatch_merger | dispatch_producer | skip
+    reason: str
+    repository: str = ""
+    pr: int = 0
+    head_sha: str = ""
+    dispatch_ref: str = ""
+    producer: ProducerState | None = None
+
+    @property
+    def dispatch(self) -> bool:
+        """True, когда диспатчится merger (обратная совместимость плана)."""
+        return self.action == "dispatch_merger"
+
+    @property
+    def dispatches(self) -> bool:
+        return self.action in ("dispatch_merger", "dispatch_producer")
+
+    def as_dict(self) -> dict[str, Any]:
+        data: dict[str, Any] = {
+            "channel_id": self.channel_id,
+            "action": self.action,
+            "reason": self.reason,
+            "repository": self.repository,
+            "pr": self.pr,
+            "head_sha": self.head_sha,
+            "dispatch_ref": self.dispatch_ref,
+        }
+        if self.producer is not None:
+            data["producer"] = {
+                "kind": self.producer.kind,
+                "reason": self.producer.reason,
+                "workflow": (
+                    self.producer.spec.workflow
+                    if self.producer.spec is not None
+                    else None
+                ),
+                "required": list(self.producer.required),
+                "statuses": dict(self.producer.statuses),
+            }
+        return data
+
+
+def _skip(
+    policy: mdm.ChannelPolicy,
+    reason: str,
+    head_sha: str = "",
+    *,
+    producer: ProducerState | None = None,
+) -> Decision:
+    return Decision(
+        channel_id=policy.channel_id,
+        action="skip",
+        reason=reason,
+        repository=policy.repository,
+        pr=policy.pr,
+        head_sha=head_sha,
+        producer=producer,
+    )
+
+
+def evaluate_channel(
+    gh: Any,
+    policy: mdm.ChannelPolicy,
+    *,
+    reviewer_app_id: int,
+    manage_app_id: int,
+    pause_value: str | None,
+    history: RunHistory,
+    exclude_head_sha: str = "",
+    protection_cache: dict[tuple[str, str], tuple[str, ...] | None] | None = None,
+) -> Decision:
+    """Решить, готов ли канал; ничего не мутирует."""
+    try:
+        pr = mdm.get_pr(gh, policy)
+    except (mdm.ManualDevMergeError, GitHubError) as exc:
+        return _skip(policy, f"PR недоступен: {exc}")
+    if pr.get("merged") or pr.get("merged_at"):
+        return _skip(policy, "PR уже merged")
+    state = str(pr.get("state") or "")
+    if state != "open":
+        return _skip(policy, f"PR не open (state={state or 'missing'})")
+    head_sha = str((pr.get("head") or {}).get("sha") or "")
+    if not mdm.SHA_RE.fullmatch(head_sha):
+        return _skip(policy, "у PR нет exact 40-символьного head SHA")
+    if exclude_head_sha and head_sha == exclude_head_sha:
+        return _skip(
+            policy,
+            f"workflow_run event: SHA {head_sha[:12]} только что обработан merger'ом",
+            head_sha,
+        )
+
+    try:
+        mdm.validate_pr(pr, policy, head_sha, allow_blocked=True)
+        mdm.validate_pr_context(pr, policy)
+    except mdm.ManualDevMergeError as exc:
+        return _skip(policy, str(exc), head_sha)
+
+    if pause_value is not None:
+        try:
+            paused, pause_source = mdm.pause_state(
+                gh, policy, explicit_value=pause_value
+            )
+        except mdm.ManualDevMergeError as exc:
+            return _skip(policy, f"pause state неизвестен: {exc}", head_sha)
+        if paused:
+            return _skip(policy, f"HARNESS_PAUSED=true ({pause_source})", head_sha)
+
+    try:
+        entries = mdm.get_pr_files(gh, policy, pr)
+        names = mdm.check_file_entries(
+            entries, gh=gh, policy=policy, head_sha=head_sha
+        )
+        mdm.check_path_policy(names, policy)
+    except mdm.ManualDevMergeError as exc:
+        return _skip(policy, f"files/paths: {exc}", head_sha)
+
+    try:
+        mdm.native_check_verdict(
+            gh,
+            policy,
+            head_sha,
+            reviewer_app_id=reviewer_app_id,
+            manage_app_id=manage_app_id,
+        )
+    except mdm.ManualDevMergeError as exc:
+        return _skip(policy, f"native checks: {exc}", head_sha)
+
+    review = classify_meta_review(gh, policy, head_sha, reviewer_app_id)
+    if review.kind == "reject":
+        return _skip(policy, review.reason, head_sha)
+    if review.kind == "pending":
+        return _skip(policy, review.reason, head_sha)
+    if (
+        review.kind == "unavailable"
+        and review.unavailable_count >= MAX_UNAVAILABLE_RETRIES
+    ):
+        return _skip(
+            policy,
+            review.reason
+            + f"; лимит автоматических повторов исчерпан ({MAX_UNAVAILABLE_RETRIES})",
+            head_sha,
+        )
+
+    if protection_cache is None:
+        protection_cache = {}
+    producer = producer_state(
+        gh, policy, head_sha, protection_cache=protection_cache
+    )
+    if producer.kind == "failure":
+        return _skip(policy, f"producer: {producer.reason}", head_sha, producer=producer)
+    if producer.kind == "pending":
+        return _skip(policy, f"producer: {producer.reason}", head_sha, producer=producer)
+    if producer.kind in ("no_mapping", "unknown"):
+        return _skip(policy, f"producer: {producer.reason}", head_sha, producer=producer)
+    if producer.kind == "missing":
+        return Decision(
+            channel_id=policy.channel_id,
+            action="dispatch_producer",
+            reason=f"producer: {producer.reason}; merger в этом прогоне не диспатчится",
+            repository=policy.repository,
+            pr=policy.pr,
+            head_sha=head_sha,
+            dispatch_ref=(
+                producer.spec.ref if producer.spec is not None else ""
+            ),
+            producer=producer,
+        )
+
+    previous = history.for_sha(head_sha)
+    # Active merger runs не привязываются к SHA из artifact'а (его ещё нет):
+    # глобальная занятость merger'а проверяется в начале прогона и повторно
+    # непосредственно перед POST.
+    merged = [record for record in previous if record.merged]
+    if merged:
+        return _skip(
+            policy,
+            f"SHA уже смержен merger run {merged[0].run_id}",
+            head_sha,
+        )
+    retry_note = ""
+    if previous:
+        latest = max(previous, key=lambda record: record.run_id)
+        if latest.conclusion == "failure":
+            if review.kind == "unavailable":
+                retry_note = "; повтор после meta-review unavailable (в пределах лимита)"
+            else:
+                pre_review_failures = [
+                    record
+                    for record in previous
+                    if record.conclusion == "failure"
+                    and not record.meta_review_dispatched
+                ]
+                if (
+                    not latest.meta_review_dispatched
+                    and len(pre_review_failures) <= MAX_PRE_REVIEW_RETRIES
+                ):
+                    # Merger упал ДО dispatch'а meta-review (например blocked
+                    # без producer-статуса). Train только что перепроверил все
+                    # pre-review гейты, поэтому один повтор допустим.
+                    retry_note = (
+                        "; один повтор после failure до meta-review "
+                        f"(run {latest.run_id})"
+                    )
+                else:
+                    return _skip(
+                        policy,
+                        f"предыдущий dispatch (run {latest.run_id}) на этот SHA "
+                        "завершился failure; без нового SHA не повторяем",
+                        head_sha,
+                    )
+
+    reason = "готов: PR open/non-draft, refs/SHA exact, files=allowed_paths, native success"
+    reason += retry_note
+    return Decision(
+        channel_id=policy.channel_id,
+        action="dispatch_merger",
+        reason=reason,
+        repository=policy.repository,
+        pr=policy.pr,
+        head_sha=head_sha,
+        dispatch_ref=dispatch_ref(policy),
+        producer=producer,
+    )
+
+
+# ------------------------------------------------------------------ actions
+def dispatch_merger(
+    gh: Any,
+    repo: str,
+    decision: Decision,
+) -> dict[str, Any]:
+    """Ровно один workflow_dispatch; перед ним повторно проверяется занятость.
+
+    Возвращает ``previous_run_ids`` для ``--wait``: это run'ы, уже известные
+    на момент dispatch'а, поэтому новый run отличим от старых.
+    """
+    lane = str(decision.repository or "").strip()
+    if not lane:
+        return {
+            "dispatched": False,
+            "reason": "lane пуст: repository канала неизвестен — dispatch отменён",
+        }
+    runs = list_workflow_runs(
+        gh, repo, MERGER_WORKFLOW_FILE, max_runs=10
+    )
+    busy = active_run(runs)
+    if busy is not None:
+        return {
+            "dispatched": False,
+            "busy": True,
+            "reason": (
+                f"перед dispatch появился active merger run {_run_int_id(busy)} "
+                f"({busy.get('status')}) — dispatch отменён"
+            ),
+        }
+    previous_run_ids = sorted(
+        _run_int_id(run) for run in runs if _run_int_id(run) > 0
+    )
+    gh.post(
+        f"/repos/{repo}/actions/workflows/{MERGER_WORKFLOW_FILE}/dispatches",
+        {
+            "ref": decision.dispatch_ref,
+            "inputs": {
+                "channel_id": decision.channel_id,
+                "expected_head_sha": decision.head_sha,
+                # Полоса merger'а = repository канала; для self-канала это
+                # repository, а не head_ref (ref лишь откуда читается policy).
+                "lane": lane,
+            },
+        },
+    )
+    return {
+        "dispatched": True,
+        "kind": "merger",
+        "channel_id": decision.channel_id,
+        "lane": lane,
+        "head_sha": decision.head_sha,
+        "ref": decision.dispatch_ref,
+        "previous_run_ids": previous_run_ids,
+    }
+
+
+def dispatch_producer(gh: Any, decision: Decision) -> dict[str, Any]:
+    """Ровно один workflow_dispatch trusted producer'а (не merger).
+
+    Producer -- это verify-workflow САМОГО репозитория канала (mapping
+    ``PRODUCERS`` ключуется repository канала); запуск чужих workflow
+    запрещён: несовпадение репозитория -- fail-closed без dispatch'а.
+    """
+    spec = decision.producer.spec if decision.producer is not None else None
+    if spec is None:
+        return {
+            "dispatched": False,
+            "reason": "producer mapping отсутствует",
+        }
+    if spec.repository.casefold() != decision.repository.casefold():
+        raise MergeTrainError(
+            "producer repository не совпадает с repository канала: "
+            f"{spec.repository!r} != {decision.repository!r}"
+        )
+    inputs = spec.inputs(decision.pr, decision.head_sha)
+    if not all(isinstance(value, str) for value in inputs.values()):
+        raise MergeTrainError("producer inputs обязаны быть строками")
+    gh.post(
+        f"/repos/{spec.repository}/actions/workflows/{spec.workflow}/dispatches",
+        {"ref": spec.ref, "inputs": inputs},
+    )
+    print(
+        f"merge_train: dispatched producer {spec.workflow} for "
+        f"{decision.channel_id} @ {decision.head_sha}",
+        file=sys.stderr,
+    )
+    return {
+        "dispatched": True,
+        "kind": "producer",
+        "repository": spec.repository,
+        "workflow": spec.workflow,
+        "ref": spec.ref,
+        "channel_id": decision.channel_id,
+        "head_sha": decision.head_sha,
+        "inputs": inputs,
+    }
+
+
+def wait_for_merger_run(
+    gh: Any,
+    repo: str,
+    *,
+    previous_run_ids: set[int],
+    timeout: float,
+    poll: float,
+    sleep: Callable[[float], None] = time.sleep,
+    clock: Callable[[], float] = time.monotonic,
+) -> dict[str, Any]:
+    """Дождаться terminal-состояния нового run'а (или timeout)."""
+    deadline = clock() + max(0.0, timeout)
+    while True:
+        runs = list_workflow_runs(gh, repo, MERGER_WORKFLOW_FILE, max_runs=10)
+        fresh = [
+            run
+            for run in runs
+            if _run_int_id(run) > 0 and _run_int_id(run) not in previous_run_ids
+        ]
+        if fresh:
+            run = max(fresh, key=_run_int_id)
+            if str(run.get("status") or "") == "completed":
+                return {
+                    "run_id": _run_int_id(run),
+                    "status": str(run.get("status") or ""),
+                    "conclusion": str(run.get("conclusion") or ""),
+                    "html_url": str(run.get("html_url") or ""),
+                }
+        if clock() >= deadline:
+            return {"timeout": True, "reason": "timeout ожидания merger run"}
+        sleep(max(0.01, poll))
+
+
+# --------------------------------------------------------------------- main
+def _parse_app_id(raw: Any, *, flag: str) -> int:
+    text = str(raw or "").strip()
+    if not text:
+        return 0
+    try:
+        value = int(text, 10)
+    except ValueError as exc:
+        raise MergeTrainError(f"{flag}: не число: {raw!r}") from exc
+    if value <= 0:
+        raise MergeTrainError(f"{flag}: должен быть положительным App ID")
+    return value
+
+
+def _trigger_sha(gh: Any, repo: str, event: EventContext) -> str:
+    """expected_head_sha завершившегося merger run'а (best-effort artifact)."""
+    if event.run_id <= 0:
+        return ""
+    result = run_result(
+        gh,
+        repo,
+        {
+            "id": event.run_id,
+            "status": event.status or "completed",
+            "conclusion": event.conclusion,
+        },
+    )
+    head_sha = str((result or {}).get("expected_head_sha") or "")
+    return head_sha if mdm.SHA_RE.fullmatch(head_sha) else ""
+
+
+def run_train(
+    gh: Any,
+    args: argparse.Namespace,
+    event: EventContext,
+    mode: str,
+    *,
+    sleep: Callable[[float], None] = time.sleep,
+    clock: Callable[[], float] = time.monotonic,
+) -> int:
+    plan: dict[str, Any] = {
+        "mode": mode,
+        "event": event.as_dict(),
+        "exclude_head_sha": "",
+        "operator_gate": {},
+        "busy_run_id": 0,
+        "decisions": [],
+        "dispatched": None,
+        "waited": None,
+    }
+
+    def emit() -> None:
+        if args.out:
+            Path(args.out).write_text(
+                json.dumps(plan, ensure_ascii=False, indent=2) + "\n",
+                encoding="utf-8",
+            )
+        print(json.dumps(plan, ensure_ascii=False, indent=2))
+
+    if event.ignored:
+        plan["reason"] = (
+            f"workflow_run от {event.workflow_name or event.workflow_path or 'unknown'} "
+            "игнорируется: train реагирует только на завершение manual-dev-merge"
+        )
+        emit()
+        return 0
+    if event.name == "workflow_run":
+        if event.status != "completed" or not event.conclusion:
+            plan["reason"] = (
+                f"workflow_run не terminal (status={event.status or 'missing'}, "
+                f"conclusion={event.conclusion or 'missing'})"
+            )
+            emit()
+            return 0
+
+    operator = str(args.merger_operator or "").strip()
+    dispatch_actor = str(args.dispatch_actor or "").strip()
+    compatible = operator_gate_compatible(operator, dispatch_actor)
+    plan["operator_gate"] = {
+        "merger_operator": operator,
+        "dispatch_actor": dispatch_actor,
+        "merger_bot_actor": MERGER_BOT_ACTOR,
+        "compatible": compatible,
+    }
+    if not compatible and mode == "apply":
+        plan["reason"] = (
+            f"operator gate merger'а не пропустит dispatcher: "
+            f"HARNESS_OPERATOR={operator!r}, actor dispatch={dispatch_actor!r}; "
+            f"нужен ровно trusted bot {MERGER_BOT_ACTOR!r} (merge-train "
+            "диспатчит App-токеном, workflow обязан передать '<app-slug>[bot]', "
+            "а не github.actor или статичное имя) либо точное совпадение "
+            "HARNESS_OPERATOR с actor'ом."
+        )
+        print(f"merge_train: {plan['reason']}", file=sys.stderr)
+        emit()
+        return 1
+    if not compatible:
+        print(
+            "merge_train: WARNING operator gate merger'а не пропустит "
+            f"dispatcher ({operator!r} != {dispatch_actor!r}); dry-run продолжает план",
+            file=sys.stderr,
+        )
+
+    pause_value = args.pause_value
+    if pause_value is None:
+        pause_value = os.environ.get("HARNESS_PAUSED")
+    pause_text = str(pause_value or "").strip().lower()
+    if pause_text == "":
+        plan["reason"] = (
+            "pause state неизвестен: HARNESS_PAUSED не задан — dispatch запрещён"
+        )
+        emit()
+        return 2
+    if pause_text == "true":
+        plan["reason"] = "HARNESS_PAUSED=true: dispatch запрещён"
+        emit()
+        return 0
+    if pause_text != "false":
+        plan["reason"] = f"pause state неизвестен: {pause_value!r}"
+        emit()
+        return 2
+
+    try:
+        channels = load_channels(Path(args.manifest))
+        reviewer_app_id = _parse_app_id(
+            args.reviewer_app_id, flag="--reviewer-app-id"
+        )
+        manage_app_id = _parse_app_id(args.manage_app_id, flag="--manage-app-id")
+    except (mdm.ManualDevMergeError, MergeTrainError) as exc:
+        plan["reason"] = f"конфигурация: {exc}"
+        emit()
+        return 2
+
+    runs = list_workflow_runs(gh, args.repo, MERGER_WORKFLOW_FILE, max_runs=10)
+    busy = active_run(runs)
+    if busy is not None:
+        plan["busy_run_id"] = _run_int_id(busy)
+        plan["reason"] = (
+            f"manual-dev-merge уже active (run {_run_int_id(busy)}, "
+            f"{busy.get('status')}) — новый dispatch запрещён"
+        )
+        emit()
+        return 0
+
+    if event.name == "workflow_run":
+        exclude = _trigger_sha(gh, args.repo, event)
+        plan["exclude_head_sha"] = exclude
+        if not exclude:
+            print(
+                "merge_train: WARNING не удалось определить expected_head_sha "
+                f"завершившегося run {event.run_id} (artifact недоступен); "
+                "полагаемся на cached reject/unavailable и run-history",
+                file=sys.stderr,
+            )
+
+    history_runs = list_workflow_runs(
+        gh, args.repo, MERGER_WORKFLOW_FILE, max_runs=args.run_history
+    )
+    history = RunHistory(
+        gh, args.repo, history_runs, limit=args.run_history
+    )
+    # Прогрев индекса: несвязываемые runs (нет/истёк result-artifact) --
+    # не молчаливая дыра идемпотентности, а явный warning в логе.
+    history.for_sha("")
+    if history.unattributed:
+        shown = ", ".join(str(run_id) for run_id in history.unattributed[:10])
+        print(
+            "merge_train: WARNING runs без result-artifact (не связаны с "
+            f"expected_head_sha): {shown}",
+            file=sys.stderr,
+        )
+
+    channel_ids = sorted(channels)
+    if args.limit > 0:
+        channel_ids = channel_ids[: args.limit]
+    protection_cache: dict[tuple[str, str], tuple[str, ...] | None] = {}
+    decisions: list[Decision] = []
+    chosen: Decision | None = None
+    for channel_id in channel_ids:
+        decision = evaluate_channel(
+            gh,
+            channels[channel_id],
+            reviewer_app_id=reviewer_app_id,
+            manage_app_id=manage_app_id,
+            pause_value=pause_value,
+            history=history,
+            exclude_head_sha=plan["exclude_head_sha"],
+            protection_cache=protection_cache,
+        )
+        decisions.append(decision)
+        if decision.dispatches and chosen is None:
+            chosen = decision
+            if mode == "apply":
+                break
+    plan["decisions"] = [decision.as_dict() for decision in decisions]
+    plan["ready"] = [
+        decision.channel_id for decision in decisions if decision.dispatch
+    ]
+    plan["producer_ready"] = [
+        decision.channel_id
+        for decision in decisions
+        if decision.action == "dispatch_producer"
+    ]
+
+    if chosen is None or mode != "apply":
+        emit()
+        return 0
+
+    policy = channels[chosen.channel_id]
+    # R1: TOCTOU -- PR мог уехать на новый head, а self-канал -- принести другую
+    # policy в ветку. Повторяем exact проверку непосредственно перед POST.
+    recheck = pre_dispatch_recheck(gh, policy, chosen)
+    if recheck:
+        plan["reason"] = recheck
+        plan["dispatched"] = {"dispatched": False, "reason": recheck}
+        emit()
+        return 0
+
+    if chosen.action == "dispatch_producer":
+        dispatched = dispatch_producer(gh, chosen)
+        plan["dispatched"] = dispatched
+        emit()
+        return 0 if dispatched.get("dispatched") else 1
+
+    dispatched = dispatch_merger(gh, args.repo, chosen)
+    previous_run_ids = set(dispatched.pop("previous_run_ids", []))
+    plan["dispatched"] = dispatched
+    if dispatched.get("dispatched") and args.wait:
+        plan["waited"] = wait_for_merger_run(
+            gh,
+            args.repo,
+            previous_run_ids=previous_run_ids,
+            timeout=args.wait_timeout,
+            poll=args.poll_interval,
+            sleep=sleep,
+            clock=clock,
+        )
+    emit()
+    if dispatched.get("dispatched"):
+        return 0
+    # Проигранная гонка с уже запущенным merger'ом -- штатный skip, не ошибка.
+    return 0 if dispatched.get("busy") else 1
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--manifest", default=str(DEFAULT_MANIFEST))
+    parser.add_argument("--repo", default=MANAGE_REPO)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="только план (default для workflow_dispatch)",
+    )
+    mode.add_argument(
+        "--apply",
+        action="store_true",
+        help="реальный dispatch (default для workflow_run event)",
+    )
+    parser.add_argument("--limit", type=int, default=0, help="максимум каналов для оценки (0 = все)")
+    parser.add_argument("--run-history", type=int, default=DEFAULT_RUN_HISTORY)
+    parser.add_argument("--reviewer-app-id", default="")
+    parser.add_argument("--manage-app-id", default="")
+    parser.add_argument("--merger-operator", default="")
+    parser.add_argument("--dispatch-actor", default="")
+    parser.add_argument("--pause-value", default=None)
+    parser.add_argument("--event-name", default=os.environ.get("GITHUB_EVENT_NAME", ""))
+    parser.add_argument("--event-path", default=os.environ.get("GITHUB_EVENT_PATH", ""))
+    parser.add_argument("--wait", dest="wait", action="store_true")
+    parser.add_argument("--no-wait", dest="wait", action="store_false")
+    parser.set_defaults(wait=False)
+    parser.add_argument("--wait-timeout", type=float, default=DEFAULT_WAIT_TIMEOUT)
+    parser.add_argument("--poll-interval", type=float, default=DEFAULT_POLL_INTERVAL)
+    parser.add_argument("--out", default="", help="JSON plan/result path")
+    return parser
+
+
+def main(
+    argv: list[str] | None = None,
+    *,
+    gh: Any = None,
+    sleep: Callable[[float], None] = time.sleep,
+    clock: Callable[[], float] = time.monotonic,
+) -> int:
+    args = build_parser().parse_args(argv)
+    try:
+        enforce_dispatch_ref(args.event_name, os.environ.get("GITHUB_REF", ""))
+        event = read_event(args.event_name, args.event_path)
+        mode = resolve_mode(
+            event_name=event.name,
+            dry_run=args.dry_run,
+            apply=args.apply,
+        )
+    except MergeTrainError as exc:
+        print(f"merge_train: {exc}", file=sys.stderr)
+        return 2
+    if gh is None:
+        token = os.environ.get("GH_TOKEN", "").strip()
+        if not token:
+            print("merge_train: GH_TOKEN не задан", file=sys.stderr)
+            return 2
+        gh = GitHub(token=token)
+    try:
+        return run_train(gh, args, event, mode, sleep=sleep, clock=clock)
+    except (MergeTrainError, mdm.ManualDevMergeError, GitHubError) as exc:
+        print(f"merge_train: {exc}", file=sys.stderr)
+        return 2
+    except Exception as exc:  # noqa: BLE001 -- unexpected error is fail-closed
+        print(
+            f"merge_train: ошибка: {type(exc).__name__}: {str(exc)[:400]}",
+            file=sys.stderr,
+        )
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

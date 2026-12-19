@@ -1,0 +1,236 @@
+name: manage / merge-train
+
+# Автономный последовательный merge-train для manual-dev каналов.
+#
+# Train сам НЕ мержит: он находит готовый manual-dev канал и делает ровно один
+# workflow_dispatch workflow'а `manual-dev-merge` (channel_id +
+# expected_head_sha). Все гейты (exact SHA, fresh meta-review, native checks,
+# paths, pause, TOCTOU) остаются внутри merger'а; собственных статусов train
+# не создаёт и direct merge/force не делает.
+#
+# Триггеры:
+#   * workflow_run completed от `manual-dev-merge` -- event-driven продолжение:
+#     как только merger закончил, следующий цикл подхватывает следующий канал;
+#   * schedule */15 -- fallback-watchdog, если событие потерялось;
+#   * workflow_dispatch -- ручной запуск: dry_run=true по умолчанию, реальный
+#     dispatch только при явном dry_run=false.
+#
+# Одна concurrency group с cancel-in-progress: event-запуск не пересекается
+# с cron-запуском; параллельные train-прогоны не нужны, потому что dispatch
+# за прогон строго один. workflow_run на собственный merge-train не подписан
+# (в списке только manual-dev-merge) -- цикла нет, плюс merge_train.py
+# дополнительно игнорирует такой event.
+on:
+  workflow_run:
+    workflows: ["manage / manual-dev-merge"]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "true = только план; false = реальный dispatch"
+        required: true
+        default: "true"
+        type: choice
+        options: ["true", "false"]
+  schedule:
+    - cron: "*/15 * * * *"
+
+# Все Actions-вызовы (workflow_dispatch, runs, artifacts) идут App-токеном
+# (GH_TOKEN), поэтому GITHUB_TOKEN нужен только checkout'у -- без лишнего
+# actions: write.
+permissions:
+  contents: read
+
+concurrency:
+  group: manage-merge-train
+  cancel-in-progress: true
+
+jobs:
+  train:
+    # workflow_dispatch можно запустить на любой ветке, и тогда GitHub
+    # исполняет workflow/скрипт ИЗ ЭТОЙ ветки с секретами и App-токеном --
+    # ветка могла бы подменить шаги и забрать MANAGE_APP_PRIVATE_KEY.
+    # Поэтому job с секретами стартует на dispatch только с default branch;
+    # workflow_run и schedule GitHub по дизайну исполняет из default branch,
+    # для них guard всегда истинен. Тот же запрет продублирован fail-closed
+    # в scripts/merge_train.py (defense in depth).
+    #
+    # Жёсткая граница (не defense-in-depth): environment `merge-train` с
+    # deployment branch policy «только main» -- GitHub не запускает job из
+    # ветки до прохождения policy, даже если ветка удалила guard выше.
+    # Настройка environment -- owner-only (как memory-publish в fah-shell).
+    if: github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main'
+    environment: merge-train
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: python3 -m pip install -r requirements.txt
+
+      # Те же идентичности, что у manual-dev-merge: reviewer и merger разные App.
+      - name: Preflight App identities
+        env:
+          REVIEW_APP_ID: ${{ secrets.REVIEWER_APP_ID }}
+          MANAGE_APP_ID: ${{ secrets.MANAGE_APP_ID }}
+        run: |
+          if ! [[ "$REVIEW_APP_ID" =~ ^[0-9]+$ ]] || [ "$REVIEW_APP_ID" -le 0 ]; then
+            echo "::error::secret REVIEWER_APP_ID должен быть положительным числом"
+            exit 1
+          fi
+          if ! [[ "$MANAGE_APP_ID" =~ ^[0-9]+$ ]] || [ "$MANAGE_APP_ID" -le 0 ]; then
+            echo "::error::secret MANAGE_APP_ID должен быть положительным числом"
+            exit 1
+          fi
+          if [ "$REVIEW_APP_ID" = "$MANAGE_APP_ID" ]; then
+            echo "::error::REVIEWER_APP_ID совпадает с MANAGE_APP_ID"
+            exit 1
+          fi
+
+      # Admin App token со строгим сужением прав до необходимого:
+      # actions: write -- workflow_dispatch producer/merger, чтение runs и
+      # artifacts; contents: read -- policy/PR files; pull-requests: read --
+      # PR metadata; checks: read -- check-runs (meta-review); statuses:
+      # read -- commit statuses (harness/verify, external/verify);
+      # administration: read -- branch protection (required contexts).
+      # Без permission-* токен получал ВСЕ права установки на 9 репозиториев.
+      - name: Admin App token
+        id: app
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ secrets.MANAGE_APP_ID }}
+          private-key: ${{ secrets.MANAGE_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: fah-core,fah-work,fah-console,fah-connection,fah-shell,fah-docs,fah-verify,oauth-worker-tool,fah-manage-settings
+          permission-actions: write
+          permission-contents: read
+          permission-pull-requests: read
+          permission-checks: read
+          permission-statuses: read
+          permission-administration: read
+
+      - name: Run merge train
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          HARNESS_PAUSED: ${{ vars.HARNESS_PAUSED }}
+          HARNESS_OPERATOR: ${{ vars.HARNESS_OPERATOR }}
+          APP_SLUG: ${{ steps.app.outputs.app-slug }}
+          REVIEWER_APP_ID: ${{ secrets.REVIEWER_APP_ID }}
+          MANAGE_APP_ID: ${{ secrets.MANAGE_APP_ID }}
+          DRY_RUN_INPUT: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          # actor dispatch'а = login App'а, которым создан токен (app-slug).
+          # Merger gate (#81) пропускает trusted bot ДО проверки
+          # HARNESS_OPERATOR, поэтому здесь нельзя подставлять github.actor
+          # или статичное имя: только runtime slug этого App'а.
+          dispatch_actor=""
+          if [ -n "${APP_SLUG:-}" ]; then
+            dispatch_actor="${APP_SLUG}[bot]"
+          fi
+          args=(
+            --repo "$GITHUB_REPOSITORY"
+            --pause-value "${HARNESS_PAUSED:-}"
+            --reviewer-app-id "${REVIEWER_APP_ID:-}"
+            --manage-app-id "${MANAGE_APP_ID:-}"
+            --merger-operator "${HARNESS_OPERATOR:-}"
+            --dispatch-actor "$dispatch_actor"
+            --out merge-train-plan.json
+          )
+          case "$EVENT_NAME" in
+            workflow_run|schedule)
+              args+=(--apply)
+              ;;
+            workflow_dispatch)
+              if [ "${DRY_RUN_INPUT:-true}" = "false" ]; then
+                args+=(--apply)
+              else
+                args+=(--dry-run)
+              fi
+              ;;
+            *)
+              args+=(--dry-run)
+              ;;
+          esac
+          python3 scripts/merge_train.py "${args[@]}"
+
+      - name: Append plan to step summary
+        if: always()
+        run: |
+          if [ -f merge-train-plan.json ]; then
+            {
+              echo "## manage / merge-train"
+              python3 - <<'PY'
+          import json
+          plan = json.load(open("merge-train-plan.json", encoding="utf-8"))
+          print(f"- Mode: `{plan.get('mode')}`")
+          event = plan.get("event") or {}
+          if event.get("name"):
+              print(f"- Event: `{event.get('name')}` ({event.get('workflow') or 'n/a'})")
+          if plan.get("reason"):
+              print(f"- Reason: {plan.get('reason')}")
+          if plan.get("exclude_head_sha"):
+              print(f"- Excluded (just handled): `{plan['exclude_head_sha']}`")
+          gate = plan.get("operator_gate") or {}
+          if gate:
+              print(
+                  f"- Operator gate: operator=`{gate.get('merger_operator') or 'missing'}`, "
+                  f"dispatch actor=`{gate.get('dispatch_actor') or 'unknown'}`, "
+                  f"compatible=`{gate.get('compatible')}`"
+              )
+          ready = plan.get("ready") or []
+          if ready:
+              print(f"- Ready: {', '.join('`' + c + '`' for c in ready)}")
+          producer_ready = plan.get("producer_ready") or []
+          if producer_ready:
+              print(
+                  "- Producer ready: "
+                  + ", ".join("`" + c + "`" for c in producer_ready)
+              )
+          for decision in plan.get("decisions") or []:
+              action = decision.get("action")
+              if action == "dispatch_merger":
+                  print(
+                      f"- Dispatch merger: `{decision.get('channel_id')}` "
+                      f"({decision.get('repository')}#{decision.get('pr')}) "
+                      f"sha=`{decision.get('head_sha')}` ref=`{decision.get('dispatch_ref')}`"
+                  )
+              elif action == "dispatch_producer":
+                  producer = decision.get("producer") or {}
+                  print(
+                      f"- Dispatch producer: `{decision.get('channel_id')}` "
+                      f"({decision.get('repository')}#{decision.get('pr')}) "
+                      f"workflow=`{producer.get('workflow')}` "
+                      f"sha=`{decision.get('head_sha')}`"
+                  )
+              elif decision.get("producer"):
+                  producer = decision["producer"]
+                  print(
+                      f"- Skip `{decision.get('channel_id')}`: producer "
+                      f"{producer.get('kind')} — {producer.get('reason')}"
+                  )
+          dispatched = plan.get("dispatched")
+          if dispatched:
+              print(f"- Dispatched: `{json.dumps(dispatched, ensure_ascii=False)}`")
+          waited = plan.get("waited")
+          if waited:
+              print(f"- Waited: `{json.dumps(waited, ensure_ascii=False)}`")
+          PY
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload plan
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: merge-train-plan
+          path: merge-train-plan.json
+          if-no-files-found: warn
