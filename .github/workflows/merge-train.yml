@@ -119,25 +119,6 @@ jobs:
           repositories: fah-core,fah-work,fah-console,fah-connection,fah-shell,fah-docs,fah-verify,oauth-worker-tool,fah-manage-settings
           permission-actions: write
 
-      - name: Live read access preflight
-        # GITHUB_TOKEN scoped to this repo; все репо каналов public, поэтому
-        # публичное чтение обязано работать. Проверяем каждый репо live и
-        # падаем явно (fail-closed), если доступ пропал (private/renamed).
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          for repo in fah-core fah-work fah-verify fah-console fah-shell fah-docs fah-connection oauth-worker-tool; do
-            code=$(curl -s -o /dev/null -w '%{http_code}' \
-              -H "Authorization: Bearer $GH_TOKEN" \
-              -H "Accept: application/vnd.github+json" \
-              "https://api.github.com/repos/free-autonomy-harness/$repo")
-            if [ "$code" != "200" ]; then
-              echo "::error::read preflight $repo = HTTP $code"
-              exit 1
-            fi
-            echo "read $repo = 200"
-          done
-
       - name: Run merge train
         env:
           # GH_TOKEN -- read-клиент (workflow token), APP_TOKEN -- write-клиент

@@ -515,6 +515,27 @@ class DispatchTest(MergeTrainTestCase):
         self.assertEqual(plan["mode"], "apply")
         self.assertEqual(plan["ready"], [policy.channel_id])
 
+    def test_unreadable_repo_skips_channel_and_train_continues(self) -> None:
+        # GITHUB_TOKEN привязан к repository этого job'а: чужой repository
+        # может ответить 404/403. Train обязан пропустить канал с явной
+        # причиной и продолжить, а не упасть целиком (FakeGitHub даёт 404
+        # на неизвестный маршрут -- как живой API для недоступного репо).
+        foreign = channel(
+            "foreign", repository="free-autonomy-harness/fah-docs", pr=9
+        )
+        readable = channel("readable")
+        self.setup_channel(readable)
+        manifest = self.write_manifest(foreign, readable)
+        code, stdout, stderr = self.run_cli(self.base_argv(manifest) + ["--apply"])
+        self.assertEqual(code, 0, stderr)
+        plan = json.loads(stdout)
+        decisions = {d["channel_id"]: d for d in plan["decisions"]}
+        self.assertEqual(decisions["foreign"]["action"], "skip")
+        self.assertIn("PR недоступен", decisions["foreign"]["reason"])
+        self.assertEqual(plan["ready"], [readable.channel_id])
+        self.assertEqual(len(self.app.posts), 1)
+        self.assertEqual(self.reader.posts, [])
+
     def test_dispatch_merger_refuses_empty_lane(self) -> None:
         decision = mt.Decision(
             channel_id="broken",
@@ -1789,24 +1810,6 @@ class WorkflowTest(unittest.TestCase):
         self.assertIn("Admin App token", steps)
         self.assertIn("Run merge train", steps)
         self.assertLess(steps.index("Admin App token"), steps.index("Run merge train"))
-
-    def test_live_read_preflight_covers_channel_repos(self) -> None:
-        # GITHUB_TOKEN ограничен текущим репо: публичное чтение репозиториев
-        # каналов проверяется live на каждом прогоне (fail-closed).
-        steps = {
-            str(step.get("name") or ""): step
-            for step in self.doc["jobs"]["train"]["steps"]
-        }
-        step = steps["Live read access preflight"]
-        self.assertEqual(step["env"]["GH_TOKEN"], "${{ secrets.GITHUB_TOKEN }}")
-        script = step["run"]
-        for repo in (
-            "fah-core", "fah-work", "fah-verify", "fah-console",
-            "fah-shell", "fah-docs", "fah-connection", "oauth-worker-tool",
-        ):
-            self.assertIn(repo, script)
-        self.assertIn('if [ "$code" != "200" ]', script)
-        self.assertIn("exit 1", script)
 
     def test_app_token_is_write_only(self) -> None:
         # App-токен -- только POST dispatch'ей. Без permission-* он получал

@@ -1650,22 +1650,40 @@ def run_train(
     protection_cache: dict[tuple[str, str], tuple[str, ...] | None] = {}
     decisions: list[Decision] = []
     chosen: Decision | None = None
+    # GITHUB_TOKEN привязан к repository этого job'а: чужой repository может
+    # ответить 403/404. Это не повод валить весь train -- канал пропускается
+    # с явной причиной в плане, остальные каналы продолжают обрабатываться.
+    # Прочие ошибки (сеть, 5xx) по-прежнему фатальны.
+    unreadable: dict[str, str] = {}
     for channel_id in channel_ids:
-        decision = evaluate_channel(
-            gh_read,
-            channels[channel_id],
-            reviewer_app_id=reviewer_app_id,
-            manage_app_id=manage_app_id,
-            pause_value=pause_value,
-            history=history,
-            exclude_head_sha=plan["exclude_head_sha"],
-            protection_cache=protection_cache,
-        )
+        try:
+            decision = evaluate_channel(
+                gh_read,
+                channels[channel_id],
+                reviewer_app_id=reviewer_app_id,
+                manage_app_id=manage_app_id,
+                pause_value=pause_value,
+                history=history,
+                exclude_head_sha=plan["exclude_head_sha"],
+                protection_cache=protection_cache,
+            )
+        except GitHubError as exc:
+            if exc.status not in (403, 404):
+                raise
+            reason = f"{channels[channel_id].repository}: HTTP {exc.status}"
+            unreadable[channel_id] = reason
+            print(
+                "merge_train: WARNING repository недоступен read-токену, "
+                f"канал {channel_id} пропущен ({reason})",
+                file=sys.stderr,
+            )
+            continue
         decisions.append(decision)
         if decision.dispatches and chosen is None:
             chosen = decision
             if mode == "apply":
                 break
+    plan["unreadable"] = unreadable
     plan["decisions"] = [decision.as_dict() for decision in decisions]
     plan["ready"] = [
         decision.channel_id for decision in decisions if decision.dispatch
