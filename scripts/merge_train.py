@@ -1175,6 +1175,7 @@ def evaluate_channel(
     exclude_head_sha: str = "",
     protection_cache: dict[tuple[str, str], tuple[str, ...] | None] | None = None,
     pause_fallback_gh: Any | None = None,
+    allow_unverified_pause: bool = False,
 ) -> Decision:
     """Решить, готов ли канал; ничего не мутирует."""
     try:
@@ -1210,6 +1211,20 @@ def evaluate_channel(
                 explicit_value=pause_value,
                 fallback_gh=pause_fallback_gh,
             )
+        except mdm.PauseUnknownError as exc:
+            if not allow_unverified_pause:
+                return _skip(policy, f"pause state неизвестен: {exc}", head_sha)
+            # Train -- планировщик, не гейт: target-переменную не может прочитать
+            # ни GITHUB_TOKEN, ни App-токен с ограниченными permissions (403).
+            # Единственная точка с нужным токеном -- сам merger, и он проверяет
+            # pause fail-closed перед merge. Поэтому здесь -- предупреждение,
+            # а не блокировка всей очереди.
+            print(
+                "merge_train: WARNING target pause неизвестен "
+                f"({exc}); dispatch разрешён, merger перепроверит pause",
+                file=sys.stderr,
+            )
+            paused, pause_source = False, "unverified (merger re-checks)"
         except mdm.ManualDevMergeError as exc:
             return _skip(policy, f"pause state неизвестен: {exc}", head_sha)
         if paused:
@@ -1671,6 +1686,7 @@ def run_train(
                 exclude_head_sha=plan["exclude_head_sha"],
                 protection_cache=protection_cache,
                 pause_fallback_gh=gh,
+                allow_unverified_pause=True,
             )
         except GitHubError as exc:
             if exc.status not in (403, 404):

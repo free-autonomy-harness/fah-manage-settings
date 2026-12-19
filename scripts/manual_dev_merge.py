@@ -133,6 +133,19 @@ class ManualDevMergeError(RuntimeError):
     """Fail-closed отказ: merge не должен выполняться."""
 
 
+class PauseUnknownError(ManualDevMergeError):
+    """Target pause variable unreadable (HTTP status) -- неизвестно, не false.
+
+    Отдельный подкласс нужен train'у: только 403/404 на чтении target-переменной
+    можно считать advisory (merger всё равно перепроверит pause fail-closed),
+    а сетевые/5xx ошибки должны оставаться фатальными.
+    """
+
+    def __init__(self, message: str, status: int) -> None:
+        super().__init__(message)
+        self.status = status
+
+
 @dataclass(frozen=True)
 class ChannelPolicy:
     channel_id: str
@@ -929,20 +942,26 @@ def pause_state(
                         f"manage-repo={explicit_value!r}; target-repo variable "
                         f"unavailable ({fallback_exc.status})"
                     )
-                raise ManualDevMergeError(
+                message = (
                     f"pause state {PAUSE_VARIABLE} в {policy.repository} неизвестен "
                     f"(GitHub {fallback_exc.status}) — merge запрещён"
-                ) from fallback_exc
+                )
+                if fallback_exc.status in (403, 404):
+                    raise PauseUnknownError(message, fallback_exc.status) from fallback_exc
+                raise ManualDevMergeError(message) from fallback_exc
         elif manage_paused and exc.status in (403, 404):
             return True, (
                 f"manage-repo={explicit_value!r}; target-repo variable unavailable "
                 f"({exc.status})"
             )
         else:
-            raise ManualDevMergeError(
+            message = (
                 f"pause state {PAUSE_VARIABLE} в {policy.repository} неизвестен "
                 f"(GitHub {exc.status}) — merge запрещён"
-            ) from exc
+            )
+            if exc.status in (403, 404):
+                raise PauseUnknownError(message, exc.status) from exc
+            raise ManualDevMergeError(message) from exc
     if not isinstance(data, dict):
         raise ManualDevMergeError(
             f"pause state {PAUSE_VARIABLE} в {policy.repository}: неожиданный payload"
