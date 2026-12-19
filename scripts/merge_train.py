@@ -1174,6 +1174,7 @@ def evaluate_channel(
     history: RunHistory,
     exclude_head_sha: str = "",
     protection_cache: dict[tuple[str, str], tuple[str, ...] | None] | None = None,
+    pause_fallback_gh: Any | None = None,
 ) -> Decision:
     """Решить, готов ли канал; ничего не мутирует."""
     try:
@@ -1204,7 +1205,10 @@ def evaluate_channel(
     if pause_value is not None:
         try:
             paused, pause_source = mdm.pause_state(
-                gh_read, policy, explicit_value=pause_value
+                gh_read,
+                policy,
+                explicit_value=pause_value,
+                fallback_gh=pause_fallback_gh,
             )
         except mdm.ManualDevMergeError as exc:
             return _skip(policy, f"pause state неизвестен: {exc}", head_sha)
@@ -1666,6 +1670,7 @@ def run_train(
                 history=history,
                 exclude_head_sha=plan["exclude_head_sha"],
                 protection_cache=protection_cache,
+                pause_fallback_gh=gh,
             )
         except GitHubError as exc:
             if exc.status not in (403, 404):

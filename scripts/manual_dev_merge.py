@@ -899,8 +899,16 @@ def pause_state(
     policy: ChannelPolicy,
     *,
     explicit_value: str | None,
+    fallback_gh: Any | None = None,
 ) -> tuple[bool, str]:
-    """Trusted manage value + target variable; unknown/missing = fail-closed."""
+    """Trusted manage value + target variable; unknown/missing = fail-closed.
+
+    ``fallback_gh`` -- необязательный второй клиент (App) для чтения
+    target-переменной, когда основной токен (GITHUB_TOKEN workflow'а)
+    привязан к другому repository и получает 403/404. Используется ТОЛЬКО
+    для GET variables: variables относятся к actions-разрешению, которое
+    есть у App, но не у GITHUB_TOKEN за пределами своего репо.
+    """
     if explicit_value is None or not str(explicit_value).strip():
         raise ManualDevMergeError(
             f"pause state {PAUSE_VARIABLE}: trusted manage-repo value отсутствует"
@@ -908,20 +916,33 @@ def pause_state(
     manage_paused = _parse_pause_value(
         explicit_value, source="manage-repo workflow variable"
     )
+    variable_path = f"/repos/{policy.repository}/actions/variables/{PAUSE_VARIABLE}"
     try:
-        data = gh.get(
-            f"/repos/{policy.repository}/actions/variables/{PAUSE_VARIABLE}"
-        ) or {}
+        data = gh.get(variable_path) or {}
     except GitHubError as exc:
-        if manage_paused and exc.status in (403, 404):
+        if fallback_gh is not None and exc.status in (403, 404):
+            try:
+                data = fallback_gh.get(variable_path) or {}
+            except GitHubError as fallback_exc:
+                if manage_paused and fallback_exc.status in (403, 404):
+                    return True, (
+                        f"manage-repo={explicit_value!r}; target-repo variable "
+                        f"unavailable ({fallback_exc.status})"
+                    )
+                raise ManualDevMergeError(
+                    f"pause state {PAUSE_VARIABLE} в {policy.repository} неизвестен "
+                    f"(GitHub {fallback_exc.status}) — merge запрещён"
+                ) from fallback_exc
+        elif manage_paused and exc.status in (403, 404):
             return True, (
                 f"manage-repo={explicit_value!r}; target-repo variable unavailable "
                 f"({exc.status})"
             )
-        raise ManualDevMergeError(
-            f"pause state {PAUSE_VARIABLE} в {policy.repository} неизвестен "
-            f"(GitHub {exc.status}) — merge запрещён"
-        ) from exc
+        else:
+            raise ManualDevMergeError(
+                f"pause state {PAUSE_VARIABLE} в {policy.repository} неизвестен "
+                f"(GitHub {exc.status}) — merge запрещён"
+            ) from exc
     if not isinstance(data, dict):
         raise ManualDevMergeError(
             f"pause state {PAUSE_VARIABLE} в {policy.repository}: неожиданный payload"

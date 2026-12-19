@@ -283,10 +283,15 @@ class MergeTrainTestCase(unittest.TestCase):
 
     def tearDown(self) -> None:
         # Инвариант двух токенов после КАЖДОГО теста (включая негативные):
-        # read-клиент (GITHUB_TOKEN) никогда не POST'ит, App-клиент никогда
-        # не GET'ит. Иначе POST через read-токен остался бы незамеченным.
+        # read-клиент (GITHUB_TOKEN) никогда не POST'ит; App-клиент не GET'ит
+        # ничего, кроме actions/variables (единственный эндпоинт, который
+        # GITHUB_TOKEN не может читать в чужом репо). Иначе POST через
+        # read-токен остался бы незамеченным.
         self.assertEqual(self.reader.posts, [])
-        self.assertEqual(self.app.gets, [])
+        self.assertEqual(
+            [path for path in self.app.gets if "/actions/variables/" not in path],
+            [],
+        )
         for path in self._temp_files:
             try:
                 os.unlink(path)
@@ -492,8 +497,12 @@ class DispatchTest(MergeTrainTestCase):
         )
         self.assertEqual(code, 0, stderr)
         self.assertEqual(len(self.app.posts), 1)
-        # Клиенты не смешиваются: POST -- только App, GET -- только reader.
-        self.assertEqual(self.app.gets, [])
+        # Клиенты не смешиваются: POST -- только App, GET -- только reader
+        # (исключение -- actions/variables, см. tearDown).
+        self.assertEqual(
+            [path for path in self.app.gets if "/actions/variables/" not in path],
+            [],
+        )
         self.assertEqual(self.reader.posts, [])
         self.assertTrue(self.reader.gets)
         path, data = self.app.posts[0]
@@ -534,6 +543,30 @@ class DispatchTest(MergeTrainTestCase):
         self.assertIn("PR недоступен", decisions["foreign"]["reason"])
         self.assertEqual(plan["ready"], [readable.channel_id])
         self.assertEqual(len(self.app.posts), 1)
+        self.assertEqual(self.reader.posts, [])
+
+    def test_target_pause_variable_reads_fall_back_to_app(self) -> None:
+        # GITHUB_TOKEN ограничен текущим репо: HARNESS_PAUSED чужого репо
+        # отвечает 403. Train читает его App-токеном (actions permission),
+        # иначе все чужие каналы вечно skip'ались бы.
+        policy = channel()
+        self.setup_channel(policy)
+        self.reader.on_get(
+            f"/repos/{policy.repository}/actions/variables/HARNESS_PAUSED",
+            lambda _path: (_ for _ in ()).throw(mt.GitHubError(403, "Forbidden")),
+        )
+        self.app.on_get(
+            f"/repos/{policy.repository}/actions/variables/HARNESS_PAUSED",
+            {"value": "false"},
+        )
+        manifest = self.write_manifest(policy)
+        code, stdout, stderr = self.run_cli(self.base_argv(manifest) + ["--apply"])
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual(len(self.app.posts), 1)
+        self.assertEqual(
+            self.app.gets,
+            [f"/repos/{policy.repository}/actions/variables/HARNESS_PAUSED"],
+        )
         self.assertEqual(self.reader.posts, [])
 
     def test_dispatch_merger_refuses_empty_lane(self) -> None:
