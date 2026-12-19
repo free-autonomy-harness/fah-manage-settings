@@ -477,6 +477,11 @@ class ManifestTest(unittest.TestCase):
         # P21: удалены 4 merged-канала (fah-console-34/38/41/42), fah-verify-12
         # переписан под часть A сплита #12 (head 16d4bba, 5 файлов), добавлен
         # fah-verify-30 (часть B сплита) + self-98 → ровно 67 enabled.
+        # P22 выключает 15 merged-каналов (fah-console-34/38/41/42 уже удалены
+        # волной 21; fah-core-210/321/324/328/335, fah-manage-settings-92/93/94/
+        # 95/96/97, fah-verify-22/24, fah-work-50/56), удаляет closed
+        # fah-manage-settings-59, добавляет 3 канала волны 22
+        # (fah-shell-40, fah-work-59, fah-verify-31) + self-99 → ровно 55 enabled.
         self.assertEqual(
             {cid for cid, p in POLICIES.items() if p.enabled},
             {
@@ -489,11 +494,9 @@ class ManifestTest(unittest.TestCase):
                 "oauth-worker-tool-7",
                 # 3 still-open из policy#60 (остальные merged → P4/P9/P11/P14 cleanup)
                 "core-265",
-                "fah-manage-settings-59",
                 # fah-console-34 merged → P21 cleanup
                 # P3: shell-26/27/28, console-35 и verify-23 merged → P9 cleanup; verify-19 → P16
                 "fah-work-22",
-                "fah-core-210",
                 # still-open каналы P8 (core-312/316/317 merged → P11/P14; core-318 → P16)
                 "fah-core-313",
                 # 1 still-open канал P9 (319/29/25 merged → P11 cleanup)
@@ -501,17 +504,13 @@ class ManifestTest(unittest.TestCase):
                 # 1 канал P11
                 "fah-docs-30",
                 # 2 канала P12 (self-74, fah-core-326 merged → P12/P14; fah-core-193 → P16)
-                "fah-work-50",
                 "fah-manage-settings-75",
                 # 3 канала P13 wave 13 (fah-verify-27 merged → P16)
-                "fah-core-328",
-                "fah-verify-24",
                 "fah-manage-settings-77",
                 # self-79 выключен P14 (merged)
                 # 25 каналов P14 wave 14 (78/81/33/271/309 merged → P16;
                 # fah-verify-21/fah-work-52 merged → P17)
                 "fah-verify-26",
-                "fah-verify-22",
                 "fah-work-43",
                 "fah-work-44",
                 "fah-work-46",
@@ -550,41 +549,37 @@ class ManifestTest(unittest.TestCase):
                 # self-83 merged → P16 cleanup
                 # self-89: wave 16 self channel (disabled in P17), kept for audit
                 # self-92: this policy PR's self channel
-                "fah-manage-settings-92",
                 # self-94: this policy PR's self channel
-                "fah-manage-settings-94",
                 # self-96: this policy PR's self channel
-                "fah-manage-settings-96",
                 # 3 канала P17 wave 17
-                "fah-core-335",
-                "fah-work-56",
                 "fah-shell-38",
                 "fah-core-325",
-                "fah-core-321",
                 "fah-manage-settings-65",
                 "fah-shell-22",
                 # self-93: this policy PR's self channel
-                "fah-manage-settings-93",
-                "fah-core-324",
                 "fah-docs-31",
                 # self-95: this policy PR's self channel
-                "fah-manage-settings-95",
                 "fah-work-57",
                 "fah-work-58",
                 "fah-core-338",
                 "fah-core-339",
                 # self-97: this policy PR's self channel
-                "fah-manage-settings-97",
                 # P21 wave 21
                 "fah-verify-30",
                 # self-98: this policy PR's self channel
                 "fah-manage-settings-98",
+                # P22 wave 22
+                # self-99: this policy PR's self channel
+                "fah-shell-40",
+                "fah-work-59",
+                "fah-verify-31",
+                "fah-manage-settings-99",
             },
         )
 
     def test_required_channels_and_frozen_policy_are_exact(self) -> None:
-        self.assertEqual(len(POLICIES), 326)
-        self.assertEqual(sum(1 for policy in POLICIES.values() if policy.enabled), 67)
+        self.assertEqual(len(POLICIES), 329)
+        self.assertEqual(sum(1 for policy in POLICIES.values() if policy.enabled), 55)
         self.assertEqual(
             set(POLICIES),
             {
@@ -790,7 +785,6 @@ class ManifestTest(unittest.TestCase):
                 "core-197",
                 "core-chronicle-v2",
                 "fah-connection-7",
-                "fah-manage-settings-59",
                 "fah-docs-27",
                 "fah-work-40",
                 "core-206",
@@ -935,6 +929,12 @@ class ManifestTest(unittest.TestCase):
                 "fah-verify-30",
                 # self-98: this policy PR's self channel
                 "fah-manage-settings-98",
+                # P22 wave 22
+                # self-99: this policy PR's self channel
+                "fah-shell-40",
+                "fah-work-59",
+                "fah-verify-31",
+                "fah-manage-settings-99",
             },
         )
         # P4 cleanup: merged-enabled channels are audit records now.
@@ -3047,7 +3047,6 @@ class ManifestTest(unittest.TestCase):
                 "docs/architecture.md",
                 "docs/bootstrap.md",
                 "docs/operations.md",
-                "docs/operator-runbook.md",
                 "docs/security.md",
                 "docs/spec-flow.md",
                 "scripts/check_docs.py",
@@ -3055,7 +3054,7 @@ class ManifestTest(unittest.TestCase):
                 "tests/test_ci_workflow_docs.py",
             ),
         )
-        self.assertEqual(len(core282.allowed_paths or ()), 13)
+        self.assertEqual(len(core282.allowed_paths or ()), 12)
 
         verify14 = POLICIES["fah-verify-14"]
         self.assertFalse(verify14.enabled)
@@ -5055,7 +5054,7 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual(len(core_193.allowed_paths or ()), 4)
 
         work_50 = POLICIES["fah-work-50"]
-        self.assertTrue(work_50.enabled)
+        self.assertFalse(work_50.enabled)
         self.assertEqual(work_50.repository, "free-autonomy-harness/fah-work")
         self.assertEqual(work_50.base_ref, "main")
         self.assertEqual(work_50.head_ref, "fix/a29-freellmapi-transcript-mode")
