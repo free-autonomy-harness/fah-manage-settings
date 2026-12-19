@@ -57,6 +57,64 @@ class ConfigLoadTest(unittest.TestCase):
         for forbidden in ("token", "value", "password"):
             self.assertNotIn(forbidden, text)
 
+    def test_canonical_config_models_snap_is_declarative(self) -> None:
+        # models.snap -- конфиг decision-клиента (Snap): только несекретные
+        # поля; key_env -- ИМЯ переменной, значения ключа в файле нет.
+        data = yaml.safe_load(CANONICAL.read_text(encoding="utf-8"))
+        snap = data["models"]["snap"]
+        self.assertEqual(
+            set(snap),
+            {"provider", "base_url", "key_env", "model"},
+        )
+        self.assertEqual(snap["provider"], "subq")
+        self.assertTrue(snap["base_url"].startswith("https://"))
+        self.assertEqual(snap["key_env"], "SUBQ_API_KEY")
+        self.assertTrue(snap["model"])
+        # Только имя переменной (UPPER_SNAKE), не значение ключа.
+        self.assertRegex(snap["key_env"], r"^[A-Z][A-Z0-9_]*$")
+        self.assertNotIn("api_key", snap)
+
+    def test_models_top_level_key_is_allowed(self) -> None:
+        # #88-allowlist: models.<alias> не должен валить inventory как
+        # unknown top-level key (его читает decision-клиент, не inventory).
+        with tempfile.TemporaryDirectory() as tmp:
+            path = write_config(
+                Path(tmp),
+                "version: 1\nmodels:\n  snap:\n    provider: subq\nproviders: {}\n",
+            )
+            self.assertEqual(ki.load_providers(path), ())
+
+    def test_missing_or_garbage_models_section_does_not_break_inventory(self) -> None:
+        # Деградация: Snap-конфига нет, он пуст или в нём мусорное имя ключа --
+        # inventory работает по providers как раньше и не падает.
+        for models in (
+            "",
+            "models: {}\n",
+            "models:\n  snap:\n    key_env: not-a-name\n",
+        ):
+            with self.subTest(models=models):
+                with tempfile.TemporaryDirectory() as tmp:
+                    path = write_config(
+                        Path(tmp),
+                        "version: 1\n"
+                        + models
+                        + "providers:\n  nvidia:\n    secret: NVIDIA_API_KEY\n"
+                        "    numbered: {from: 1, to: 1}\n    limit: 1\n",
+                    )
+                    providers = ki.load_providers(path)
+                self.assertEqual([provider.name for provider in providers], ["nvidia"])
+
+    def test_unknown_top_level_key_still_fails_closed(self) -> None:
+        # Allowlist models не ослабляет fail-closed: любой другой ключ -- ошибка.
+        with tempfile.TemporaryDirectory() as tmp:
+            path = write_config(
+                Path(tmp),
+                "version: 1\nmodels:\n  snap: {}\nproviders: {}\nkeys: []\n",
+            )
+            with self.assertRaises(ki.KeyInventoryError) as ctx:
+                ki.load_providers(path)
+        self.assertIn("unknown top-level key", str(ctx.exception))
+
     def test_canonical_providers_load(self) -> None:
         providers = {provider.name: provider for provider in ki.load_providers(CANONICAL)}
         self.assertEqual(providers["nvidia"].candidates()[0], "NVIDIA_API_KEY")
@@ -219,6 +277,16 @@ class InventoryTest(unittest.TestCase):
         self.assertEqual(self.provider(inventory, "nvidia").slots, 1)
         self.assertEqual(self.provider(inventory, "subq").slots, 5)
         self.assertEqual(inventory.slots, 6)
+
+    def test_models_section_is_not_a_second_provider(self) -> None:
+        # models.snap.key_env = SUBQ_API_KEY не делает Snap отдельным
+        # провайдером: inventory считает только providers.<name>.
+        inventory = ki.discover(self.providers, {"SUBQ_API_KEY": "s"})
+        self.assertEqual(
+            [item.name for item in inventory.providers], ["nvidia", "subq"]
+        )
+        self.assertEqual(self.provider(inventory, "subq").slots, 5)
+        self.assertEqual(inventory.slots, 5)
 
     def test_custom_limit_is_not_hardcoded(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
