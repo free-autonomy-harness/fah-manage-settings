@@ -931,8 +931,8 @@ def _expected_literal_span(text: str, name: str) -> tuple[int, int] | None:
     """Span ожидаемого множества в тесте ``name``: якорь + баланс скобок (§5.4).
 
     Ожидаемый литерал идёт после ``set(POLICIES)``/comprehension, поэтому из
-    групп с максимумом строковых литералов берётся последняя; неоднозначность
-    (нет групп) → None, файл не редактируется.
+    групп с максимумом строковых литералов берётся единственная; tie двух
+    групп (неоднозначность) или отсутствие групп → None, файл не редактируется.
     """
     match = re.search(rf"^(\s*)def {re.escape(name)}\(", text, re.MULTILINE)
     if not match:
@@ -945,11 +945,22 @@ def _expected_literal_span(text: str, name: str) -> tuple[int, int] | None:
     end = start + following.start() if following else len(text)
     best: tuple[int, int] | None = None
     best_ids = -1
+    ambiguous = False
     for open_index, close_index in balanced_groups(text[start:end], base=start):
         count = len(string_literals(text[open_index:close_index]))
-        if count >= best_ids:
+        if count > best_ids:
             best = (open_index, close_index)
             best_ids = count
+            ambiguous = False
+        elif count == best_ids:
+            if count > 0:
+                ambiguous = True
+            else:
+                # Tie пустых групп: ожидаемый литерал идёт после comprehension,
+                # поэтому last-wins (пустое множество остаётся редактируемым).
+                best = (open_index, close_index)
+    if ambiguous:
+        return None
     return best
 
 
@@ -973,6 +984,13 @@ def guard_add_id(text: str, test_name: str, new_id: str) -> str:
     if new_id in ids:
         return text
     if "\n" not in inner:
+        if not matches:
+            # Пустой inline ``{}``: сплайс потерял бы закрывающую скобку и дал
+            # битый Python (``{"id")``); отказ до вставки (§5.4 п.5).
+            raise ChannelGenError(
+                "empty inline expected-set literal; refusing to edit "
+                "(guard file is left unchanged)"
+            )
         # Inline-литерал вида {"a", "b"}: сплайс в одну строку.
         spliced = _splice_inline_literal(inner, matches, new_id)
         return text[: open_index + 1] + spliced + text[close_index:]
@@ -1687,6 +1705,17 @@ class ChannelGen:
     ) -> tuple[str, str, list[str]]:
         """Статус существующей записи для add: noop | refused (+ детали)."""
         repo, number = candidate.repo, candidate.pr
+        owner = (raw.get("repository"), raw.get("pr"))
+        if owner != (repo, number):
+            # --channel-id может указать на запись чужого PR; молчаливый noop
+            # выдал бы «канал уже есть» за успех для нового PR (§3.3 п.2).
+            return (
+                "refused",
+                f"channel id {channel_id!r} is already used by "
+                f"{owner[0]}#{owner[1]}, not by {repo}#{number}; uniqueness of "
+                "the id across the manifest is required (manual decision)",
+                [],
+            )
         if raw.get("enabled") is not True:
             return (
                 "refused",

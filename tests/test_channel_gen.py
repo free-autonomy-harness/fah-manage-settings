@@ -852,6 +852,32 @@ class GuardEditTest(ChannelGenCase):
             cg.guard_add_id("def other_test(self) -> None:\n    pass\n", self.ID, "x")
         with self.assertRaises(cg.ChannelGenError):
             cg.guard_add_id(f"def {self.ID}(self) -> None:\n    pass\n", self.ID, "x")
+        # Два непустых set-литерала с равным числом id: выбор «последнего» был
+        # бы догадкой, поэтому отказ (§5.4 п.5).
+        ambiguous = (
+            f"    def {self.ID}(self) -> None:\n"
+            "        self.assertEqual(\n"
+            "            set(POLICIES),\n"
+            "            {\n"
+            '                "a",\n'
+            "            },\n"
+            "        )\n"
+            "        self.assertEqual(\n"
+            "            other,\n"
+            "            {\n"
+            '                "b",\n'
+            "            },\n"
+            "        )\n"
+        )
+        with self.assertRaises(cg.ChannelGenError):
+            cg.guard_add_id(ambiguous, self.ID, "new-id")
+
+    def test_empty_inline_literal_refuses(self) -> None:
+        # Пустой inline ``{}``: наивный сплайс дал бы ``{"new-id")`` — битый
+        # Python; отказ до вставки.
+        text = f"    def {self.ID}(self) -> None:\n        self.assertEqual(x, {{}})\n"
+        with self.assertRaises(cg.ChannelGenError):
+            cg.guard_add_id(text, self.ID, "new-id")
 
     def test_set_assert_flips_and_ignores_missing(self) -> None:
         text = guard_with_asserts({"core-1"}, {"core-1"}, {"core-1": False})
@@ -1384,6 +1410,26 @@ class AddTest(ChannelGenCase):
         with self.assertRaises(cg.ChannelGenError) as ctx:
             gen.add(CORE, [30, 31])
         self.assertIn("E-DUP-ID", str(ctx.exception))
+        self.assertEqual(manifest_path.read_text(encoding="utf-8"), manifest)
+
+    def test_add_channel_id_override_collision_with_other_pr_refuses(self) -> None:
+        # --channel-id указывает на существующий канал другого PR с тем же
+        # head_ref и путями: без сверки (repository, pr) это был бы ложный noop.
+        gh = FakeGH()
+        manifest = manifest_text(
+            channel_yaml("core-309", pr=309, head_ref="feat/shared", paths=["src/a.py"])
+        )
+        gen, manifest_path, _ = self.setup_gen(
+            gh,
+            manifest=manifest,
+            guard=guard_text({"core-309"}, {"core-309"}),
+            channel_id_override="core-309",
+        )
+        route_pr(gh, CORE, pull(310, head_ref="feat/shared"), files=["src/a.py"])
+        outcome = gen.add(CORE, [310])
+        self.assertTrue(outcome.refused)
+        self.assertIn("core-309", outcome.actions[0].detail)
+        self.assertIn("uniqueness", outcome.actions[0].detail)
         self.assertEqual(manifest_path.read_text(encoding="utf-8"), manifest)
 
 
