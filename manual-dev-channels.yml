@@ -6138,3 +6138,51 @@ channels:
       - tests/test_manual_dev_merge.py
       - tests/test_repo_bootstrap.py
       - tests/test_repository_names.py
+
+  fah-connection-10:
+    # Verified head ef7ef494af37727c51766c89795d7053f8256821; native test=success;
+    # live pulls/10/files == allowed_paths (5 paths).
+    enabled: true
+    repository: free-autonomy-harness/fah-connection
+    base_ref: main
+    head_ref: feat/t47-event-store-registry
+    pr: 10
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - README.md
+      - fah_connection/event_store.py
+      - fah_connection/event_store.schema.json
+      - tests/test_event_store.py
+      - tests/test_repository_dispatch.py
+
+  fah-core-355:
+    # Verified head 9ea048009886d6536f6cfc6658e09a90156fd1be; native test=success;
+    # live pulls/355/files == allowed_paths (2 paths).
+    enabled: true
+    repository: free-autonomy-harness/fah-core
+    base_ref: main
+    head_ref: fix/news-resolver-r3-cap
+    pr: 355
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - publish/merge.py
+      - tests/test_merge_robust.py
+
+  fah-core-356:
+    # Verified head 4bf232851b725d8f4077cc3d04e3f1ff4bed3b82; native test=success;
+    # live pulls/356/files == allowed_paths (2 paths).
+    enabled: true
+    repository: free-autonomy-harness/fah-core
+    base_ref: main
+    head_ref: fix/t70-streams-core-nits
+    pr: 356
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - scripts/review_stream_dispatch.py
+      - tests/test_review_stream_dispatch.py
