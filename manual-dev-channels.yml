@@ -5743,8 +5743,8 @@ channels:
       - tests/test_manual_dev_merge.py
 
   # Policy wave 21: live open PR queue. Every entry below was re-read from
-  # the live pulls API, pulls/N/files and check-runs on the exact head SHA at
-  # policy time (2026-12-19): PR is open, base is main,
+  # the live pulls API, pulls/N/files and check-runs on the exact head SHA;
+  # verified against the live API before dispatch: PR is open, base is main,
   # repository+PR and repository+head_ref are unique against all channels
   # above, the native check-runs on the head SHA are success, and
   # allowed_paths is the exact pulls/N/files set (alphabetical).
