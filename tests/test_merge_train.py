@@ -1785,6 +1785,24 @@ class WorkflowTest(unittest.TestCase):
         self.assertIn("Run merge train", steps)
         self.assertLess(steps.index("Admin App token"), steps.index("Run merge train"))
 
+    def test_live_read_preflight_covers_channel_repos(self) -> None:
+        # GITHUB_TOKEN ограничен текущим репо: публичное чтение репозиториев
+        # каналов проверяется live на каждом прогоне (fail-closed).
+        steps = {
+            str(step.get("name") or ""): step
+            for step in self.doc["jobs"]["train"]["steps"]
+        }
+        step = steps["Live read access preflight"]
+        self.assertEqual(step["env"]["GH_TOKEN"], "${{ secrets.GITHUB_TOKEN }}")
+        script = step["run"]
+        for repo in (
+            "fah-core", "fah-work", "fah-verify", "fah-console",
+            "fah-shell", "fah-docs", "fah-connection", "oauth-worker-tool",
+        ):
+            self.assertIn(repo, script)
+        self.assertIn('if [ "$code" != "200" ]', script)
+        self.assertIn("exit 1", script)
+
     def test_app_token_is_write_only(self) -> None:
         # App-токен -- только POST dispatch'ей. Без permission-* он получал
         # ВСЕ права установки; permission-* на чтение не запрашиваются, потому
