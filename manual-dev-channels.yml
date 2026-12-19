@@ -5929,3 +5929,124 @@ channels:
     allowed_paths:
       - manual-dev-channels.yml
       - tests/test_manual_dev_merge.py
+
+  # Policy wave 24: live open PR queue. Every entry below was re-read from
+  # the live pulls API, pulls/N/files and check-runs on the exact head SHA;
+  # verified against the live API before dispatch: PR is open, base is main
+  # (stacked docs PRs keep the main channel base and are refused by the
+  # merger until their stack lands), repository+PR and repository+head_ref
+  # are unique against all channels above, the native check-runs on the head
+  # SHA are success, and allowed_paths is the exact pulls/N/files set
+  # (alphabetical).
+  fah-core-346:
+    # Verified head 8e48062e647b119fa19e6be362a3cb277d922a92; native test=success;
+    # live pulls/346/files == allowed_paths (5 paths).
+    enabled: true
+    repository: free-autonomy-harness/fah-core
+    base_ref: main
+    head_ref: docs-split/282-part1
+    pr: 346
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - .github/workflows/ci.yml
+      - README.md
+      - scripts/check_docs.py
+      - tests/test_check_docs.py
+      - tests/test_ci_workflow_docs.py
+
+  fah-core-347:
+    # Verified head ca0298c0242948d6f064eb6a3e442e59c0aff42f; native test=success;
+    # live pulls/347/files == allowed_paths (1 path).
+    # Stacked on docs-split/282-part1: base_ref=main, merger отказывает, пока стек не влит.
+    enabled: true
+    repository: free-autonomy-harness/fah-core
+    base_ref: main
+    head_ref: docs-split/282-part2
+    pr: 347
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - docs/CAPABILITIES.md
+
+  fah-core-348:
+    # Verified head e431cad9dd9e91a05b89150df823b6eb62c463ed; native test=success;
+    # live pulls/348/files == allowed_paths (1 path).
+    # Stacked on docs-split/282-part2: base_ref=main, merger отказывает, пока стек не влит.
+    enabled: true
+    repository: free-autonomy-harness/fah-core
+    base_ref: main
+    head_ref: docs-split/282-part3
+    pr: 348
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - docs/CAPABILITIES.md
+
+  fah-core-349:
+    # Verified head db13c1201876d9430343360e56ee9c89d85043bc; native test=success;
+    # live pulls/349/files == allowed_paths (2 paths).
+    # Stacked on docs-split/282-part1: base_ref=main, merger отказывает, пока стек не влит.
+    enabled: true
+    repository: free-autonomy-harness/fah-core
+    base_ref: main
+    head_ref: docs-split/282-part4
+    pr: 349
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - docs/operator-runbook.md
+      - docs/security.md
+
+  fah-core-350:
+    # Verified head e3c4ac059463573f6c92b0eb091674097257554a; native test=success;
+    # live pulls/350/files == allowed_paths (5 paths).
+    # Stacked on docs-split/282-part1: base_ref=main, merger отказывает, пока стек не влит.
+    enabled: true
+    repository: free-autonomy-harness/fah-core
+    base_ref: main
+    head_ref: docs-split/282-part5
+    pr: 350
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - docs/agent-guide.md
+      - docs/architecture.md
+      - docs/bootstrap.md
+      - docs/operations.md
+      - docs/spec-flow.md
+
+  fah-core-332:
+    # Verified head 9f01f48526fe3622cd64594e46ebde3614d6d557; native test=success;
+    # live pulls/332/files == allowed_paths (3 paths).
+    enabled: true
+    repository: free-autonomy-harness/fah-core
+    base_ref: main
+    head_ref: subq-multi-key
+    pr: 332
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - .github/workflows/dispatch.yml
+      - scripts/dispatch.py
+      - tests/test_dispatch_slots.py
+
+  fah-manage-settings-101:
+    # Self-channel for PR #101 (wave 24); head advances with each push; re-GET before dispatch.
+    enabled: true
+    repository: free-autonomy-harness/fah-manage-settings
+    base_ref: main
+    head_ref: chore/policy-wave24
+    pr: 101
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - manual-dev-channels.yml
+      - tests/test_manual_dev_merge.py
