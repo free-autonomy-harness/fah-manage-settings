@@ -408,32 +408,6 @@ class CheckStaticTest(ChannelGenCase):
         self.assertIn("E-DUP-PR", codes)
         self.assertIn("E-DUP-HEAD", codes)
 
-    def test_check_superseded_duplicate_is_warning(self) -> None:
-        # policy_ref не может править main-канал: дрейф allowed_paths оставляет
-        # старую запись и добавляет новую с тем же repo+pr/head. Merger сверяет
-        # пути точно, поэтому это warning, а не error.
-        blocks = (
-            channel_yaml(
-                "core-1", pr=7, head_ref="feat/one", paths=["a.py"]
-            ),
-            channel_yaml(
-                "core-1b", pr=7, head_ref="feat/one", paths=["a.py", "b.py"]
-            ),
-        )
-        ids = {"core-1", "core-1b"}
-        gen = self.generator(
-            FakeGH(),
-            manifest=manifest_text(*blocks),
-            guard=guard_text(ids, ids),
-        )
-        result = gen.check(offline=True)
-        codes = [finding.code for finding in result.findings]
-        self.assertIn("W-DUP-PR", codes)
-        self.assertIn("W-DUP-HEAD", codes)
-        self.assertNotIn("E-DUP-PR", codes)
-        self.assertNotIn("E-DUP-HEAD", codes)
-        self.assertEqual(result.exit_code(), 0)
-
     def test_check_reports_guard_mismatch(self) -> None:
         manifest = manifest_text(
             channel_yaml("core-1", pr=1),

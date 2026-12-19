@@ -480,38 +480,6 @@ class GuardTest:
 
 
 # ------------------------------------------------------------------ generator
-def _duplicate_finding(
-    kind: str,
-    lenient: dict[str, dict[str, Any]],
-    ids: list[str],
-    detail: str,
-) -> Finding:
-    """Дубликат repo+PR / repo+head: error либо warning для superseded-записи.
-
-    ``policy_ref`` не может править существующие main-каналы, поэтому дрейф
-    файлового набора PR оставляет старую запись и требует новой. Merger
-    сравнивает ``allowed_paths`` с файлами PR точно: при разных наборах путей
-    одновременно сматчиться может максимум одна запись, это не двусмысленность
-    dispatch, а исторический дубль -- предупреждаем, а не блокируем CI.
-    """
-    path_sets: set[frozenset[str] | None] = set()
-    for channel_id in ids:
-        paths = lenient[channel_id].get("allowed_paths")
-        if isinstance(paths, list) and all(isinstance(p, str) for p in paths):
-            path_sets.add(frozenset(paths))
-        else:
-            path_sets.add(None)
-    if None in path_sets or len(path_sets) <= 1:
-        return Finding(f"E-DUP-{kind}", ids[0], detail)
-    return Finding(
-        f"W-DUP-{kind}",
-        ids[0],
-        detail
-        + " (superseded record: allowed_paths differ; the merger matches the"
-        " exact PR file set, so at most one can match)",
-    )
-
-
 class ChannelGen:
     """scan/check поверх read-only api, манифеста и guard-теста."""
 
@@ -749,10 +717,9 @@ class ChannelGen:
         for (repo, number), ids in sorted(by_pr.items()):
             if len(ids) > 1:
                 findings.append(
-                    _duplicate_finding(
-                        "PR",
-                        lenient,
-                        ids,
+                    Finding(
+                        "E-DUP-PR",
+                        ids[0],
                         f"channels {', '.join(sorted(ids))} share "
                         f"repository={repo} pr={number}",
                     )
@@ -760,10 +727,9 @@ class ChannelGen:
         for (repo, head_ref), ids in sorted(by_head.items()):
             if len(ids) > 1:
                 findings.append(
-                    _duplicate_finding(
-                        "HEAD",
-                        lenient,
-                        ids,
+                    Finding(
+                        "E-DUP-HEAD",
+                        ids[0],
                         f"channels {', '.join(sorted(ids))} share "
                         f"repository={repo} head_ref={head_ref}",
                     )

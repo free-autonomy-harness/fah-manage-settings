@@ -6438,10 +6438,10 @@ channels:
   # head SHA: PR open, base main, not draft, native check-runs on the head SHA
   # success, and allowed_paths is the exact pulls/N/files set (alphabetical).
   # repository+PR / repository+head_ref uniqueness holds against all channels
-  # above except the explicitly suffixed -55b/-111b/-30b entries: policy_ref
-  # cannot modify existing main channels, so a PR whose live path set drifted
-  # from its old channel gets a NEW suffixed channel and the old one stays
-  # untouched for audit.
+  # above. PRs whose live path set drifted from an existing main channel
+  # (fah-work#55, fah-verify#30/31, manage#111) are NOT duplicated with
+  # suffixed ids: without a W-DUP weakening a duplicate repo+PR/head pair is
+  # an E-DUP error, and policy_ref cannot modify existing main channels.
   # Not duplicated here: fah-docs-30/31 already exist enabled with the same
   # live path sets (fah-docs-30's comment head is stale, path set is equal),
   # and fah-core#341 is already covered by enabled fah-core-341 at its exact
@@ -6515,29 +6515,6 @@ channels:
     allowed_paths:
       - scripts/decision_model.py
       - tests/test_decision_model.py
-
-  fah-manage-settings-111b:
-    # Suffixed: PR #111 itself carries a DISABLED self-channel with id
-    # fah-manage-settings-111 (stacked-on-#86 note); policy_ref cannot modify
-    # channels, so this enabled entry uses -111b to keep channel_id unique
-    # after both merge. Verified head
-    # 92b645d1bcc55a79124b995321188594053a7431; native test=success; live
-    # pulls/111/files == allowed_paths (6 paths).
-    enabled: true
-    repository: free-autonomy-harness/fah-manage-settings
-    base_ref: main
-    head_ref: feat/parallel-merge-train-lanes
-    pr: 111
-    native_checks: [test]
-    issue: null
-    issue_repo: null
-    allowed_paths:
-      - .github/workflows/manual-dev-merge.yml
-      - .github/workflows/merge-train.yml
-      - manual-dev-channels.yml
-      - scripts/merge_train.py
-      - tests/test_manual_dev_merge.py
-      - tests/test_merge_train.py
 
   fah-core-358:
     # Deferred from wave 31 after meta-review reject. Verified head
@@ -6619,86 +6596,6 @@ channels:
     issue_repo: null
     allowed_paths:
       - guides/agent-guide-work.md
-
-  fah-work-55b:
-    # Suffixed duplicate of enabled fah-work-55: the merger rejected #55 with
-    # "path scope mismatch: extra=tests/test_check_models_routes.py" and
-    # policy_ref cannot modify an existing main channel. Full live file set at
-    # head 7c95796e5bbea163e8c2a4b3deb2a116c407cadf; native test=success
-    # (9 paths). The old channel stays untouched for audit.
-    enabled: true
-    repository: free-autonomy-harness/fah-work
-    base_ref: main
-    head_ref: fix/dispatch-ref-guards
-    pr: 55
-    native_checks: [test]
-    issue: null
-    issue_repo: null
-    allowed_paths:
-      - .github/workflows/agent.yml
-      - .github/workflows/check-models.yml
-      - .github/workflows/cost-report.yml
-      - .github/workflows/lessons-extract.yml
-      - .github/workflows/provider-smoke.yml
-      - .github/workflows/test-user.yml
-      - tests/test_check_models_routes.py
-      - tests/test_provider_smoke.py
-      - tests/test_workflow_dispatch_ref_guards.py
-
-  fah-verify-30b:
-    # Suffixed duplicate of enabled fah-verify-30: the merger rejected #30
-    # with "path scope mismatch:
-    # extra=tests/test_workflow_dispatch_ref_guards.py" and policy_ref cannot
-    # modify an existing main channel. Full live file set at head
-    # 4c41a5f2eb2eab112ae921996e425635f8532a21; native test+verify=success
-    # (15 paths). The old channel stays untouched for audit.
-    enabled: true
-    repository: free-autonomy-harness/fah-verify
-    base_ref: main
-    head_ref: fix/meta-review-hardening
-    pr: 30
-    native_checks: [test, verify]
-    issue: null
-    issue_repo: null
-    allowed_paths:
-      - .github/workflows/ci.yml
-      - .github/workflows/meta-review.yml
-      - README.md
-      - checks.yml
-      - docs/agent-guide.md
-      - scripts/meta_review.py
-      - scripts/profiles.py
-      - scripts/static_site.py
-      - tests/test_ci_workflow.py
-      - tests/test_immunity.py
-      - tests/test_meta_review.py
-      - tests/test_meta_review_workflow.py
-      - tests/test_nvidia_key.py
-      - tests/test_profiles.py
-      - tests/test_workflow_dispatch_ref_guards.py
-
-  fah-verify-31b:
-    # Suffixed successor of enabled fah-verify-31 (5 paths, head db58510f):
-    # PR #31 now has 7 files and manage#103 (wave 26, dirty/unmergeable) tried
-    # to update the old channel; policy_ref cannot modify main channels, so
-    # this NEW enabled record carries the full live set. Verified head
-    # 2e384d0557006659e2ce90a4bf8ab882900338d5; native test+verify=success.
-    enabled: true
-    repository: free-autonomy-harness/fah-verify
-    base_ref: main
-    head_ref: feat/multi-key-verify
-    pr: 31
-    native_checks: [test, verify]
-    issue: null
-    issue_repo: null
-    allowed_paths:
-      - README.md
-      - docs/agent-guide.md
-      - fah.config.yml
-      - scripts/review_streams.py
-      - scripts/stream_lease.py
-      - tests/test_review_streams.py
-      - tests/test_stream_lease.py
 
   fah-manage-settings-115:
     # Self channel for policy wave 32 (PR #115, stacked on wave 31). Shape is
