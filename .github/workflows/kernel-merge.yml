@@ -114,11 +114,12 @@ jobs:
 
       # Намеренно БЕЗ permission-*: токен берёт все права установки App
       # (Administration: write нужен, чтобы обойти branch protection).
-      # `repositories` сужает токен до fah-core и fah-verify: fah-verify
-      # нужен, чтобы после rebase с изменившимся diff автоматически отправить
-      # `repository_dispatch meta-review` (contents:write). Если установке App
-      # не хватает доступа на fah-verify, dispatch вернёт 403/404 и мерджер
-      # отклонит PR (fail-closed) с комментарием — merge не выполняется.
+      # Только owner, без `repositories`: токен покрывает все репо установки,
+      # включая fah-verify, куда после rebase с изменившимся diff уходит
+      # `repository_dispatch meta-review` (contents:write). Хардкод-список
+      # репо ломал контур при ренейме (инцидент 2026-12-19 12:22-12:30Z).
+      # Если установке App не хватает доступа на fah-verify, dispatch вернёт
+      # 403/404 и мерджер отклонит PR (fail-closed) с комментарием.
       - name: Admin App token
         id: app
         uses: actions/create-github-app-token@v2
@@ -126,7 +127,6 @@ jobs:
           app-id: ${{ secrets.MANAGE_APP_ID }}
           private-key: ${{ secrets.MANAGE_APP_PRIVATE_KEY }}
           owner: ${{ github.repository_owner }}
-          repositories: fah-core,fah-verify
 
       - name: Resolve PR coordinates
         id: pr

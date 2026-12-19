@@ -315,7 +315,8 @@ Admin App (как у meta-edit мерджера); Admin App должен име�
 write`, `Statuses: read`, `Variables: read`, `Issues: write`), и быть
 установленным на `fah-verify` с `Contents: write` — иначе авто-dispatch
 `meta-review` после rebase получит 403/404 и merge будет fail-closed отклонён
-с комментарием (workflow выдаёт токену `repositories: fah-core,fah-verify`).
+с комментарием (workflow выдаёт owner-scoped токен без списка `repositories`,
+то есть на все репо установки App; хардкод-список убран как rename-fragile).
 `Checks: read` нужен для чтения check run `meta-review`, `Statuses: read` —
 для чтения commit statuses `harness/verify`/`external/verify`,
 `Contents: write` — для `update-branch` (rebase) в core.
@@ -413,9 +414,11 @@ duplicate-quarantine marker, а не владелец задачи. Exact path-s
    для явной остановки); отсутствие считается unknown и запрещает merge.
 4. Admin App должен быть установлен на репозитории каналов: `fah-core`,
    `fah-work`, `fah-console`, `fah-shell`, `fah-docs`, `fah-verify`, `dev-oauth`
-   и `fah-manage-settings` (ровно этот список в `repositories:` workflow) и
-   иметь фактические права на merge/dispatch/read checks/statuses/variables.
-   Token workflow ограничен этими репозиториями.
+   и `fah-manage-settings` и иметь фактические права на
+   merge/dispatch/read checks/statuses/variables. Workflow выдаёт
+   owner-scoped токен без списка `repositories` (все репо установки App),
+   поэтому ренейм репо не ломает merger-ленту; frozen-периметр каналов
+   по-прежнему задаёт `manual-dev-channels.yml`.
 5. Оператор передаёт exact текущий 40-символьный SHA выбранного PR. Старый
    SHA, форк, изменившийся head/ref/path или неполный PR-files list блокируют
    merge.

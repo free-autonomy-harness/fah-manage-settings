@@ -1152,9 +1152,14 @@ class KernelMergeWorkflowTest(unittest.TestCase):
 
     def test_workflow_grants_verify_dispatch_scope_and_review_wait(self) -> None:
         text = KERNEL_WORKFLOW.read_text(encoding="utf-8")
-        # Admin App-токен должен видеть fah-verify, иначе dispatch meta-review
-        # после rebase получит 403/404 и merge будет fail-closed отклонён.
-        self.assertIn("repositories: fah-core,fah-verify", text)
+        # Admin App-токен owner-scoped (без repositories): покрывает
+        # fah-verify, иначе dispatch meta-review после rebase получит 403/404
+        # и merge будет fail-closed отклонён. Хардкод-список репо запрещён:
+        # он ломается при ренейме (инцидент 2026-12-19 12:22-12:30Z).
+        token = self._step("Admin App token")
+        self.assertNotIn("repositories", token["with"])
+        self.assertEqual(token["with"]["owner"], "${{ github.repository_owner }}")
+        self.assertNotIn("repositories:", text)
         self.assertIn("--review-wait-seconds", text)
         self.assertIn("--verify-repo", text)
 
