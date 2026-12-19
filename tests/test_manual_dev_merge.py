@@ -597,7 +597,6 @@ class ManifestTest(unittest.TestCase):
         # ослабления они дают E-DUP по repo+PR/head.
         # P33 возвращает 111b отдельной волной (111 остался открытым и без
         # канала) + self-116 → ровно 97 enabled.
-        # PR#107 (rebased) добавляет self-107 → ровно 98 enabled.
         self.assertEqual(
             {cid for cid, p in POLICIES.items() if p.enabled},
             {
@@ -730,8 +729,6 @@ class ManifestTest(unittest.TestCase):
                 "fah-core-359",
                 # self-110: this policy PR's self channel
                 "fah-manage-settings-110",
-                # self-107: owner-only App token self channel
-                "fah-manage-settings-107",
                 # fah-proxy#1: first fah-proxy channel on the merger circuit
                 "fah-proxy-1",
                 # self-104: this policy PR's self channel
@@ -774,8 +771,8 @@ class ManifestTest(unittest.TestCase):
         )
 
     def test_required_channels_and_frozen_policy_are_exact(self) -> None:
-        self.assertEqual(len(POLICIES), 384)
-        self.assertEqual(sum(1 for policy in POLICIES.values() if policy.enabled), 110)
+        self.assertEqual(len(POLICIES), 383)
+        self.assertEqual(sum(1 for policy in POLICIES.values() if policy.enabled), 109)
         self.assertEqual(
             set(POLICIES),
             {
@@ -1171,8 +1168,6 @@ class ManifestTest(unittest.TestCase):
                 "fah-core-359",
                 # self-110: this policy PR's self channel
                 "fah-manage-settings-110",
-                # self-107: owner-only App token self channel
-                "fah-manage-settings-107",
                 # fah-proxy#1: merger circuit for the new fah-proxy repo
                 "fah-proxy-1",
                 # self-104: this policy PR's self channel
