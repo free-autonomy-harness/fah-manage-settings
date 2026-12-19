@@ -65,9 +65,12 @@ base_ref ``main``, ``head_ref == policy_ref``, enabled, native_checks ровно
 ``tests/test_manual_dev_merge.py``, а ``pr`` -- номер единственного
 открытого PR этого репо на exact head SHA ветки (pulls API; чужой/форк/
 несуществующий PR отклоняется).  Любое расхождение существующей записи
-(allowed_paths/native/head_ref/pr/enabled), недопустимая форма нового канала
-или лишний новый канал отклоняются до мутаций.  Для обычных каналов
-``policy_ref`` обязан быть ``main``.
+(allowed_paths/native/head_ref/pr/enabled) или недопустимая форма нового
+канала отклоняются до мутаций.  Дополнительные новые каналы в ``policy_ref``
+допустимы только как часть диффа самого мерджащегося PR: ``policy_ref``
+указывает ровно на его head и PR меняет policy-файл (Files API) -- тогда
+после merge весь документ станет обычной main-политикой; иначе лишний новый
+канал отклоняется.  Для обычных каналов ``policy_ref`` обязан быть ``main``.
 """
 from __future__ import annotations
 
@@ -795,6 +798,56 @@ def _validate_new_self_channel(
         )
 
 
+def _extra_new_channel_problems(
+    gh: Any,
+    policy: ChannelPolicy,
+    policy_ref: str,
+    policy_ref_sha: str,
+    extra_new: list[str],
+) -> list[str]:
+    """Extra-каналы легитимны только как часть диффа самого мерджащегося PR.
+
+    Policy-волна добавляет несколько каналов одним PR: ``policy_ref`` -- ветка
+    этого PR, и документ на её head содержит dispatched self-канал и остальные
+    новые записи.  После merge весь документ попадёт в main, поэтому каждый
+    extra-канал пройдёт обычный main-периметр (CI + независимый review), а не
+    обойдёт его.  Разрешение поэтому условное: ``policy_ref`` обязан указывать
+    ровно на head PR (тот же пин, что :func:`validate_policy_ref_pin`) и PR
+    обязан реально менять :data:`POLICY_FILE` (Files API).  Иначе ``policy_ref``
+    -- чужая ветка, и её данные не могут авторизовать каналы.
+    """
+    names = ", ".join(extra_new)
+    try:
+        pr = get_pr(gh, policy)
+    except Exception as exc:  # noqa: BLE001 -- transport/API error fail-closed
+        return [
+            f"extra-каналы {names}: PR {policy.repository}#{policy.pr} "
+            f"не читается ({type(exc).__name__})"
+        ]
+    head = pr.get("head") or {}
+    head_sha = str(head.get("sha") or "") if isinstance(head, dict) else ""
+    if head_sha != policy_ref_sha:
+        return [
+            f"extra-каналы {names}: policy_ref {policy_ref!r}@{policy_ref_sha} "
+            f"не совпадает с head PR {head_sha or 'missing'} -- "
+            "extra-каналы не из диффа этого PR"
+        ]
+    try:
+        entries = get_pr_files(gh, policy, pr)
+    except Exception as exc:  # noqa: BLE001 -- transport/API error fail-closed
+        return [
+            f"extra-каналы {names}: файлы PR {policy.pr} "
+            f"не читаются ({type(exc).__name__})"
+        ]
+    changed = {str(entry.get("filename") or "") for entry in entries}
+    if POLICY_FILE not in changed:
+        return [
+            f"extra-каналы {names}: PR {policy.pr} не меняет {POLICY_FILE} -- "
+            "policy_ref не может авторизовать extra-каналы"
+        ]
+    return []
+
+
 def resolve_channel_policy(
     gh: Any,
     main_policies: dict[str, ChannelPolicy],
@@ -812,7 +865,9 @@ def resolve_channel_policy(
     только в ровно зафиксированной форме (manage-репо, base ``main``,
     ``head_ref == policy_ref``, ``pr`` -- открытый PR на exact head SHA,
     native checks ровно ``test``, paths ровно policy-файл + этот тест,
-    enabled); прочие новые каналы в policy_ref-документе запрещены.
+    enabled).  Дополнительные новые каналы разрешены только когда policy_ref
+    указывает ровно на head мерджащегося PR и этот PR меняет policy-файл
+    (см. :func:`_extra_new_channel_problems`); иначе -- отказ.
     ``policy_ref_sha`` может быть уже резолвленным SHA ветки (один git/ref GET
     на запуск; вызов без него резолвит ref сам).  Возвращает
     ``(policy, policy_ref_sha)``; SHA -- для аудита результата.
@@ -845,9 +900,8 @@ def resolve_channel_policy(
             problems.append(f"{known_id}: " + "; ".join(diffs))
     extra_new = sorted(set(ref_policies) - set(main_policies) - {channel_id})
     if extra_new:
-        problems.append(
-            "лишние новые каналы в policy_ref (кроме разрешаемого "
-            f"{channel_id!r}): " + ", ".join(extra_new)
+        problems.extend(
+            _extra_new_channel_problems(gh, policy, ref, ref_sha, extra_new)
         )
     if problems:
         raise ManualDevMergeError(
