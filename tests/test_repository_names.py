@@ -56,7 +56,7 @@ class ManageRepositoryNameTest(unittest.TestCase):
         manual = (WORKFLOWS / "manual-dev-merge.yml").read_text(encoding="utf-8")
         self.assertIn(
             "repositories: fah-core,fah-work,fah-console,fah-connection,fah-shell,"
-            "fah-docs,fah-verify,dev-oauth,fah-manage-settings",
+            "fah-docs,fah-verify,dev-oauth,fah-manage-settings,fah-proxy",
             manual,
         )
         self.assertNotIn("harness-core", manual)
