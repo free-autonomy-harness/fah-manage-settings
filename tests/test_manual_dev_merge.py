@@ -598,8 +598,8 @@ class ManifestTest(unittest.TestCase):
         # P33 возвращает 111b отдельной волной (111 остался открытым и без
         # канала) + self-116 → ровно 97 enabled.
         # P37 добавляет 6 каналов волны 37 (fah-core-371, fah-work-65/67,
-        # fah-shell-44, fah-docs-33, fah-manage-settings-114) → ровно 119
-        # enabled до self-канала этой волны.
+        # fah-shell-44, fah-docs-33, fah-manage-settings-114) + self-124
+        # → ровно 120 enabled.
         self.assertEqual(
             {cid for cid, p in POLICIES.items() if p.enabled},
             {
@@ -783,12 +783,14 @@ class ManifestTest(unittest.TestCase):
                 "fah-shell-44",
                 "fah-docs-33",
                 "fah-manage-settings-114",
+                # self-124: this policy PR's self channel
+                "fah-manage-settings-124",
             },
         )
 
     def test_required_channels_and_frozen_policy_are_exact(self) -> None:
-        self.assertEqual(len(POLICIES), 393)
-        self.assertEqual(sum(1 for policy in POLICIES.values() if policy.enabled), 119)
+        self.assertEqual(len(POLICIES), 394)
+        self.assertEqual(sum(1 for policy in POLICIES.values() if policy.enabled), 120)
         self.assertEqual(
             set(POLICIES),
             {
@@ -1235,6 +1237,8 @@ class ManifestTest(unittest.TestCase):
                 "fah-shell-44",
                 "fah-docs-33",
                 "fah-manage-settings-114",
+                # self-124: this policy PR's self channel
+                "fah-manage-settings-124",
             },
         )
         # P4 cleanup: merged-enabled channels are audit records now.
