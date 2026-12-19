@@ -1,14 +1,23 @@
-"""Тесты read-only ``channel_gen`` (PR1: scan/check).
+"""Тесты ``channel_gen`` (PR1: scan/check; PR2: add/self + guard-editing).
 
 Контракт: только GET (мутирующих методов нет by design), никаких записей в
-файлы, детерминированные вердикты scan и коды находок check (схема, дубли,
+GitHub, детерминированные вердикты scan и коды находок check (схема, дубли,
 guard-множества, enabled-on-merged, drift, strict exit code, offline).
+PR2: add/self по умолчанию dry-run (unified diff), ``--write`` применяет
+изменения с post-write validation (load_policy + повторный парс guard +
+счётчики) и авто-revert при любой ошибке; guard-правки — парсером по
+якорям с балансом скобок, не догадкой о формате.
 """
 from __future__ import annotations
 
 import contextlib
 import copy
+import dataclasses
+import datetime
 import io
+import os
+import re
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -21,11 +30,14 @@ SCRIPTS = ROOT / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 
 import channel_gen as cg  # noqa: E402
+import manual_dev_merge as mdm  # noqa: E402
 from gh import GitHubError  # noqa: E402
 
 CORE = "free-autonomy-harness/fah-core"
 WORK = "free-autonomy-harness/fah-work"
 OAUTH = "free-autonomy-harness/dev-oauth"
+SELF = "free-autonomy-harness/fah-manage-settings"
+POLICY_FILES = ["manual-dev-channels.yml", "tests/test_manual_dev_merge.py"]
 
 
 class Paginated:
@@ -216,15 +228,73 @@ class GuardTest(unittest.TestCase):
 '''
 
 
+def guard_with_asserts(
+    ids: set[str], enabled: set[str], asserts: dict[str, bool]
+) -> str:
+    """Guard fixture с точечными assertTrue/assertFalse по каналам."""
+    id_lines = "\n".join(f'                "{item}",' for item in sorted(ids))
+    enabled_lines = "\n".join(
+        f'                "{item}",' for item in sorted(enabled)
+    )
+    assert_lines = "\n".join(
+        f'        self.{"assertTrue" if value else "assertFalse"}('
+        f'POLICIES["{cid}"].enabled)'
+        for cid, value in asserts.items()
+    )
+    return f'''"""Guard fixture."""
+import unittest
+
+
+class GuardTest(unittest.TestCase):
+    def test_enabled_channels_are_exactly_the_current_open_wave(self) -> None:
+        self.assertEqual(
+            {{cid for cid, p in POLICIES.items() if p.enabled}},
+            {{
+{enabled_lines}
+            }},
+        )
+
+    def test_required_channels_and_frozen_policy_are_exact(self) -> None:
+{assert_lines}
+        self.assertEqual(
+            set(POLICIES),
+            {{
+{id_lines}
+            }},
+        )
+'''
+
+
 class ChannelGenCase(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
         self.dir = Path(self._tmp.name)
+        # Запись в channel_gen проверяет чистоту worktree через git
+        # (fail-closed вне репо): фикстуры живут в настоящем git-репо.
+        self.git("init", "-q")
+
+    def git(self, *args: str) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            [
+                "git",
+                "-c",
+                "user.name=channel-gen-test",
+                "-c",
+                "user.email=channel-gen@example.invalid",
+                *args,
+            ],
+            cwd=self.dir,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
 
     def write(self, name: str, text: str) -> Path:
         path = self.dir / name
         path.write_text(text, encoding="utf-8")
+        self.git("add", "--", name)
+        self.git("commit", "-q", "--allow-empty", "-m", f"fixture: {name}")
         return path
 
     def generator(
@@ -407,6 +477,69 @@ class CheckStaticTest(ChannelGenCase):
         codes = [finding.code for finding in gen.check(offline=True).findings]
         self.assertIn("E-DUP-PR", codes)
         self.assertIn("E-DUP-HEAD", codes)
+
+    def test_check_superseded_duplicate_is_warning(self) -> None:
+        # policy_ref не может править main-канал: дрейф allowed_paths оставляет
+        # старую запись и добавляет новую с тем же repo+pr/head. Merger сверяет
+        # пути точно, поэтому это warning, а не error.
+        blocks = (
+            channel_yaml("core-1", pr=7, head_ref="feat/one", paths=["a.py"]),
+            channel_yaml(
+                "core-1b", pr=7, head_ref="feat/one", paths=["a.py", "b.py"]
+            ),
+        )
+        ids = {"core-1", "core-1b"}
+        gen = self.generator(
+            FakeGH(),
+            manifest=manifest_text(*blocks),
+            guard=guard_text(ids, ids),
+        )
+        result = gen.check(offline=True)
+        codes = [finding.code for finding in result.findings]
+        self.assertIn("W-DUP-PR", codes)
+        self.assertIn("W-DUP-HEAD", codes)
+        self.assertNotIn("E-DUP-PR", codes)
+        self.assertNotIn("E-DUP-HEAD", codes)
+        self.assertEqual(result.exit_code(), 0)
+
+    def test_check_superseded_duplicate_same_paths_is_error(self) -> None:
+        # Одинаковые пути (или отсутствующий allowed_paths) -- настоящая
+        # неоднозначность dispatch: остаётся error.
+        blocks = (
+            channel_yaml("core-1", pr=7, head_ref="feat/one", paths=["a.py"]),
+            channel_yaml("core-1b", pr=7, head_ref="feat/one", paths=["a.py"]),
+            channel_yaml("core-2", pr=8, head_ref="feat/two"),
+            channel_yaml("core-2b", pr=8, head_ref="feat/two", paths=["b.py"]),
+        )
+        ids = {"core-1", "core-1b", "core-2", "core-2b"}
+        gen = self.generator(
+            FakeGH(),
+            manifest=manifest_text(*blocks),
+            guard=guard_text(ids, ids),
+        )
+        codes = [finding.code for finding in gen.check(offline=True).findings]
+        self.assertIn("E-DUP-PR", codes)
+        self.assertIn("E-DUP-HEAD", codes)
+        self.assertNotIn("W-DUP-PR", codes)
+        self.assertNotIn("W-DUP-HEAD", codes)
+
+    def test_check_partial_path_duplicate_is_error(self) -> None:
+        # Наборы путей должны быть попарно различны, а не просто содержать
+        # >= 2 разных: при A, A, B две записи с A неразличимы для merger'а.
+        blocks = (
+            channel_yaml("core-1", pr=7, head_ref="feat/one", paths=["a.py"]),
+            channel_yaml("core-2", pr=7, head_ref="feat/two", paths=["a.py"]),
+            channel_yaml("core-3", pr=7, head_ref="feat/three", paths=["b.py"]),
+        )
+        ids = {"core-1", "core-2", "core-3"}
+        gen = self.generator(
+            FakeGH(),
+            manifest=manifest_text(*blocks),
+            guard=guard_text(ids, ids),
+        )
+        codes = [finding.code for finding in gen.check(offline=True).findings]
+        self.assertIn("E-DUP-PR", codes)
+        self.assertNotIn("W-DUP-PR", codes)
 
     def test_check_reports_guard_mismatch(self) -> None:
         manifest = manifest_text(
@@ -682,14 +815,1289 @@ class CheckLiveTest(ChannelGenCase):
         self.assertEqual(manifest_path.read_text(encoding="utf-8"), before_manifest)
 
 
-class Pr1ScopeTest(ChannelGenCase):
-    def test_mutating_commands_are_explicit_not_in_pr1(self) -> None:
-        for command in ("add", "cleanup", "self"):
-            stderr = io.StringIO()
-            with contextlib.redirect_stderr(stderr):
-                code = cg.main([command])
-            self.assertEqual(code, 2)
-            self.assertIn("not in PR1", stderr.getvalue())
+class ScopeTest(ChannelGenCase):
+    def test_cleanup_is_explicitly_not_implemented_yet(self) -> None:
+        # cleanup — PR3 (lifecycle); add/self реализованы в PR2.
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            code = cg.main(["cleanup"])
+        self.assertEqual(code, 2)
+        self.assertIn("cleanup", stderr.getvalue())
+        self.assertIn("PR3", stderr.getvalue())
+
+
+class GuardEditTest(ChannelGenCase):
+    """§5.4: парсер guard-множеств по якорям + баланс скобок, не догадка."""
+
+    ID = cg.ID_GUARD_TEST
+    ENABLED = cg.ENABLED_GUARD_TEST
+
+    def test_sorted_multiline_inserts_in_sorted_position(self) -> None:
+        text = guard_text({"core-1", "core-309", "fah-work-2"}, {"core-1"})
+        new = cg.guard_add_id(text, self.ID, "core-30")
+        lines = new.splitlines()
+        idx_1 = next(i for i, l in enumerate(lines) if '"core-1",' in l)
+        idx_30 = next(i for i, l in enumerate(lines) if '"core-30",' in l)
+        idx_309 = next(i for i, l in enumerate(lines) if '"core-309",' in l)
+        self.assertTrue(idx_1 < idx_30 < idx_309)
+        # Формат строки копирует соседей: 16 пробелов + двойные кавычки + запятая.
+        self.assertIn('                "core-30",', lines)
+        # enabled-множество не тронуто (в фикстуре оно идёт раньше id-set).
+        enabled_part = new[: new.index(self.ID)]
+        self.assertNotIn('"core-30"', enabled_part)
+
+    def test_unsorted_literal_appends_at_end(self) -> None:
+        text = (
+            f"    def {self.ID}(self) -> None:\n"
+            "        self.assertEqual(\n"
+            "            set(POLICIES),\n"
+            "            {\n"
+            '                "core-309",\n'
+            '                "core-1",\n'
+            "            },\n"
+            "        )\n"
+        )
+        new = cg.guard_add_id(text, self.ID, "core-2")
+        self.assertIn('"core-1",\n                "core-2",', new)
+
+    def test_inline_literal_splices(self) -> None:
+        template = (
+            f"    def {self.ID}(self) -> None:\n"
+            "        self.assertEqual(set(POLICIES), {\"a\", \"b\"})\n"
+        )
+        self.assertEqual(
+            cg.guard_add_id(template, self.ID, "c"),
+            template.replace('{"a", "b"}', '{"a", "b", "c"}'),
+        )
+        self.assertEqual(
+            cg.guard_add_id(template, self.ID, "0"),
+            template.replace('{"a", "b"}', '{"0", "a", "b"}'),
+        )
+
+    def test_empty_multiline_literal_gets_first_id(self) -> None:
+        template = (
+            "class Fixture:\n"
+            f"    def {self.ENABLED}(self) -> None:\n"
+            "        self.assertEqual(\n"
+            "            set(),\n"
+            "            {\n"
+            "            },\n"
+            "        )\n"
+        )
+        new = cg.guard_add_id(template, self.ENABLED, "core-1")
+        self.assertIn('                "core-1",', new)
+        self.assertEqual(cg.guard_add_id(new, self.ENABLED, "core-1"), new)
+        # Вставка компилируется как Python.
+        compile(new, "<fixture>", "exec")
+
+    def test_existing_id_is_noop(self) -> None:
+        text = guard_text({"core-1"}, {"core-1"})
+        self.assertEqual(cg.guard_add_id(text, self.ID, "core-1"), text)
+
+    def test_comment_inside_literal_does_not_break_balance(self) -> None:
+        text = (
+            f"    def {self.ID}(self) -> None:\n"
+            "        self.assertEqual(\n"
+            "            set(POLICIES),\n"
+            "            {\n"
+            '                "core-1",  # wave P2 { "fake-id",\n'
+            "            },\n"
+            "        )\n"
+        )
+        before = cg.GuardTest(self.write("g1.py", text))
+        self.assertEqual(before.literal_ids(self.ID), {"core-1"})
+        new = cg.guard_add_id(text, self.ID, "core-2")
+        after = cg.GuardTest(self.write("g2.py", new))
+        self.assertEqual(after.literal_ids(self.ID), {"core-1", "core-2"})
+
+    def test_missing_or_ambiguous_literal_refuses(self) -> None:
+        with self.assertRaises(cg.ChannelGenError):
+            cg.guard_add_id("def other_test(self) -> None:\n    pass\n", self.ID, "x")
+        with self.assertRaises(cg.ChannelGenError):
+            cg.guard_add_id(f"def {self.ID}(self) -> None:\n    pass\n", self.ID, "x")
+        # Два непустых set-литерала с равным числом id: выбор «последнего» был
+        # бы догадкой, поэтому отказ (§5.4 п.5).
+        ambiguous = (
+            f"    def {self.ID}(self) -> None:\n"
+            "        self.assertEqual(\n"
+            "            set(POLICIES),\n"
+            "            {\n"
+            '                "a",\n'
+            "            },\n"
+            "        )\n"
+            "        self.assertEqual(\n"
+            "            other,\n"
+            "            {\n"
+            '                "b",\n'
+            "            },\n"
+            "        )\n"
+        )
+        with self.assertRaises(cg.ChannelGenError):
+            cg.guard_add_id(ambiguous, self.ID, "new-id")
+
+    def test_empty_inline_literal_refuses(self) -> None:
+        # Пустой inline ``{}``: наивный сплайс дал бы ``{"new-id")`` — битый
+        # Python; отказ до вставки.
+        text = f"    def {self.ID}(self) -> None:\n        self.assertEqual(x, {{}})\n"
+        with self.assertRaises(cg.ChannelGenError):
+            cg.guard_add_id(text, self.ID, "new-id")
+
+    def test_set_assert_flips_and_ignores_missing(self) -> None:
+        text = guard_with_asserts({"core-1"}, {"core-1"}, {"core-1": False})
+        flipped = cg.guard_set_assert(text, "core-1", True)
+        self.assertIn("self.assertTrue(POLICIES[\"core-1\"].enabled)", flipped)
+        self.assertNotIn("self.assertFalse(POLICIES[\"core-1\"].enabled)", flipped)
+        self.assertEqual(cg.guard_set_assert(text, "core-1", False), text)
+        self.assertEqual(cg.guard_set_assert(text, "core-404", True), text)
+
+    def test_count_asserts_bump_with_channels(self) -> None:
+        text = (
+            "        self.assertEqual(len(POLICIES), 247)\n"
+            "        self.assertEqual(\n"
+            "            sum(1 for policy in POLICIES.values() if policy.enabled),\n"
+            "            28,\n"
+            "        )\n"
+        )
+        bumped = cg.guard_bump_counts(text, 1, 1)
+        self.assertIn("len(POLICIES), 248)", bumped)
+        self.assertIn("if policy.enabled),\n            29,", bumped)
+        self.assertEqual(cg.guard_bump_counts(text, 0, 0), text)
+        # Фикстуры без счётчиков не меняются.
+        plain = guard_text({"core-1"}, {"core-1"})
+        self.assertEqual(cg.guard_bump_counts(plain, 2, 2), plain)
+
+
+class AddTest(ChannelGenCase):
+    """§7.2 тесты 4–12: add/guard/идемпотентность/отказ при drift."""
+
+    FILES = [
+        "publish/run.py",
+        "scripts/harness_edit.py",
+        "scripts/premerge_gate.py",
+        "scripts/review_stream_dispatch.py",
+        "tests/test_review_stream_dispatch.py",
+    ]
+
+    def setup_gen(self, gh: FakeGH, *, manifest: str, guard: str, **kwargs) -> tuple:
+        manifest_path = self.write("manual-dev-channels.yml", manifest)
+        guard_path = self.write("test_guard.py", guard)
+        gen = cg.ChannelGen(
+            cg.ApiCache(gh),
+            cg.PolicyManifest(manifest_path),
+            cg.GuardTest(guard_path),
+            **kwargs,
+        )
+        return gen, manifest_path, guard_path
+
+    def test_add_renders_exact_block(self) -> None:
+        gh = FakeGH()
+        manifest = manifest_text(
+            channel_yaml("core-1", pr=1, enabled=False, head_ref="feat/pr-1", paths=["src/a.py"])
+        )
+        gen, manifest_path, guard_path = self.setup_gen(
+            gh, manifest=manifest, guard=guard_text({"core-1"}, set())
+        )
+        sha = "6" * 40
+        route_pr(
+            gh,
+            CORE,
+            pull(309, head_ref="feat/meta-review-stream-dispatch", head_sha=sha, mergeable_state="blocked"),
+            files=self.FILES,
+        )
+        outcome = gen.add(CORE, [309], write=True)
+        self.assertFalse(outcome.refused)
+        self.assertTrue(outcome.changed)
+        today = datetime.date.today().isoformat()
+        comment = cg.wrap_comment_segments(
+            [
+                f"Verified head {sha}",
+                "native test=success",
+                "mergeable_state=blocked",
+                f"added {today} for {CORE}#309",
+                "Verified head is audit only: the trusted merger re-checks "
+                "the live exact head before dispatch",
+            ]
+        )
+        for line in comment:
+            self.assertLessEqual(len(line), 100)
+        block = "\n".join(
+            [
+                "  core-309:",
+                *comment,
+                "    enabled: true",
+                f"    repository: {CORE}",
+                "    base_ref: main",
+                "    head_ref: feat/meta-review-stream-dispatch",
+                "    pr: 309",
+                "    native_checks: [test]",
+                "    issue: null",
+                "    issue_repo: null",
+                "    allowed_paths:",
+                *(f"      - {path}" for path in self.FILES),
+            ]
+        )
+        expected = manifest.rstrip("\n") + "\n\n" + block + "\n"
+        self.assertEqual(manifest_path.read_text(encoding="utf-8"), expected)
+
+    def test_add_updates_id_and_enabled_guards(self) -> None:
+        gh = FakeGH()
+        gen, manifest_path, guard_path = self.setup_gen(
+            gh,
+            manifest=manifest_text(channel_yaml("core-1", pr=1, enabled=False)),
+            guard=guard_text({"core-1"}, set()),
+        )
+        route_pr(gh, CORE, pull(309, head_ref="feat/pr-309"))
+        outcome = gen.add(CORE, [309], write=True)
+        self.assertFalse(outcome.refused)
+        guard_after = cg.GuardTest(guard_path)
+        self.assertEqual(
+            guard_after.literal_ids(cg.ID_GUARD_TEST), {"core-1", "core-309"}
+        )
+        self.assertEqual(
+            guard_after.literal_ids(cg.ENABLED_GUARD_TEST), {"core-309"}
+        )
+        policies = cg.PolicyManifest(manifest_path).policies()
+        self.assertTrue(policies["core-309"].enabled)
+
+    def test_add_updates_assert_true_if_present(self) -> None:
+        gh = FakeGH()
+        gen, _, guard_path = self.setup_gen(
+            gh,
+            manifest=manifest_text(channel_yaml("core-1", pr=1, enabled=False)),
+            guard=guard_with_asserts({"core-1"}, set(), {"core-309": False}),
+        )
+        route_pr(gh, CORE, pull(309, head_ref="feat/pr-309"))
+        gen.add(CORE, [309], write=True)
+        text = guard_path.read_text(encoding="utf-8")
+        self.assertIn('self.assertTrue(POLICIES["core-309"].enabled)', text)
+        self.assertNotIn('self.assertFalse(POLICIES["core-309"].enabled)', text)
+
+    def test_add_is_idempotent(self) -> None:
+        gh = FakeGH()
+        gen, manifest_path, guard_path = self.setup_gen(
+            gh,
+            manifest=manifest_text(channel_yaml("core-1", pr=1, enabled=False)),
+            guard=guard_text({"core-1"}, set()),
+        )
+        route_pr(gh, CORE, pull(309, head_ref="feat/pr-309"))
+        first = gen.add(CORE, [309], write=True)
+        self.assertTrue(first.changed)
+        after_first = (
+            manifest_path.read_bytes(),
+            guard_path.read_bytes(),
+        )
+        second = gen.add(CORE, [309], write=True)
+        self.assertFalse(second.refused)
+        self.assertFalse(second.changed)
+        self.assertEqual(second.actions[0].action, "noop")
+        self.assertEqual(
+            (manifest_path.read_bytes(), guard_path.read_bytes()), after_first
+        )
+
+    def test_add_refuses_merged_or_closed(self) -> None:
+        gh = FakeGH()
+        manifest = manifest_text(channel_yaml("core-1", pr=1, enabled=False))
+        gen, manifest_path, guard_path = self.setup_gen(
+            gh, manifest=manifest, guard=guard_text({"core-1"}, set())
+        )
+        route_pr(
+            gh,
+            CORE,
+            pull(20, state="closed", merged_at="2026-12-18T04:10:07Z"),
+        )
+        route_pr(gh, CORE, pull(21, state="closed"))
+        outcome = gen.add(CORE, [20, 21])
+        self.assertTrue(outcome.refused)
+        self.assertEqual(
+            [action.pr for action in outcome.actions if action.action == "refused"],
+            [20, 21],
+        )
+        self.assertEqual(manifest_path.read_text(encoding="utf-8"), manifest)
+        # Exit code отказа — 1 (файлы не меняются).
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with (
+            mock.patch.object(cg, "_make_gh", return_value=gh),
+            contextlib.redirect_stdout(stdout),
+            contextlib.redirect_stderr(stderr),
+        ):
+            code = cg.main(
+                [
+                    "add",
+                    "--repo",
+                    CORE,
+                    "--pr",
+                    "20",
+                    "--manifest",
+                    str(manifest_path),
+                    "--test",
+                    str(guard_path),
+                ]
+            )
+        self.assertEqual(code, 1)
+        self.assertIn("refused", stdout.getvalue())
+
+    def test_add_refuses_head_drift_before_write(self) -> None:
+        gh = FakeGH()
+        manifest = manifest_text(channel_yaml("core-1", pr=1, enabled=False))
+        gen, manifest_path, guard_path = self.setup_gen(
+            gh, manifest=manifest, guard=guard_text({"core-1"}, set())
+        )
+        calls = {"n": 0}
+
+        def drifting_pull(query, path):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                return pull(309, head_ref="feat/pr-309", head_sha="a" * 40)
+            return pull(309, head_ref="feat/pr-309", head_sha="b" * 40)
+
+        gh.route(f"/repos/{CORE}/pulls/309", drifting_pull)
+        gh.route(
+            f"/repos/{CORE}/pulls/309/files", file_entries("src/a.py")
+        )
+        gh.route(
+            f"/repos/{CORE}/commits/{'a' * 40}/check-runs",
+            check_runs(test="success"),
+        )
+        gh.route(
+            f"/repos/{CORE}/commits/{'b' * 40}/check-runs",
+            check_runs(test="success"),
+        )
+        with self.assertRaises(cg.ChannelGenError) as ctx:
+            gen.add(CORE, [309], write=True)
+        self.assertIn("TOCTOU", str(ctx.exception))
+        self.assertIn("head_sha", str(ctx.exception))
+        self.assertEqual(manifest_path.read_text(encoding="utf-8"), manifest)
+
+    def test_add_refuses_files_api_mismatch(self) -> None:
+        gh = FakeGH()
+        manifest = manifest_text(
+            channel_yaml(
+                "core-10", pr=10, head_ref="feat/pr-10", paths=["src/a.py"]
+            )
+        )
+        gen, manifest_path, guard_path = self.setup_gen(
+            gh,
+            manifest=manifest,
+            guard=guard_text({"core-10"}, {"core-10"}),
+        )
+        route_pr(
+            gh,
+            CORE,
+            pull(10, head_ref="feat/pr-10"),
+            files=["src/a.py", "src/b.py"],
+        )
+        outcome = gen.add(CORE, [10])
+        self.assertTrue(outcome.refused)
+        self.assertIn("allowed_paths drift", outcome.actions[0].detail)
+        self.assertIn("src/b.py", outcome.actions[0].detail)
+        self.assertEqual(manifest_path.read_text(encoding="utf-8"), manifest)
+
+    def test_add_batch_is_all_or_nothing(self) -> None:
+        """write=True: отказ посреди батча не оставляет ни одного блока."""
+        gh = FakeGH()
+        manifest = manifest_text(channel_yaml("core-1", pr=1, enabled=False))
+        gen, manifest_path, guard_path = self.setup_gen(
+            gh, manifest=manifest, guard=guard_text({"core-1"}, set())
+        )
+        # Второй PR батча дублирует head_ref первого → отказ посреди батча
+        # уже после того, как первый блок признан свежим.
+        route_pr(gh, CORE, pull(30, head_ref="feat/shared"))
+        route_pr(gh, CORE, pull(31, head_ref="feat/shared"))
+        before_manifest = manifest_path.read_bytes()
+        before_guard = guard_path.read_bytes()
+        outcome = gen.add(CORE, [30, 31], write=True)
+        self.assertTrue(outcome.refused)
+        self.assertFalse(outcome.changed)
+        self.assertEqual(
+            [action.action for action in outcome.actions], ["append", "refused"]
+        )
+        # All-or-nothing на реальном пути записи: файл байт-в-байт прежний,
+        # ни один блок (в том числе первый) не записан.
+        self.assertEqual(manifest_path.read_bytes(), before_manifest)
+        self.assertEqual(guard_path.read_bytes(), before_guard)
+        # Успешный батч пишет оба блока.
+        route_pr(gh, CORE, pull(40, head_ref="feat/pr-40"))
+        route_pr(gh, CORE, pull(41, head_ref="feat/pr-41"))
+        outcome = gen.add(CORE, [40, 41], write=True)
+        self.assertFalse(outcome.refused)
+        self.assertTrue(outcome.changed)
+        self.assertEqual(
+            [action.action for action in outcome.actions], ["append", "append"]
+        )
+        after = cg.PolicyManifest(manifest_path)
+        self.assertEqual(after.raw_ids(), ["core-1", "core-40", "core-41"])
+        policies = mdm.load_policy(manifest_path)
+        self.assertEqual(policies["core-40"].head_ref, "feat/pr-40")
+        self.assertEqual(policies["core-41"].head_ref, "feat/pr-41")
+        guard_after = cg.GuardTest(guard_path)
+        self.assertEqual(
+            guard_after.literal_ids(cg.ID_GUARD_TEST),
+            {"core-1", "core-40", "core-41"},
+        )
+        self.assertEqual(
+            guard_after.literal_ids(cg.ENABLED_GUARD_TEST),
+            {"core-40", "core-41"},
+        )
+
+    def test_add_requires_channel_keys(self) -> None:
+        gh = FakeGH()
+        gen, manifest_path, _ = self.setup_gen(
+            gh,
+            manifest=manifest_text(channel_yaml("core-1", pr=1, enabled=False)),
+            guard=guard_text({"core-1"}, set()),
+        )
+        route_pr(gh, CORE, pull(309, head_ref="feat/pr-309"))
+        gen.add(CORE, [309], write=True)
+        policies = cg.PolicyManifest(manifest_path).policies()
+        policy = policies["core-309"]
+        self.assertEqual(
+            {field.name for field in dataclasses.fields(policy)},
+            set(mdm.CHANNEL_KEYS) | {"channel_id"},
+        )
+        # В блоке ровно 9 полей и нет неизвестных.
+        block_lines = cg.PolicyManifest(manifest_path).block("core-309")
+        fields = [
+            line.split(":")[0].strip()
+            for line in manifest_path.read_text(encoding="utf-8").splitlines()[
+                block_lines.start : block_lines.end
+            ]
+            if re.match(r"^    [a-z_]+:", line)
+        ]
+        self.assertEqual(set(fields), set(mdm.CHANNEL_KEYS))
+        self.assertEqual(len(fields), len(mdm.CHANNEL_KEYS))
+
+    def test_add_dry_run_writes_nothing(self) -> None:
+        gh = FakeGH()
+        manifest = manifest_text(channel_yaml("core-1", pr=1, enabled=False))
+        guard = guard_text({"core-1"}, set())
+        gen, manifest_path, guard_path = self.setup_gen(gh, manifest=manifest, guard=guard)
+        route_pr(gh, CORE, pull(309, head_ref="feat/pr-309"))
+        outcome = gen.add(CORE, [309], write=False)
+        self.assertTrue(outcome.changed)
+        self.assertFalse(outcome.refused)
+        self.assertIn("+  core-309:", outcome.manifest_diff)
+        self.assertIn("+                \"core-309\",", outcome.guard_diff)
+        self.assertEqual(manifest_path.read_text(encoding="utf-8"), manifest)
+        self.assertEqual(guard_path.read_text(encoding="utf-8"), guard)
+        # main() без --write: exit 0, файлы не тронуты.
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with (
+            mock.patch.object(cg, "_make_gh", return_value=gh),
+            contextlib.redirect_stdout(stdout),
+            contextlib.redirect_stderr(stderr),
+        ):
+            code = cg.main(
+                [
+                    "add",
+                    "--repo",
+                    CORE,
+                    "--pr",
+                    "309",
+                    "--manifest",
+                    str(manifest_path),
+                    "--test",
+                    str(guard_path),
+                ]
+            )
+        self.assertEqual(code, 0)
+        self.assertIn("dry-run", stdout.getvalue())
+        self.assertEqual(manifest_path.read_text(encoding="utf-8"), manifest)
+
+    def test_add_requires_live_api(self) -> None:
+        gh = FakeGH()
+        gen, manifest_path, guard_path = self.setup_gen(
+            gh,
+            manifest=manifest_text(channel_yaml("core-1", pr=1, enabled=False)),
+            guard=guard_text({"core-1"}, set()),
+        )
+        offline = cg.ChannelGen(
+            None,
+            cg.PolicyManifest(manifest_path),
+            cg.GuardTest(guard_path),
+        )
+        with self.assertRaises(cg.ChannelGenError):
+            offline.add(CORE, [1])
+        stderr = io.StringIO()
+        with (
+            mock.patch.object(cg, "_make_gh", return_value=gh),
+            contextlib.redirect_stderr(stderr),
+        ):
+            code = cg.main(
+                [
+                    "add",
+                    "--offline",
+                    "--repo",
+                    CORE,
+                    "--pr",
+                    "1",
+                    "--manifest",
+                    str(manifest_path),
+                    "--test",
+                    str(guard_path),
+                ]
+            )
+        self.assertEqual(code, 2)
+
+    def test_add_requires_guard_file(self) -> None:
+        gh = FakeGH()
+        manifest_path = self.write(
+            "manual-dev-channels.yml",
+            manifest_text(channel_yaml("core-1", pr=1, enabled=False)),
+        )
+        gen = cg.ChannelGen(
+            cg.ApiCache(gh),
+            cg.PolicyManifest(manifest_path),
+            cg.GuardTest(self.dir / "missing-guard.py"),
+        )
+        route_pr(gh, CORE, pull(309, head_ref="feat/pr-309"))
+        with self.assertRaises(cg.ChannelGenError) as ctx:
+            gen.add(CORE, [309])
+        self.assertIn("guard", str(ctx.exception))
+
+    def test_add_refuses_enabled_head_ref_holder(self) -> None:
+        gh = FakeGH()
+        manifest = manifest_text(
+            channel_yaml("core-5", pr=5, head_ref="feat/shared", paths=["src/a.py"])
+        )
+        gen, manifest_path, _ = self.setup_gen(
+            gh, manifest=manifest, guard=guard_text({"core-5"}, {"core-5"})
+        )
+        route_pr(gh, CORE, pull(6, head_ref="feat/shared"))
+        outcome = gen.add(CORE, [6])
+        self.assertTrue(outcome.refused)
+        self.assertIn("core-5", outcome.actions[0].detail)
+        self.assertEqual(manifest_path.read_text(encoding="utf-8"), manifest)
+
+    def test_add_dedupes_repeated_pr(self) -> None:
+        gh = FakeGH()
+        gen, manifest_path, _ = self.setup_gen(
+            gh,
+            manifest=manifest_text(channel_yaml("core-1", pr=1, enabled=False)),
+            guard=guard_text({"core-1"}, set()),
+        )
+        route_pr(gh, CORE, pull(30, head_ref="feat/pr-30"))
+        outcome = gen.add(CORE, [30, 30], write=True)
+        self.assertFalse(outcome.refused)
+        self.assertTrue(outcome.changed)
+        self.assertEqual([action.action for action in outcome.actions], ["append"])
+        after = cg.PolicyManifest(manifest_path)
+        self.assertEqual(after.raw_ids().count("core-30"), 1)
+        self.assertEqual(
+            list(cg.PolicyManifest(manifest_path).policies()), ["core-1", "core-30"]
+        )
+
+    def test_add_batch_refuses_shared_head_ref(self) -> None:
+        gh = FakeGH()
+        manifest = manifest_text(channel_yaml("core-1", pr=1, enabled=False))
+        gen, manifest_path, _ = self.setup_gen(
+            gh, manifest=manifest, guard=guard_text({"core-1"}, set())
+        )
+        route_pr(gh, CORE, pull(30, head_ref="feat/shared"))
+        route_pr(gh, CORE, pull(31, head_ref="feat/shared"))
+        outcome = gen.add(CORE, [30, 31])
+        self.assertTrue(outcome.refused)
+        refused = [action for action in outcome.actions if action.action == "refused"]
+        self.assertEqual([action.pr for action in refused], [31])
+        self.assertIn("duplicate-head", refused[0].detail)
+        self.assertIn("core-30", refused[0].detail)
+        self.assertEqual(manifest_path.read_text(encoding="utf-8"), manifest)
+        # --allow-reused-head-ref не разрешает дубль внутри одного батча:
+        # оба блока свежие и enabled.
+        allowed = gen.add(CORE, [30, 31], allow_reused_head_ref=True)
+        self.assertTrue(allowed.refused)
+        self.assertEqual(manifest_path.read_text(encoding="utf-8"), manifest)
+
+    def test_add_allow_reused_head_ref_only_for_disabled_records(self) -> None:
+        gh = FakeGH()
+        manifest = manifest_text(
+            channel_yaml(
+                "core-5",
+                pr=5,
+                enabled=False,
+                head_ref="feat/shared",
+                paths=["src/a.py"],
+            )
+        )
+        gen, manifest_path, _ = self.setup_gen(
+            gh, manifest=manifest, guard=guard_text({"core-5"}, set())
+        )
+        route_pr(gh, CORE, pull(6, head_ref="feat/shared"))
+        refused = gen.add(CORE, [6])
+        self.assertTrue(refused.refused)
+        self.assertEqual(manifest_path.read_text(encoding="utf-8"), manifest)
+        outcome = gen.add(CORE, [6], allow_reused_head_ref=True, write=True)
+        self.assertFalse(outcome.refused)
+        self.assertIn("  core-6:", manifest_path.read_text(encoding="utf-8"))
+        # enabled-держатель не разрешается флагом.
+        gh2 = FakeGH()
+        manifest2 = manifest_text(
+            channel_yaml("core-7", pr=7, head_ref="feat/enabled", paths=["src/a.py"])
+        )
+        gen2, manifest_path2, _ = self.setup_gen(
+            gh2, manifest=manifest2, guard=guard_text({"core-7"}, {"core-7"})
+        )
+        route_pr(gh2, CORE, pull(8, head_ref="feat/enabled"))
+        enabled = gen2.add(CORE, [8], allow_reused_head_ref=True)
+        self.assertTrue(enabled.refused)
+        self.assertEqual(manifest_path2.read_text(encoding="utf-8"), manifest2)
+
+    def test_add_refuses_empty_files_api(self) -> None:
+        gh = FakeGH()
+        manifest = manifest_text(channel_yaml("core-1", pr=1, enabled=False))
+        gen, manifest_path, _ = self.setup_gen(
+            gh, manifest=manifest, guard=guard_text({"core-1"}, set())
+        )
+        pr = pull(30, head_ref="feat/pr-30")
+        gh.route(f"/repos/{CORE}/pulls/30", pr)
+        gh.route(f"/repos/{CORE}/pulls/30/files", [])
+        gh.route(
+            f"/repos/{CORE}/commits/{pr['head']['sha']}/check-runs",
+            check_runs(test="success"),
+        )
+        outcome = gen.add(CORE, [30])
+        self.assertTrue(outcome.refused)
+        self.assertIn("Files API", outcome.actions[0].detail)
+        self.assertEqual(manifest_path.read_text(encoding="utf-8"), manifest)
+
+    def test_add_channel_id_override_duplicate_is_fail_closed(self) -> None:
+        gh = FakeGH()
+        manifest = manifest_text(channel_yaml("core-1", pr=1, enabled=False))
+        gen, manifest_path, _ = self.setup_gen(
+            gh,
+            manifest=manifest,
+            guard=guard_text({"core-1"}, set()),
+            channel_id_override="custom",
+        )
+        route_pr(gh, CORE, pull(30, head_ref="feat/pr-30"))
+        route_pr(gh, CORE, pull(31, head_ref="feat/pr-31"))
+        with self.assertRaises(cg.ChannelGenError) as ctx:
+            gen.add(CORE, [30, 31])
+        self.assertIn("E-DUP-ID", str(ctx.exception))
+        self.assertEqual(manifest_path.read_text(encoding="utf-8"), manifest)
+
+    def test_add_channel_id_override_collision_with_other_pr_refuses(self) -> None:
+        # --channel-id указывает на существующий канал другого PR с тем же
+        # head_ref и путями: без сверки (repository, pr) это был бы ложный noop.
+        gh = FakeGH()
+        manifest = manifest_text(
+            channel_yaml("core-309", pr=309, head_ref="feat/shared", paths=["src/a.py"])
+        )
+        gen, manifest_path, _ = self.setup_gen(
+            gh,
+            manifest=manifest,
+            guard=guard_text({"core-309"}, {"core-309"}),
+            channel_id_override="core-309",
+        )
+        route_pr(gh, CORE, pull(310, head_ref="feat/shared"), files=["src/a.py"])
+        outcome = gen.add(CORE, [310])
+        self.assertTrue(outcome.refused)
+        self.assertIn("core-309", outcome.actions[0].detail)
+        self.assertIn("uniqueness", outcome.actions[0].detail)
+        self.assertEqual(manifest_path.read_text(encoding="utf-8"), manifest)
+
+
+class SelfTest(ChannelGenCase):
+    """§7.2 тесты 18–20: self-канал policy-PR (I5, I9)."""
+
+    def setup_gen(self, gh: FakeGH, *, manifest: str, guard: str, **kwargs) -> tuple:
+        manifest_path = self.write("manual-dev-channels.yml", manifest)
+        guard_path = self.write("test_guard.py", guard)
+        gen = cg.ChannelGen(
+            cg.ApiCache(gh),
+            cg.PolicyManifest(manifest_path),
+            cg.GuardTest(guard_path),
+            **kwargs,
+        )
+        return gen, manifest_path, guard_path
+
+    def test_self_requires_exact_two_files(self) -> None:
+        gh = FakeGH()
+        manifest = manifest_text(channel_yaml("core-1", pr=1, enabled=False))
+        gen, manifest_path, _ = self.setup_gen(
+            gh, manifest=manifest, guard=guard_text({"core-1"}, set())
+        )
+        route_pr(
+            gh,
+            SELF,
+            pull(74, head_ref="feat/channel-gen-pr2"),
+            files=["manual-dev-channels.yml", "README.md"],
+        )
+        outcome = gen.self_channel(74)
+        self.assertTrue(outcome.refused)
+        self.assertIn("two policy files", outcome.actions[0].detail)
+        # Один файл из двух — тоже отказ.
+        gh2 = FakeGH()
+        gen2, manifest_path2, _ = self.setup_gen(
+            gh2, manifest=manifest, guard=guard_text({"core-1"}, set())
+        )
+        route_pr(
+            gh2,
+            SELF,
+            pull(74, head_ref="feat/channel-gen-pr2"),
+            files=["manual-dev-channels.yml"],
+        )
+        self.assertTrue(gen2.self_channel(74).refused)
+        self.assertEqual(manifest_path.read_text(encoding="utf-8"), manifest)
+        self.assertEqual(manifest_path2.read_text(encoding="utf-8"), manifest)
+
+    def test_self_head_ref_is_branch(self) -> None:
+        gh = FakeGH()
+        manifest = manifest_text(channel_yaml("core-1", pr=1, enabled=False))
+        gen, manifest_path, guard_path = self.setup_gen(
+            gh, manifest=manifest, guard=guard_text({"core-1"}, set())
+        )
+        sha = "7" * 40
+        route_pr(
+            gh,
+            SELF,
+            pull(74, head_ref="feat/channel-gen-pr2", head_sha=sha),
+            files=POLICY_FILES,
+        )
+        mismatch = gen.self_channel(74, branch="feat/other")
+        self.assertTrue(mismatch.refused)
+        self.assertIn("head.ref", mismatch.actions[0].detail)
+        outcome = gen.self_channel(74, branch="feat/channel-gen-pr2", write=True)
+        self.assertFalse(outcome.refused)
+        self.assertEqual(outcome.actions[0].action, "append")
+        text = manifest_path.read_text(encoding="utf-8")
+        self.assertIn("  fah-manage-settings-74:", text)
+        self.assertIn("    head_ref: feat/channel-gen-pr2", text)
+        self.assertIn("      - manual-dev-channels.yml", text)
+        self.assertIn("      - tests/test_manual_dev_merge.py", text)
+        self.assertIn(f"Verified head {sha}", text)
+        guard_after = cg.GuardTest(guard_path)
+        self.assertIn(
+            "fah-manage-settings-74",
+            guard_after.literal_ids(cg.ID_GUARD_TEST),
+        )
+        self.assertIn(
+            "fah-manage-settings-74",
+            guard_after.literal_ids(cg.ENABLED_GUARD_TEST),
+        )
+        # Напоминание про dispatch с workflow-ref = ветка PR; генератор не диспатчит.
+        self.assertIn("--ref feat/channel-gen-pr2", outcome.reminder)
+        self.assertIn("не диспатчит", outcome.reminder)
+
+    def test_self_idempotent_and_updates_comment(self) -> None:
+        old_sha = "a" * 40
+        new_sha = "b" * 40
+        manifest = manifest_text(
+            channel_yaml(
+                "fah-manage-settings-74",
+                repo=SELF,
+                pr=74,
+                head_ref="feat/channel-gen-pr2",
+                comments=(
+                    "Self-channel for PR #74 (PR2); head advances with each push;",
+                    f"Verified head {old_sha}; native test=success;",
+                ),
+                paths=POLICY_FILES,
+            )
+        )
+        ids = {"core-1", "fah-manage-settings-74"}
+        gh = FakeGH()
+        gen, manifest_path, guard_path = self.setup_gen(
+            gh, manifest=manifest, guard=guard_text(ids, {"fah-manage-settings-74"})
+        )
+        route_pr(
+            gh,
+            SELF,
+            pull(74, head_ref="feat/channel-gen-pr2", head_sha=new_sha),
+            files=POLICY_FILES,
+        )
+        outcome = gen.self_channel(74, write=True)
+        self.assertFalse(outcome.refused)
+        self.assertEqual(outcome.actions[0].action, "update-comment")
+        text = manifest_path.read_text(encoding="utf-8")
+        self.assertIn(f"Verified head {new_sha}", text)
+        self.assertNotIn(f"Verified head {old_sha}", text)
+        self.assertIn("Self-channel for PR #74 (PR2)", text)
+        self.assertEqual(cg.PolicyManifest(manifest_path).raw_ids().count("fah-manage-settings-74"), 1)
+        # Повторный запуск на том же head — no-op, файлы байт-в-байт.
+        snapshot = (manifest_path.read_bytes(), guard_path.read_bytes())
+        second = gen.self_channel(74)
+        self.assertFalse(second.refused)
+        self.assertFalse(second.changed)
+        self.assertEqual(second.actions[0].action, "noop")
+        self.assertEqual(
+            (manifest_path.read_bytes(), guard_path.read_bytes()), snapshot
+        )
+        # Изменился только аудит-комментарий: ровно одна старая строка
+        # (Verified head с прежним head) заменена свежими строками аудита.
+        removed = [
+            line[1:]
+            for line in outcome.manifest_diff.splitlines()
+            if line.startswith("-") and not line.startswith("---")
+        ]
+        added = [
+            line[1:]
+            for line in outcome.manifest_diff.splitlines()
+            if line.startswith("+") and not line.startswith("+++")
+        ]
+        self.assertEqual(len(removed), 1)
+        self.assertIn(f"Verified head {old_sha}", removed[0])
+        self.assertEqual(
+            added,
+            cg.audit_comment_lines(
+                head_sha=new_sha,
+                native_checks=("test",),
+                native={"test": "success"},
+                mergeable_state="clean",
+                repo=SELF,
+                pr=74,
+            ),
+        )
+
+    def test_self_refuses_closed_stacked_and_head_drift(self) -> None:
+        manifest = manifest_text(channel_yaml("core-1", pr=1, enabled=False))
+        guard = guard_text({"core-1"}, set())
+        # closed PR
+        gh = FakeGH()
+        gen, manifest_path, _ = self.setup_gen(gh, manifest=manifest, guard=guard)
+        route_pr(
+            gh,
+            SELF,
+            pull(80, state="closed", merged_at="2026-12-18T04:10:07Z"),
+            files=POLICY_FILES,
+        )
+        self.assertTrue(gen.self_channel(80).refused)
+        # stacked PR
+        gh2 = FakeGH()
+        gen2, manifest_path2, _ = self.setup_gen(gh2, manifest=manifest, guard=guard)
+        route_pr(
+            gh2,
+            SELF,
+            pull(80, base_ref="feat/parent"),
+            files=POLICY_FILES,
+        )
+        outcome = gen2.self_channel(80)
+        self.assertTrue(outcome.refused)
+        self.assertIn("retarget", outcome.actions[0].detail)
+        # head_ref записи ≠ live ветке → отказ без --update-branch
+        gh3 = FakeGH()
+        gen3, manifest_path3, _ = self.setup_gen(gh3, manifest=manifest, guard=guard)
+        route_pr(
+            gh3,
+            SELF,
+            pull(74, head_ref="feat/renamed"),
+            files=POLICY_FILES,
+        )
+        base_block = manifest_text(
+            channel_yaml(
+                "fah-manage-settings-74",
+                repo=SELF,
+                pr=74,
+                head_ref="feat/old-branch",
+                paths=POLICY_FILES,
+            )
+        )
+        gen4, manifest_path4, _ = self.setup_gen(
+            gh3, manifest=base_block, guard=guard_text({"fah-manage-settings-74"}, set())
+        )
+        refused = gen4.self_channel(74)
+        self.assertTrue(refused.refused)
+        self.assertIn("--update-branch", refused.actions[0].detail)
+        self.assertEqual(manifest_path4.read_text(encoding="utf-8"), base_block)
+
+    def test_self_refuses_duplicate_repo_pr_or_head(self) -> None:
+        # Другой канал уже покрывает тот же repo+PR (id не совпадает).
+        gh = FakeGH()
+        manifest = manifest_text(
+            channel_yaml(
+                "legacy-74", repo=SELF, pr=74, head_ref="feat/old", paths=POLICY_FILES
+            )
+        )
+        gen, manifest_path, _ = self.setup_gen(
+            gh, manifest=manifest, guard=guard_text({"legacy-74"}, set())
+        )
+        route_pr(
+            gh, SELF, pull(74, head_ref="feat/channel-gen-pr2"), files=POLICY_FILES
+        )
+        outcome = gen.self_channel(74)
+        self.assertTrue(outcome.refused)
+        self.assertIn("legacy-74", outcome.actions[0].detail)
+        self.assertEqual(manifest_path.read_text(encoding="utf-8"), manifest)
+        # Другой канал уже занимает head_ref в том же репо.
+        gh2 = FakeGH()
+        manifest2 = manifest_text(
+            channel_yaml(
+                "other-99", repo=SELF, pr=99, head_ref="feat/channel-gen-pr2"
+            )
+        )
+        gen2, manifest_path2, _ = self.setup_gen(
+            gh2, manifest=manifest2, guard=guard_text({"other-99"}, set())
+        )
+        route_pr(
+            gh2, SELF, pull(74, head_ref="feat/channel-gen-pr2"), files=POLICY_FILES
+        )
+        outcome2 = gen2.self_channel(74)
+        self.assertTrue(outcome2.refused)
+        self.assertIn("head_ref", outcome2.actions[0].detail)
+        self.assertIn("other-99", outcome2.actions[0].detail)
+        self.assertEqual(manifest_path2.read_text(encoding="utf-8"), manifest2)
+
+    def test_self_refuses_null_allowed_paths(self) -> None:
+        gh = FakeGH()
+        manifest = manifest_text(
+            channel_yaml(
+                "fah-manage-settings-74",
+                repo=SELF,
+                pr=74,
+                head_ref="feat/channel-gen-pr2",
+                paths=None,
+            )
+        )
+        gen, manifest_path, _ = self.setup_gen(
+            gh,
+            manifest=manifest,
+            guard=guard_text({"fah-manage-settings-74"}, {"fah-manage-settings-74"}),
+        )
+        route_pr(
+            gh, SELF, pull(74, head_ref="feat/channel-gen-pr2"), files=POLICY_FILES
+        )
+        outcome = gen.self_channel(74)
+        self.assertTrue(outcome.refused)
+        self.assertIn("allowed_paths", outcome.actions[0].detail)
+        self.assertEqual(manifest_path.read_text(encoding="utf-8"), manifest)
+
+
+class WriteSafetyTest(ChannelGenCase):
+    """§7.2 тесты 31–32 + no-write/dirty/revert (I6, I11, I12)."""
+
+    def test_comments_and_order_preserved(self) -> None:
+        gh = FakeGH()
+        old_blocks = (
+            channel_yaml(
+                "core-1",
+                pr=1,
+                enabled=False,
+                comments=("audit record 1;",),
+                paths=["src/a.py"],
+            ),
+            channel_yaml(
+                "core-2",
+                pr=2,
+                head_ref="feat/pr-2",
+                comments=("wave comment;", f"Verified head {'c' * 40};"),
+                paths=["src/b.py", "src/a.py"],
+            ),
+            channel_yaml("fah-work-3", repo=WORK, pr=3, enabled=False, native="[test]"),
+        )
+        manifest = manifest_text(*old_blocks)
+        guard = guard_text({"core-1", "core-2", "fah-work-3"}, {"core-2"})
+        manifest_path = self.write("manual-dev-channels.yml", manifest)
+        guard_path = self.write("test_guard.py", guard)
+        gen = cg.ChannelGen(
+            cg.ApiCache(gh),
+            cg.PolicyManifest(manifest_path),
+            cg.GuardTest(guard_path),
+        )
+        route_pr(gh, CORE, pull(309, head_ref="feat/pr-309"))
+        gen.add(CORE, [309], write=True)
+        new_text = manifest_path.read_text(encoding="utf-8")
+        # Append-only: все прежние байты (комментарии, порядок) на месте.
+        self.assertTrue(new_text.startswith(manifest.rstrip("\n")))
+        before = cg.PolicyManifest(self.write("before.yml", manifest))
+        self.assertEqual(before.raw_ids(), ["core-1", "core-2", "fah-work-3"])
+        after = cg.PolicyManifest(manifest_path)
+        self.assertEqual(
+            after.raw_ids(),
+            ["core-1", "core-2", "fah-work-3", "core-309"],
+        )
+        for block in before.blocks:
+            old_lines = before.lines[block.start : min(block.end, len(before.lines))]
+            new_lines = after.lines[block.start : block.start + len(old_lines)]
+            self.assertEqual(old_lines, new_lines, block.channel_id)
+        self.assertGreater(
+            cg.comment_line_count(new_text), cg.comment_line_count(manifest)
+        )
+
+    def test_manifest_always_loads_after_write(self) -> None:
+        gh = FakeGH()
+        manifest = manifest_text(channel_yaml("core-1", pr=1, enabled=False))
+        guard = guard_text({"core-1"}, set())
+        manifest_path = self.write("manual-dev-channels.yml", manifest)
+        guard_path = self.write("test_guard.py", guard)
+        gen = cg.ChannelGen(
+            cg.ApiCache(gh),
+            cg.PolicyManifest(manifest_path),
+            cg.GuardTest(guard_path),
+        )
+        route_pr(gh, CORE, pull(309, head_ref="feat/pr-309"))
+        gen.add(CORE, [309], write=True)
+        # strict load_policy после записи.
+        policies = mdm.load_policy(manifest_path)
+        self.assertTrue(policies["core-309"].enabled)
+        guard_after = cg.GuardTest(guard_path)
+        self.assertIsNotNone(guard_after.literal_ids(cg.ID_GUARD_TEST))
+        compile(guard_after.text, str(guard_path), "exec")
+
+    def test_failed_validation_reverts_both_files(self) -> None:
+        gh = FakeGH()
+        manifest = manifest_text(channel_yaml("core-1", pr=1, enabled=False))
+        guard = guard_text({"core-1"}, set())
+        manifest_path = self.write("manual-dev-channels.yml", manifest)
+        guard_path = self.write("test_guard.py", guard)
+        gen = cg.ChannelGen(
+            cg.ApiCache(gh),
+            cg.PolicyManifest(manifest_path),
+            cg.GuardTest(guard_path),
+        )
+        route_pr(gh, CORE, pull(309, head_ref="feat/pr-309"))
+        with mock.patch.object(
+            cg,
+            "load_policy",
+            side_effect=mdm.ManualDevMergeError("boom"),
+        ):
+            with self.assertRaises(cg.ChannelGenError) as ctx:
+                gen.add(CORE, [309], write=True)
+        self.assertIn("reverted", str(ctx.exception))
+        self.assertEqual(manifest_path.read_text(encoding="utf-8"), manifest)
+        self.assertEqual(guard_path.read_text(encoding="utf-8"), guard)
+        leftovers = [
+            path.name
+            for path in self.dir.iterdir()
+            if "channel-gen" in path.name
+        ]
+        self.assertEqual(leftovers, [])
+
+    def test_failed_guard_compile_reverts(self) -> None:
+        gh = FakeGH()
+        manifest = manifest_text(channel_yaml("core-1", pr=1, enabled=False))
+        guard = guard_text({"core-1"}, set())
+        manifest_path = self.write("manual-dev-channels.yml", manifest)
+        guard_path = self.write("test_guard.py", guard)
+        gen = cg.ChannelGen(
+            cg.ApiCache(gh),
+            cg.PolicyManifest(manifest_path),
+            cg.GuardTest(guard_path),
+        )
+        route_pr(gh, CORE, pull(309, head_ref="feat/pr-309"))
+        with mock.patch.object(
+            cg, "compile", create=True, side_effect=SyntaxError("bad guard")
+        ):
+            with self.assertRaises(cg.ChannelGenError) as ctx:
+                gen.add(CORE, [309], write=True)
+        self.assertIn("reverted", str(ctx.exception))
+        self.assertEqual(manifest_path.read_text(encoding="utf-8"), manifest)
+        self.assertEqual(guard_path.read_text(encoding="utf-8"), guard)
+
+    def test_write_failure_on_second_target_reverts_both_files(self) -> None:
+        """Частичная запись (манифест записан, guard упал) откатывается."""
+        gh = FakeGH()
+        manifest = manifest_text(channel_yaml("core-1", pr=1, enabled=False))
+        guard = guard_text({"core-1"}, set())
+        manifest_path = self.write("manual-dev-channels.yml", manifest)
+        guard_path = self.write("test_guard.py", guard)
+        gen = cg.ChannelGen(
+            cg.ApiCache(gh),
+            cg.PolicyManifest(manifest_path),
+            cg.GuardTest(guard_path),
+        )
+        route_pr(gh, CORE, pull(309, head_ref="feat/pr-309"))
+        before_manifest = manifest_path.read_bytes()
+        before_guard = guard_path.read_bytes()
+        real_replace = os.replace
+
+        def failing_replace(src, dst):
+            # Падает только штатная запись второго target (guard); revert
+            # (.revert) и запись манифеста проходят.
+            if str(src).endswith(".channel-gen.tmp") and Path(dst) == guard_path:
+                raise OSError("simulated disk failure on second target")
+            return real_replace(src, dst)
+
+        with mock.patch.object(cg.os, "replace", side_effect=failing_replace):
+            with self.assertRaises(cg.ChannelGenError) as ctx:
+                gen.add(CORE, [309], write=True)
+        self.assertIn("reverted", str(ctx.exception))
+        self.assertEqual(manifest_path.read_bytes(), before_manifest)
+        self.assertEqual(guard_path.read_bytes(), before_guard)
+
+    def test_write_refuses_dirty_worktree(self) -> None:
+        gh = FakeGH()
+        manifest = manifest_text(channel_yaml("core-1", pr=1, enabled=False))
+        guard = guard_text({"core-1"}, set())
+        manifest_path = self.write("manual-dev-channels.yml", manifest)
+        guard_path = self.write("test_guard.py", guard)
+        gen = cg.ChannelGen(
+            cg.ApiCache(gh),
+            cg.PolicyManifest(manifest_path),
+            cg.GuardTest(guard_path),
+        )
+        route_pr(gh, CORE, pull(309, head_ref="feat/pr-309"))
+        with mock.patch.object(
+            cg, "git_dirty_lines", return_value=["M manual-dev-channels.yml"]
+        ):
+            with self.assertRaises(cg.ChannelGenError) as ctx:
+                gen.add(CORE, [309], write=True)
+        self.assertIn("чужие правки", str(ctx.exception))
+        self.assertEqual(manifest_path.read_text(encoding="utf-8"), manifest)
+
+    def test_self_dry_run_writes_nothing(self) -> None:
+        gh = FakeGH()
+        manifest = manifest_text(channel_yaml("core-1", pr=1, enabled=False))
+        guard = guard_text({"core-1"}, set())
+        manifest_path = self.write("manual-dev-channels.yml", manifest)
+        guard_path = self.write("test_guard.py", guard)
+        gen = cg.ChannelGen(
+            cg.ApiCache(gh),
+            cg.PolicyManifest(manifest_path),
+            cg.GuardTest(guard_path),
+        )
+        route_pr(
+            gh,
+            SELF,
+            pull(74, head_ref="feat/channel-gen-pr2"),
+            files=POLICY_FILES,
+        )
+        outcome = gen.self_channel(74, write=False)
+        self.assertTrue(outcome.changed)
+        self.assertEqual(manifest_path.read_text(encoding="utf-8"), manifest)
+        self.assertEqual(guard_path.read_text(encoding="utf-8"), guard)
+
+    def test_add_bumps_count_asserts(self) -> None:
+        gh = FakeGH()
+        manifest = manifest_text(channel_yaml("core-1", pr=1, enabled=False))
+        guard = (
+            guard_text({"core-1"}, set()).rstrip("\n")
+            + "\n        self.assertEqual(len(POLICIES), 1)\n"
+            + "        self.assertEqual(\n"
+            + "            sum(1 for policy in POLICIES.values() if policy.enabled),\n"
+            + "            0,\n"
+            + "        )\n"
+        )
+        manifest_path = self.write("manual-dev-channels.yml", manifest)
+        guard_path = self.write("test_guard.py", guard)
+        gen = cg.ChannelGen(
+            cg.ApiCache(gh),
+            cg.PolicyManifest(manifest_path),
+            cg.GuardTest(guard_path),
+        )
+        route_pr(gh, CORE, pull(309, head_ref="feat/pr-309"))
+        gen.add(CORE, [309], write=True)
+        text = guard_path.read_text(encoding="utf-8")
+        self.assertIn("len(POLICIES), 2)", text)
+        self.assertIn("if policy.enabled),\n            1,", text)
+        # strict-манифест и guard-счётчики согласованы.
+        policies = mdm.load_policy(manifest_path)
+        self.assertEqual(len(policies), 2)
+
+    def test_stale_count_assert_fails_validation_and_reverts(self) -> None:
+        gh = FakeGH()
+        manifest = manifest_text(channel_yaml("core-1", pr=1, enabled=False))
+        guard = (
+            guard_text({"core-1"}, set()).rstrip("\n")
+            + "\n        self.assertEqual(len(POLICIES), 999)\n"
+        )
+        manifest_path = self.write("manual-dev-channels.yml", manifest)
+        guard_path = self.write("test_guard.py", guard)
+        gen = cg.ChannelGen(
+            cg.ApiCache(gh),
+            cg.PolicyManifest(manifest_path),
+            cg.GuardTest(guard_path),
+        )
+        route_pr(gh, CORE, pull(309, head_ref="feat/pr-309"))
+        with self.assertRaises(cg.ChannelGenError) as ctx:
+            gen.add(CORE, [309], write=True)
+        self.assertIn("reverted", str(ctx.exception))
+        self.assertEqual(manifest_path.read_text(encoding="utf-8"), manifest)
+        self.assertEqual(guard_path.read_text(encoding="utf-8"), guard)
+
+    def test_no_github_write_calls_full_flow(self) -> None:
+        gh = FakeGH()
+        manifest = manifest_text(channel_yaml("core-1", pr=1, enabled=False))
+        manifest_path = self.write("manual-dev-channels.yml", manifest)
+        guard_path = self.write("test_guard.py", guard_text({"core-1"}, set()))
+        gen = cg.ChannelGen(
+            cg.ApiCache(gh),
+            cg.PolicyManifest(manifest_path),
+            cg.GuardTest(guard_path),
+        )
+        gh.route(f"/repos/{CORE}/pulls", Paginated([{"number": 309}]))
+        route_pr(gh, CORE, pull(309, head_ref="feat/pr-309"))
+        route_pr(
+            gh,
+            SELF,
+            pull(74, head_ref="feat/channel-gen-pr2"),
+            files=POLICY_FILES,
+        )
+        gen.scan([CORE], [309])
+        gen.check()
+        gen.add(CORE, [309], write=True)
+        # add записал файлы: чтобы следующая мутация не упёрлась в dirty-guard,
+        # фиксируем их как точку отсчёта.
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "after add")
+        gen.self_channel(74, write=True)
+        self.assertTrue(gh.calls)
+        self.assertEqual({method for method, _ in gh.calls}, {"get"})
+
+    def test_git_dirty_lines_fail_closed_outside_git(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "file.yml"
+            path.write_text("x\n", encoding="utf-8")
+            with self.assertRaises(cg.ChannelGenError) as ctx:
+                cg.git_dirty_lines([path])
+        self.assertIn("worktree", str(ctx.exception))
+
+    def test_git_dirty_lines_detects_modified_tracked_file(self) -> None:
+        path = self.write("tracked.yml", "one\n")
+        self.assertEqual(cg.git_dirty_lines([path]), [])
+        path.write_text("two\n", encoding="utf-8")
+        self.assertTrue(cg.git_dirty_lines([path]))
+
+    def test_verified_comment_update_preserves_foreign_comments(self) -> None:
+        manifest = manifest_text(
+            channel_yaml(
+                "core-1",
+                pr=1,
+                comments=(
+                    "wave note: keep;",
+                    f"Verified head {'a' * 40}; native test=success;",
+                    "owner reminder: keep me too",
+                ),
+            )
+        )
+        path = self.write("manual-dev-channels.yml", manifest)
+        before = cg.PolicyManifest(path)
+        new_comment = cg.wrap_comment_segments([f"Verified head {'b' * 40}"])
+        after_text = before.with_verified_comment("core-1", new_comment)
+        self.assertIn("wave note: keep;", after_text)
+        self.assertIn("owner reminder: keep me too", after_text)
+        self.assertIn(f"Verified head {'b' * 40}", after_text)
+        self.assertNotIn(f"Verified head {'a' * 40}", after_text)
+
+    def test_verified_comment_update_removes_wrapped_audit_lines(self) -> None:
+        audit = cg.wrap_comment_segments(
+            [f"Verified head {'a' * 60}", "native test=success", "x" * 200]
+        )
+        self.assertGreater(len(audit), 2)
+        comments = tuple(line[len("    # ") :] for line in audit)
+        manifest = manifest_text(channel_yaml("core-1", pr=1, comments=comments))
+        path = self.write("manual-dev-channels.yml", manifest)
+        before = cg.PolicyManifest(path)
+        new_comment = cg.wrap_comment_segments([f"Verified head {'b' * 40}"])
+        after_text = before.with_verified_comment("core-1", new_comment)
+        self.assertNotIn("x" * 50, after_text)
+        self.assertNotIn(f"Verified head {'a' * 60}", after_text)
+        self.assertIn(f"Verified head {'b' * 40}", after_text)
+        self.assertIn("    enabled: true", after_text)
+
+    def test_render_empty_allowed_paths_refuses(self) -> None:
+        common = dict(
+            channel_id="core-1",
+            enabled=True,
+            repository=CORE,
+            base_ref="main",
+            head_ref="feat/pr-1",
+            pr=1,
+            native_checks=("test",),
+            comment_lines=["    # Verified head abc"],
+        )
+        with self.assertRaises(cg.ChannelGenError):
+            cg.render_channel_block(**common, allowed_paths=[])
+        rendered = cg.render_channel_block(**common, allowed_paths=None)
+        self.assertIn("    allowed_paths: null", rendered)
 
 
 class RealManifestSmokeTest(unittest.TestCase):

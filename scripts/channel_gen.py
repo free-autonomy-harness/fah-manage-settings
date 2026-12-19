@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Read-only аудит и проверка manual-dev каналов (PR1).
+"""Аудит, проверка и генерация manual-dev каналов (PR2).
 
-Команды PR1:
+Команды PR1 (read-only, без изменений контракта):
 
 ``scan``
     Открытые PR инфраструктурных репо → кандидаты в каналы: точные
@@ -14,21 +14,44 @@
     native checks, backlog-маркеры, mergeable state.  ``--offline`` оставляет
     только статический анализ (схема, дубли, guard-множества).
 
-Скрипт никогда не пишет файлы и не делает мутирующих GitHub-запросов: только
-GET через ``scripts/gh.py::GitHub.get`` (проверяется тестом).  Мутирующие
-команды (``add``/``cleanup``/``self``) появятся в следующих PR; здесь они
-отвечают явной ошибкой «not in PR1».
+Команды PR2 (генерация; по умолчанию dry-run — unified diff, ``--write``
+применяет изменения):
+
+``add``
+    ``add --repo R --pr N [--pr M]...``: live re-GET PR (head, mergeable,
+    Files API, check-runs), точный отсортированный file-set → YAML-блок
+    §5.2 в конец манифеста + оба guard-множества (§5.4) + точечный
+    ``assertFalse`` → ``assertTrue``.  Идемпотентность: идентичный блок —
+    no-op; другой head/пути — отказ с diff.  Батч all-or-nothing.
+
+``self``
+    ``self --pr N [--branch B]``: self-канал policy-PR
+    ``fah-manage-settings-<N>`` с allowed_paths ровно из двух policy-файлов
+    и head_ref = ветка PR.  В выводе — напоминание про dispatch с
+    workflow-ref = ветка PR (для PR merger-кода — ``ref=main``).  Генератор
+    никогда не диспатчит.
+
+``cleanup`` остаётся в PR3 (lifecycle).
+
+GitHub-доступ только GET через ``scripts/gh.py::GitHub.get`` (проверяется
+тестом); никаких dispatch/записей в GitHub, токен не логируется.  После
+любой записи: ``load_policy`` + повторный парс guard + счётчики блоков/
+комментариев; любая ошибка → авто-revert из бэкапа и отказ (fail-closed).
 """
 from __future__ import annotations
 
 import argparse
+import bisect
+import datetime
+import difflib
 import json
 import os
 import re
+import subprocess
 import sys
 import urllib.parse
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any, Sequence
 
@@ -46,8 +69,14 @@ from manual_dev_merge import (  # noqa: E402
 
 OWNER = "free-autonomy-harness"
 CORE_REPO = f"{OWNER}/fah-core"
+SELF_REPO = f"{OWNER}/fah-manage-settings"
 DEFAULT_MANIFEST = ROOT / "manual-dev-channels.yml"
 DEFAULT_GUARD_TEST = ROOT / "tests" / "test_manual_dev_merge.py"
+
+# Self-канал policy-PR меняет ровно два файла (§3.5, I5).
+POLICY_PR_PATHS = ("manual-dev-channels.yml", "tests/test_manual_dev_merge.py")
+# Полная длина строки комментария аудита ≤ 100 символов (§5.2).
+AUDIT_LINE_LIMIT = 100
 
 ID_GUARD_TEST = "test_required_channels_and_frozen_policy_are_exact"
 ENABLED_GUARD_TEST = "test_enabled_channels_are_exactly_the_current_open_wave"
@@ -74,7 +103,13 @@ BLOCK_ID_RE = re.compile(r"^  ([^:#\s][^:#]*):\s*$")
 ENABLED_LINE_RE = re.compile(r"^    enabled:\s*(true|false)\s*$")
 BACKLOG_MARKER_RE = re.compile(r"#\s*enabled-on-merged:\s*(.*)$")
 VERIFIED_HEAD_RE = re.compile(r"Verified head\s+([0-9a-f]{7,40})")
-QUOTED_RE = re.compile(r'"([^"]+)"')
+# Аудит-комментарий — непрерывный run ``#``-строк от строки с ``Verified
+# head`` до ``enabled:``; на этих якорях run заканчивается (чужие
+# комментарии после аудита не затираются).
+AUDIT_RUN_STOP_RE = re.compile(r"#\s*(Disabled:|enabled-on-merged:)")
+# Сегменты аудит-комментария (§5.2) начинаются с этих префиксов; иначе
+# строка считается продолжением только при жёстком переносе (ровно budget).
+AUDIT_SEGMENT_PREFIXES = ("Verified head ", "native ", "mergeable_state=", "added ")
 LEGACY_REPO_PREFIX = "harness-"
 
 BLOCKED_MERGEABLE_STATES = frozenset({"dirty", "unknown"})
@@ -192,6 +227,35 @@ class CheckResult:
         }
 
 
+# ------------------------------------------------------------- add/self results
+@dataclass(frozen=True)
+class MutateAction:
+    """Одно действие add/self над каналом (или отказ с причиной)."""
+
+    action: str  # append | update-comment | noop | refused
+    channel: str
+    repo: str
+    pr: int
+    detail: str = ""
+
+
+@dataclass
+class MutateOutcome:
+    """Итог мутирующей команды: действия, diffs и (для self) напоминание."""
+
+    actions: list[MutateAction]
+    changed: bool
+    refused: bool
+    manifest_diff: str = ""
+    guard_diff: str = ""
+    notes: list[str] = None  # type: ignore[assignment]
+    reminder: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.notes is None:
+            self.notes = []
+
+
 # ------------------------------------------------------------------------- API
 class ApiCache:
     """Мемоизация GET на один запуск; мутирующих методов нет by design."""
@@ -297,6 +361,228 @@ def _pull_number(pr: dict[str, Any]) -> int:
     return number
 
 
+# -------------------------------------------------------- guard/manifest editing
+def balanced_groups(text: str, base: int = 0) -> list[tuple[int, int]]:
+    """Сбалансированные ``{...}``-группы с учётом строк и комментариев.
+
+    Возвращает абсолютные офсеты ``(open, close_exclusive)`` в порядке
+    появления.  Скобки внутри строк (включая triple-quoted) и комментариев
+    не участвуют в балансе: форматирование теста не должно ломать парсер
+    (§5.4, риск 3).
+    """
+    groups: list[tuple[int, int]] = []
+    depth = 0
+    start: int | None = None
+    index = 0
+    length = len(text)
+    while index < length:
+        char = text[index]
+        if char == "#":
+            newline = text.find("\n", index)
+            index = length if newline == -1 else newline + 1
+            continue
+        if char in "\"'":
+            if text[index : index + 3] == char * 3:
+                closing = text.find(char * 3, index + 3)
+                index = length if closing == -1 else closing + 3
+                continue
+            cursor = index + 1
+            while cursor < length:
+                if text[cursor] == "\\":
+                    cursor += 2
+                    continue
+                if text[cursor] == char or text[cursor] == "\n":
+                    break
+                cursor += 1
+            index = cursor + 1
+            continue
+        if char == "{":
+            if depth == 0:
+                start = index
+            depth += 1
+        elif char == "}" and depth > 0:
+            depth -= 1
+            if depth == 0 and start is not None:
+                groups.append((base + start, base + index + 1))
+                start = None
+        index += 1
+    return groups
+
+
+def wrap_comment_segments(segments: Sequence[str]) -> list[str]:
+    """Завернуть сегменты аудита в ``    # ...``-строки ≤ AUDIT_LINE_LIMIT.
+
+    Сегменты соединяются ``; ``; переполнение продолжается следующей
+    ``#``-строкой (§5.2), слишком длинный сегмент жёстко режется.
+    """
+    indent = "    # "
+    budget = AUDIT_LINE_LIMIT - len(indent)
+    lines: list[str] = []
+    current = ""
+    for raw in segments:
+        segment = " ".join(str(raw).split())
+        while len(segment) > budget:
+            lines.append(segment[:budget])
+            segment = segment[budget:]
+        if not segment:
+            continue
+        if not current:
+            current = segment
+        elif len(current) + 2 + len(segment) <= budget:
+            current = f"{current}; {segment}"
+        else:
+            lines.append(current)
+            current = segment
+    if current:
+        lines.append(current)
+    return [f"{indent}{line}" for line in lines]
+
+
+def audit_comment_lines(
+    *,
+    head_sha: str,
+    native_checks: Sequence[str],
+    native: dict[str, str],
+    mergeable_state: str,
+    repo: str,
+    pr: int,
+) -> list[str]:
+    """Комментарий аудита §5.2: дата, PR, exact head и напоминание про гейт."""
+    pairs = ",".join(f"{name}={native.get(name, 'missing')}" for name in native_checks)
+    today = datetime.date.today().isoformat()
+    return wrap_comment_segments(
+        [
+            f"Verified head {head_sha}",
+            f"native {pairs}",
+            f"mergeable_state={mergeable_state}",
+            f"added {today} for {repo}#{pr}",
+            "Verified head is audit only: the trusted merger re-checks the "
+            "live exact head before dispatch",
+        ]
+    )
+
+
+def render_channel_block(
+    *,
+    channel_id: str,
+    enabled: bool,
+    repository: str,
+    base_ref: str,
+    head_ref: str,
+    pr: int,
+    native_checks: Sequence[str],
+    allowed_paths: Sequence[str] | None,
+    comment_lines: Sequence[str],
+    issue: int | None = None,
+    issue_repo: str | None = None,
+) -> str:
+    """Golden-блок §5.2: 2-space indent, фиксированный порядок полей."""
+    lines = [f"  {channel_id}:"]
+    lines.extend(comment_lines)
+    lines.append(f"    enabled: {'true' if enabled else 'false'}")
+    lines.append(f"    repository: {repository}")
+    lines.append(f"    base_ref: {base_ref}")
+    lines.append(f"    head_ref: {head_ref}")
+    lines.append(f"    pr: {pr}")
+    lines.append(f"    native_checks: [{', '.join(native_checks)}]")
+    lines.append(f"    issue: {'null' if issue is None else issue}")
+    lines.append(f"    issue_repo: {'null' if issue_repo is None else issue_repo}")
+    if allowed_paths is None:
+        lines.append("    allowed_paths: null")
+    else:
+        if not allowed_paths:
+            raise ChannelGenError(
+                "allowed_paths пуст: strict schema принимает только непустой "
+                "список или null; пустой Files API = отказ (fail-closed)"
+            )
+        lines.append("    allowed_paths:")
+        lines.extend(f"      - {path}" for path in allowed_paths)
+    return "\n".join(lines)
+
+
+def unified_diff_text(old: str, new: str, label: str) -> str:
+    """Unified diff двух версий файла (для dry-run печати)."""
+    diff = difflib.unified_diff(
+        old.splitlines(),
+        new.splitlines(),
+        fromfile=f"a/{label}",
+        tofile=f"b/{label}",
+        lineterm="",
+    )
+    return "\n".join(diff)
+
+
+def check_added_whitespace(before: str, after: str, label: str) -> None:
+    """Локальный эквивалент ``git diff --check``: добавленные строки без
+    trailing whitespace/CR (fail-closed после записи)."""
+    added = Counter(after.splitlines()) - Counter(before.splitlines())
+    for line in sorted(added):
+        if line != line.rstrip() or "\r" in line:
+            raise ChannelGenError(
+                f"post-write validation: added line with trailing whitespace "
+                f"in {label}: {line!r}"
+            )
+
+
+def comment_line_count(text: str) -> int:
+    return sum(1 for line in text.splitlines() if line.lstrip().startswith("#"))
+
+
+def git_dirty_lines(paths: Sequence[Path]) -> list[str]:
+    """Строки ``git status --porcelain`` для файлов.
+
+    Проверка обязательна перед записью: вне git-репозитория или при сбое git
+    состояние файлов неизвестно, поэтому это отказ (fail-closed), а не «чисто».
+    """
+    resolved = [Path(path).resolve() for path in paths]
+    if not resolved:
+        return []
+    # Репозиторий определяется от каталога файлов, а не от cwd процесса:
+    # иначе чужая cwd даёт «outside repository» даже для файлов внутри git.
+    try:
+        common = Path(os.path.commonpath([path.parent for path in resolved]))
+    except ValueError as exc:  # разные диски и т.п.
+        raise ChannelGenError(
+            f"cannot verify worktree state (no common parent): {exc}"
+        ) from exc
+    try:
+        proc = subprocess.run(
+            ["git", "status", "--porcelain", "--", *[str(path) for path in resolved]],
+            cwd=str(common),
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise ChannelGenError(
+            f"cannot verify worktree state (git failed): {exc}"
+        ) from exc
+    if proc.returncode != 0:
+        reason = (proc.stderr or proc.stdout or "").strip().splitlines()
+        raise ChannelGenError(
+            "cannot verify worktree state (git status failed): "
+            + (reason[0] if reason else f"exit {proc.returncode}")
+        )
+    return [line for line in proc.stdout.splitlines() if line.strip()]
+
+
+def candidate_drift(first: Candidate, second: Candidate) -> str:
+    """Поле, изменившееся между двумя live-снимками (TOCTOU-защита)."""
+    for field in (
+        "head_ref",
+        "head_sha",
+        "base_ref",
+        "state",
+        "mergeable",
+        "mergeable_state",
+        "allowed_paths",
+        "native",
+    ):
+        if getattr(first, field) != getattr(second, field):
+            return field
+    return ""
+
+
 # ---------------------------------------------------------------- channel ids
 def channel_slug(repo: str) -> str:
     """``fah-core`` → ``core``; остальные репо — собственное имя."""
@@ -345,6 +631,16 @@ class PolicyManifest:
             raise ChannelGenError(f"cannot read manifest {self.path}: {exc}") from exc
         self.lines = self.text.splitlines()
         self.blocks = self._parse_blocks()
+
+    @classmethod
+    def from_text(cls, text: str, path: Path | str) -> "PolicyManifest":
+        """Манифест из готового текста (цепочки текстовых правок без записи)."""
+        obj = cls.__new__(cls)
+        obj.path = Path(path)
+        obj.text = text
+        obj.lines = text.splitlines()
+        obj.blocks = obj._parse_blocks()
+        return obj
 
     def _parse_blocks(self) -> list[ManifestBlock]:
         channels_line: int | None = None
@@ -416,10 +712,439 @@ class PolicyManifest:
                 return match.group(1)
         return None
 
+    # ------------------------------------------------------------ text edits
+    @staticmethod
+    def _joined(lines: list[str], *, trailing_newline: bool) -> str:
+        return "\n".join(lines) + ("\n" if trailing_newline else "")
+
+    def with_appended_block(self, block: str) -> str:
+        """Новый текст с блоком в конце ``channels:`` (перед EOF).
+
+        Гарантируется ровно одна пустая строка между последним блоком и
+        новым (§6.2); остальные байты не пересочиняются (I11).
+        """
+        text = self.text if self.text.endswith("\n") else self.text + "\n"
+        return text.rstrip("\n") + "\n\n" + block + "\n"
+
+    def with_appended_blocks(self, blocks: Sequence[str]) -> str:
+        if not blocks:
+            return self.text
+        return self.with_appended_block("\n\n".join(blocks))
+
+    @staticmethod
+    def _audit_run_end(lines: list[str], start: int, stop: int) -> int:
+        """Последняя строка аудит-комментария (включительно), начиная с start.
+
+        Продолжением считаются только жёстко перенесённые строки (предыдущая
+        ровно по бюджету §5.2) или строки, начинающиеся с известного сегмента
+        аудита.  Посторонний комментарий (например, заметка владельца после
+        аудита) завершает run и не удаляется.
+        """
+        budget = AUDIT_LINE_LIMIT - len("    # ")
+        end = start
+        previous = lines[start].lstrip()[1:].lstrip()
+        for index in range(start + 1, stop):
+            line = lines[index]
+            stripped = line.lstrip()
+            if not stripped.startswith("#") or AUDIT_RUN_STOP_RE.search(line):
+                break
+            content = stripped[1:].lstrip()
+            # Жёсткий перенос: предыдущая строка или сама текущая ровно по
+            # бюджету §5.2; иначе продолжаем только известный сегмент аудита.
+            if (
+                len(previous) != budget
+                and len(content) != budget
+                and not content.startswith(AUDIT_SEGMENT_PREFIXES)
+            ):
+                break
+            end = index
+            previous = content
+        return end
+
+    def with_verified_comment(
+        self, channel_id: str, comment_lines: Sequence[str]
+    ) -> str:
+        """Обновить только аудит-комментарий (``Verified head``) блока.
+
+        Аудит-комментарий — непрерывный run ``#``-строк от строки с
+        ``Verified head`` (включая строки-продолжения переполнения, §5.2) до
+        ``enabled:``/чужого якоря (``Disabled:``/``enabled-on-merged:``) или
+        постороннего комментария.  Прочие комментарии, порядок полей и
+        соседние блоки сохраняются байт-в-байт (§3.5, I6).  Нет строки
+        Verified head → вставка перед ``enabled:``.
+        """
+        block = self.block(channel_id)
+        if block is None:
+            raise ChannelGenError(f"channel {channel_id!r} not found in manifest")
+        lines = list(self.lines)
+        end = min(block.end, len(lines))
+        enabled_index: int | None = None
+        verified_start: int | None = None
+        for index in range(block.start, end):
+            if ENABLED_LINE_RE.match(lines[index]):
+                enabled_index = index
+                break
+            if verified_start is None and VERIFIED_HEAD_RE.search(lines[index]):
+                verified_start = index
+        if enabled_index is None:
+            raise ChannelGenError(
+                f"channel {channel_id!r}: enabled line not found; refusing to edit"
+            )
+        verified_end = verified_start
+        if verified_start is not None:
+            verified_end = self._audit_run_end(lines, verified_start, enabled_index)
+        inserted = False
+        out: list[str] = []
+        for index, line in enumerate(lines):
+            if verified_start is not None and verified_start < index <= verified_end:
+                continue  # старые строки аудита (включая продолжения)
+            if not inserted and verified_start is not None and index == verified_start:
+                out.extend(comment_lines)
+                inserted = True
+                continue
+            if not inserted and verified_start is None and index == enabled_index:
+                out.extend(comment_lines)
+                inserted = True
+            out.append(line)
+        if not inserted:  # pragma: no cover - verified/enabled всегда найдены
+            raise ChannelGenError(
+                f"channel {channel_id!r}: audit comment anchor lost; refusing to edit"
+            )
+        return self._joined(out, trailing_newline=self.text.endswith("\n"))
+
+    def with_head_ref(self, channel_id: str, head_ref: str) -> str:
+        """Заменить ровно строку ``head_ref:`` внутри блока (--update-branch)."""
+        block = self.block(channel_id)
+        if block is None:
+            raise ChannelGenError(f"channel {channel_id!r} not found in manifest")
+        lines = list(self.lines)
+        for index in range(block.start, min(block.end, len(lines))):
+            match = re.match(r"^(\s{4})head_ref:.*$", lines[index])
+            if match:
+                lines[index] = f"{match.group(1)}head_ref: {head_ref}"
+                return self._joined(lines, trailing_newline=self.text.endswith("\n"))
+        raise ChannelGenError(
+            f"channel {channel_id!r}: head_ref line not found; refusing to edit"
+        )
+
+
+def _duplicate_finding(
+    kind: str,
+    lenient: dict[str, dict[str, Any]],
+    ids: list[str],
+    detail: str,
+) -> Finding:
+    """Дубликат repo+PR / repo+head: error либо warning для superseded-записи.
+
+    ``policy_ref`` не может править существующие main-каналы, поэтому дрейф
+    файлового набора PR оставляет старую запись и требует новой. Merger
+    сравнивает ``allowed_paths`` с файлами PR точно: при разных наборах путей
+    одновременно сматчиться может максимум одна запись, это не двусмысленность
+    dispatch, а исторический дубль -- предупреждаем, а не блокируем CI.
+    """
+    path_sets: set[frozenset[str] | None] = set()
+    for channel_id in ids:
+        paths = lenient[channel_id].get("allowed_paths")
+        if isinstance(paths, list) and all(isinstance(p, str) for p in paths):
+            path_sets.add(frozenset(paths))
+        else:
+            path_sets.add(None)
+    if None in path_sets or len(path_sets) < len(ids):
+        return Finding(f"E-DUP-{kind}", ids[0], detail)
+    return Finding(
+        f"W-DUP-{kind}",
+        ids[0],
+        detail
+        + " (superseded record: allowed_paths differ; the merger matches the"
+        " exact PR file set, so at most one can match)",
+    )
+
+
+def duplicate_findings(manifest: PolicyManifest) -> list[Finding]:
+    """E-DUP-ID/PR/HEAD по сырому тексту манифеста (без live API).
+
+    ``E-DUP-ID``: повтор ключа (PyYAML молча оставляет последний).
+    ``E-DUP-PR``/``E-DUP-HEAD``: разные каналы на один repository+pr/head_ref;
+    при разных ``allowed_paths`` это исторический superseded-дубль -- W-DUP.
+    """
+    findings: list[Finding] = []
+    for channel_id, count in sorted(Counter(manifest.raw_ids()).items()):
+        if count > 1:
+            findings.append(
+                Finding(
+                    "E-DUP-ID",
+                    channel_id,
+                    f"channel key repeated {count} times in raw text "
+                    "(PyYAML keeps the last one)",
+                )
+            )
+    lenient = manifest.lenient_channels()
+    by_pr: dict[tuple[str, int], list[str]] = {}
+    by_head: dict[tuple[str, str], list[str]] = {}
+    for channel_id, raw in sorted(lenient.items()):
+        repo = raw.get("repository")
+        number = raw.get("pr")
+        head_ref = raw.get("head_ref")
+        if not isinstance(repo, str):
+            continue
+        if isinstance(number, int) and not isinstance(number, bool):
+            by_pr.setdefault((repo, number), []).append(channel_id)
+        if isinstance(head_ref, str) and head_ref:
+            by_head.setdefault((repo, head_ref), []).append(channel_id)
+    for (repo, number), ids in sorted(by_pr.items()):
+        if len(ids) > 1:
+            findings.append(
+                _duplicate_finding(
+                    "PR",
+                    lenient,
+                    ids,
+                    f"channels {', '.join(sorted(ids))} share "
+                    f"repository={repo} pr={number}",
+                )
+            )
+    for (repo, head_ref), ids in sorted(by_head.items()):
+        if len(ids) > 1:
+            findings.append(
+                _duplicate_finding(
+                    "HEAD",
+                    lenient,
+                    ids,
+                    f"channels {', '.join(sorted(ids))} share "
+                    f"repository={repo} head_ref={head_ref}",
+                )
+            )
+    return findings
+
 
 # ------------------------------------------------------------------ guard test
+def string_literals(text: str, base: int = 0) -> list[tuple[str, int, int]]:
+    """Строковые литералы вне комментариев: ``(content, start, end)``.
+
+    Одно- и многострочные (triple-quoted) строки; escape-последовательности
+    учитываются.  Комментарии целиком пропускаются: ``#``-хвост не даёт
+    ложных id (§5.4, парсер вместо догадки о формате).
+    """
+    out: list[tuple[str, int, int]] = []
+    index = 0
+    length = len(text)
+    while index < length:
+        char = text[index]
+        if char == "#":
+            newline = text.find("\n", index)
+            index = length if newline == -1 else newline + 1
+            continue
+        if char in "\"'":
+            if text[index : index + 3] == char * 3:
+                closing = text.find(char * 3, index + 3)
+                if closing == -1:
+                    break
+                out.append(
+                    (text[index + 3 : closing], base + index, base + closing + 3)
+                )
+                index = closing + 3
+                continue
+            cursor = index + 1
+            while cursor < length:
+                if text[cursor] == "\\":
+                    cursor += 2
+                    continue
+                if text[cursor] == char or text[cursor] == "\n":
+                    break
+                cursor += 1
+            if cursor < length and text[cursor] == char:
+                out.append(
+                    (text[index + 1 : cursor], base + index, base + cursor + 1)
+                )
+                index = cursor + 1
+            else:  # незакрытая строка: пропустить без падения
+                index = cursor + 1
+            continue
+        index += 1
+    return out
+
+
+def _expected_literal_span(text: str, name: str) -> tuple[int, int] | None:
+    """Span ожидаемого множества в тесте ``name``: якорь + баланс скобок (§5.4).
+
+    Ожидаемый литерал идёт после ``set(POLICIES)``/comprehension, поэтому из
+    групп с максимумом строковых литералов берётся единственная; tie двух
+    групп (неоднозначность) или отсутствие групп → None, файл не редактируется.
+    """
+    match = re.search(rf"^(\s*)def {re.escape(name)}\(", text, re.MULTILINE)
+    if not match:
+        return None
+    indent = match.group(1)
+    start = match.end()
+    following = re.search(
+        rf"^{indent}(?:def |class )", text[start:], re.MULTILINE
+    )
+    end = start + following.start() if following else len(text)
+    best: tuple[int, int] | None = None
+    best_ids = -1
+    ambiguous = False
+    for open_index, close_index in balanced_groups(text[start:end], base=start):
+        count = len(string_literals(text[open_index:close_index]))
+        if count > best_ids:
+            best = (open_index, close_index)
+            best_ids = count
+            ambiguous = False
+        elif count == best_ids:
+            if count > 0:
+                ambiguous = True
+            else:
+                # Tie пустых групп: ожидаемый литерал идёт после comprehension,
+                # поэтому last-wins (пустое множество остаётся редактируемым).
+                best = (open_index, close_index)
+    if ambiguous:
+        return None
+    return best
+
+
+def guard_add_id(text: str, test_name: str, new_id: str) -> str:
+    """Текст guard-теста с ``new_id`` в ожидаемом множестве ``test_name``.
+
+    Все существующие id отсортированы → вставка в отсортированную позицию,
+    иначе в конец литерала (§5.4).  Формат новой строки копирует отступ,
+    кавычки и запятую соседних строк.  Уже присутствует → текст без изменений.
+    """
+    span = _expected_literal_span(text, test_name)
+    if span is None:
+        raise ChannelGenError(
+            f"cannot locate expected-set literal in {test_name}; "
+            "guard file is left unchanged (fail-closed)"
+        )
+    open_index, close_index = span
+    inner = text[open_index + 1 : close_index]
+    matches = string_literals(inner)
+    ids = [content for content, _, _ in matches]
+    if new_id in ids:
+        return text
+    if "\n" not in inner:
+        if not matches:
+            # Пустой inline ``{}``: сплайс потерял бы закрывающую скобку и дал
+            # битый Python (``{"id")``); отказ до вставки (§5.4 п.5).
+            raise ChannelGenError(
+                "empty inline expected-set literal; refusing to edit "
+                "(guard file is left unchanged)"
+            )
+        # Inline-литерал вида {"a", "b"}: сплайс в одну строку.
+        spliced = _splice_inline_literal(inner, matches, new_id)
+        return text[: open_index + 1] + spliced + text[close_index:]
+    line_starts = [0] + [match.end() for match in re.finditer("\n", inner)]
+    id_lines: list[int] = []
+    seen: set[int] = set()
+    for _, literal_start, _ in matches:
+        line_index = bisect.bisect_right(line_starts, literal_start) - 1
+        if line_index not in seen:
+            seen.add(line_index)
+            id_lines.append(line_index)
+    if not ids:
+        # Пустой многострочный литерал: indent closing-строки + 4; пустые
+        # строки между ``{`` и закрывающей не сохраняются.
+        tail = inner[line_starts[-1] :] if line_starts else ""
+        indent = re.match(r"[ \t]*", tail).group(0) + "    "
+        new_line = f'{indent}"{new_id}",'
+        stripped_lead = inner.lstrip("\n")
+        skipped = len(inner) - len(stripped_lead)
+        inner = "\n" * min(skipped, 1) + new_line + "\n" + stripped_lead
+        return text[: open_index + 1] + inner + text[close_index:]
+    last_line = id_lines[-1]
+    last_end = (
+        line_starts[last_line + 1]
+        if last_line + 1 < len(line_starts)
+        else len(inner)
+    )
+    template = inner[line_starts[last_line] : last_end]
+    template_match = re.match(r"^([ \t]*)(['\"])", template)
+    if template_match:
+        indent, quote = template_match.group(1), template_match.group(2)
+    else:  # pragma: no cover - соседняя строка всегда цитирована
+        indent, quote = "                ", '"'
+    new_line = f"{indent}{quote}{new_id}{quote},"
+    if ids == sorted(ids):
+        target = next(
+            (
+                line_index
+                for existing_id, line_index in zip(ids, id_lines)
+                if existing_id > new_id
+            ),
+            None,
+        )
+        offset = (
+            line_starts[target] if target is not None else last_end
+        )
+    else:
+        offset = last_end
+    inner = inner[:offset] + new_line + "\n" + inner[offset:]
+    return text[: open_index + 1] + inner + text[close_index:]
+
+
+def _splice_inline_literal(
+    inner: str, matches: list[tuple[str, int, int]], new_id: str
+) -> str:
+    if not matches:
+        return f'"{new_id}"'
+    ids = [content for content, _, _ in matches]
+    if ids == sorted(ids):
+        for (_, start, _), existing_id in zip(matches, ids):
+            if existing_id > new_id:
+                return inner[:start] + f'"{new_id}", ' + inner[start:]
+    _, _, end = matches[-1]
+    if inner[end : end + 1] == ",":
+        return inner[: end + 1] + f' "{new_id}"' + inner[end + 1 :]
+    return inner[:end] + f', "{new_id}"' + inner[end :]
+
+
+ASSERT_LINE_RE = re.compile(
+    r"^([ \t]*(?:self\.)?)(assertTrue|assertFalse)"
+    r"(\(\s*POLICIES\s*\[\s*['\"]([^'\"]+)['\"]\s*\]\s*\.\s*enabled\s*\))",
+    re.MULTILINE,
+)
+
+# Счётчики рядом с guard-множествами (len(POLICIES) и enabled-sum):
+# при добавлении каналов они обязаны расти вместе с манифестом, иначе
+# guard-тест падает на native CI.
+LEN_POLICIES_ASSERT_RE = re.compile(r"(len\(POLICIES\)\s*,\s*)(\d+)")
+ENABLED_SUM_ASSERT_RE = re.compile(
+    r"(sum\(1\s+for\s+\w+\s+in\s+POLICIES\.values\(\)\s+if\s+\w+\.enabled\)\s*,\s*)(\d+)"
+)
+
+
+def guard_bump_counts(text: str, total_delta: int, enabled_delta: int) -> str:
+    """Поднять счётчики ``len(POLICIES)``/enabled-sum на дельту добавлений.
+
+    Нет соответствующих assert'ов → текст без изменений (фикстуры без
+    счётчиков легальны).
+    """
+
+    def _bump(pattern: re.Pattern[str], delta: int) -> str:
+        if delta == 0:
+            return text
+
+        def _sub(match: re.Match[str]) -> str:
+            return f"{match.group(1)}{int(match.group(2)) + delta}"
+
+        return pattern.sub(_sub, text)
+
+    text = _bump(LEN_POLICIES_ASSERT_RE, total_delta)
+    text = _bump(ENABLED_SUM_ASSERT_RE, enabled_delta)
+    return text
+
+
+def guard_set_assert(text: str, channel_id: str, enabled: bool) -> str:
+    """Точечный assert канала: ``assertFalse`` ↔ ``assertTrue`` (§5.4 п.6)."""
+    target = "assertTrue" if enabled else "assertFalse"
+
+    def _sub(match: re.Match[str]) -> str:
+        if match.group(4) != channel_id or match.group(2) == target:
+            return match.group(0)
+        return f"{match.group(1)}{target}{match.group(3)}"
+
+    return ASSERT_LINE_RE.sub(_sub, text)
+
+
 class GuardTest:
-    """Guard-множества из tests/test_manual_dev_merge.py (только чтение)."""
+    """Guard-множества из tests/test_manual_dev_merge.py (чтение + правки)."""
 
     def __init__(self, path: Path | str) -> None:
         self.path = Path(path)
@@ -432,51 +1157,31 @@ class GuardTest:
     def exists(self) -> bool:
         return self.text is not None
 
-    def _function_body(self, name: str) -> str | None:
+    def literal_ids(self, name: str) -> set[str] | None:
+        """Id из ожидаемого множества функции ``name`` (без AST-unparse)."""
         if self.text is None:
             return None
-        match = re.search(
-            rf"^(\s*)def {re.escape(name)}\(", self.text, re.MULTILINE
-        )
-        if not match:
-            return None
-        indent = match.group(1)
-        start = match.end()
-        following = re.search(
-            rf"^{indent}(?:def |class )", self.text[start:], re.MULTILINE
-        )
-        end = start + following.start() if following else len(self.text)
-        return self.text[start:end]
-
-    def literal_ids(self, name: str) -> set[str] | None:
-        """Id из самого большого ``{...}``-литерала функции (без AST-unparse)."""
-        body = self._function_body(name)
-        if body is None:
-            return None
-        # Комментарии не участвуют в балансе скобок и не дают ложных id.
-        body = "\n".join(line.split("#", 1)[0] for line in body.splitlines())
-        best: str | None = None
-        depth = 0
-        group_start: int | None = None
-        for index, char in enumerate(body):
-            if char == "{":
-                if depth == 0:
-                    group_start = index
-                depth += 1
-            elif char == "}" and depth > 0:
-                depth -= 1
-                if depth == 0 and group_start is not None:
-                    group = body[group_start : index + 1]
-                    if best is None or len(QUOTED_RE.findall(group)) > len(
-                        QUOTED_RE.findall(best)
-                    ):
-                        best = group
-                    group_start = None
-        if best is None:
+        span = _expected_literal_span(self.text, name)
+        if span is None:
             return None
         # Пустой литерал — легитимное значение (например, все каналы disabled):
         # set() != None и не должен превращаться в «cannot parse».
-        return set(QUOTED_RE.findall(best))
+        return {
+            content
+            for content, _, _ in string_literals(self.text[span[0] : span[1]])
+        }
+
+    def add_id(self, test_name: str, new_id: str) -> str:
+        """Новый текст файла с ``new_id`` в множестве ``test_name``."""
+        if self.text is None:
+            raise ChannelGenError(f"guard test missing: {self.path}")
+        return guard_add_id(self.text, test_name, new_id)
+
+    def set_assert(self, channel_id: str, enabled: bool) -> str:
+        """Новый текст файла с флипом точечного assert канала."""
+        if self.text is None:
+            raise ChannelGenError(f"guard test missing: {self.path}")
+        return guard_set_assert(self.text, channel_id, enabled)
 
 
 # ------------------------------------------------------------------ generator
@@ -688,52 +1393,10 @@ class ChannelGen:
             findings.append(Finding("E-SCHEMA", "-", str(exc)))
             policies = None
 
-        # E-DUP-ID: дубликат ключа в сыром тексте; PyYAML молча оставляет
-        # последний, поэтому load_policy его не увидит.
-        for channel_id, count in sorted(Counter(manifest.raw_ids()).items()):
-            if count > 1:
-                findings.append(
-                    Finding(
-                        "E-DUP-ID",
-                        channel_id,
-                        f"channel key repeated {count} times in raw text "
-                        "(PyYAML keeps the last one)",
-                    )
-                )
-
+        # E-DUP-ID/PR/HEAD по сырому тексту: PyYAML молча оставляет последний
+        # дубль ключа, поэтому load_policy их не увидит.
+        findings.extend(duplicate_findings(manifest))
         lenient = manifest.lenient_channels()
-        by_pr: dict[tuple[str, int], list[str]] = {}
-        by_head: dict[tuple[str, str], list[str]] = {}
-        for channel_id, raw in sorted(lenient.items()):
-            repo = raw.get("repository")
-            number = raw.get("pr")
-            head_ref = raw.get("head_ref")
-            if not isinstance(repo, str):
-                continue
-            if isinstance(number, int) and not isinstance(number, bool):
-                by_pr.setdefault((repo, number), []).append(channel_id)
-            if isinstance(head_ref, str) and head_ref:
-                by_head.setdefault((repo, head_ref), []).append(channel_id)
-        for (repo, number), ids in sorted(by_pr.items()):
-            if len(ids) > 1:
-                findings.append(
-                    Finding(
-                        "E-DUP-PR",
-                        ids[0],
-                        f"channels {', '.join(sorted(ids))} share "
-                        f"repository={repo} pr={number}",
-                    )
-                )
-        for (repo, head_ref), ids in sorted(by_head.items()):
-            if len(ids) > 1:
-                findings.append(
-                    Finding(
-                        "E-DUP-HEAD",
-                        ids[0],
-                        f"channels {', '.join(sorted(ids))} share "
-                        f"repository={repo} head_ref={head_ref}",
-                    )
-                )
 
         for channel_id, raw in sorted(lenient.items()):
             enabled = raw.get("enabled") is True
@@ -1043,6 +1706,831 @@ class ChannelGen:
                     )
         return findings
 
+    # -------------------------------------------------------------- add/self
+    def _fresh(self) -> "ChannelGen":
+        """Генератор с новым ApiCache: повторные live-GET без мемоизации."""
+        if self.api is None:
+            raise ChannelGenError("live re-GET требует GitHub API")
+        return ChannelGen(
+            ApiCache(self.api.gh),
+            self.manifest,
+            self.guard,
+            native_override=self.native_override,
+            channel_id_override=self.channel_id_override,
+        )
+
+    def _reload_local(self) -> None:
+        """Перечитать манифест/guard с диска: мутирующая команда обязана
+        видеть состояние после предыдущих записей (идемпотентность I9)."""
+        self.manifest = PolicyManifest(self.manifest.path)
+        if self.guard is not None:
+            self.guard = GuardTest(self.guard.path)
+
+    def _require_guard(self) -> GuardTest:
+        guard = self.guard
+        if guard is None or not guard.exists:
+            path = guard.path if guard is not None else DEFAULT_GUARD_TEST
+            raise ChannelGenError(
+                f"guard-тест не найден: {path}; add/self обязаны обновлять "
+                "guard-множества (I10)"
+            )
+        return guard
+
+    def _add_existing_action(
+        self, channel_id: str, raw: dict[str, Any], candidate: Candidate
+    ) -> tuple[str, str, list[str]]:
+        """Статус существующей записи для add: noop | refused (+ детали)."""
+        repo, number = candidate.repo, candidate.pr
+        owner = (raw.get("repository"), raw.get("pr"))
+        if owner != (repo, number):
+            # --channel-id может указать на запись чужого PR; молчаливый noop
+            # выдал бы «канал уже есть» за успех для нового PR (§3.3 п.2).
+            return (
+                "refused",
+                f"channel id {channel_id!r} is already used by "
+                f"{owner[0]}#{owner[1]}, not by {repo}#{number}; uniqueness of "
+                "the id across the manifest is required (manual decision)",
+                [],
+            )
+        if raw.get("enabled") is not True:
+            return (
+                "refused",
+                "channel exists as disabled audit record; re-enabling is a "
+                "policy decision (manual edit or policy-PR)",
+                [],
+            )
+        if raw.get("head_ref") != candidate.head_ref:
+            return (
+                "refused",
+                f"head_ref drift: manifest {raw.get('head_ref')!r} != live "
+                f"{candidate.head_ref!r}; manual decision required "
+                "(branch rename or new channel), not a silent rewrite",
+                [],
+            )
+        recorded = raw.get("allowed_paths")
+        if recorded is None or list(recorded) != list(candidate.allowed_paths):
+            return (
+                "refused",
+                "allowed_paths drift: manifest "
+                f"{sorted(recorded) if isinstance(recorded, list) else recorded!r} "
+                f"!= Files API {sorted(candidate.allowed_paths)}; refusing to "
+                "overwrite silently",
+                [],
+            )
+        notes: list[str] = []
+        verified = self.manifest.verified_head(channel_id)
+        if verified and candidate.head_sha and not candidate.head_sha.startswith(verified):
+            notes.append(
+                f"{channel_id}: live head advanced; audit comment is stale "
+                "(W-HEAD-SHA on check), record stays untouched"
+            )
+        return ("noop", "identical enabled record (idempotent)", notes)
+
+    def _apply_mutation(
+        self,
+        *,
+        manifest_text: str,
+        guard_text: str,
+        expected_enabled: dict[str, bool],
+        blocks_delta: int,
+        label: str,
+    ) -> None:
+        """Атомарная запись + post-write validation + авто-revert (§6.4)."""
+        manifest_path = self.manifest.path
+        guard_path = self.guard.path if self.guard is not None else DEFAULT_GUARD_TEST
+        targets: list[tuple[Path, str]] = [(manifest_path, manifest_text)]
+        if guard_text != (self.guard.text if self.guard else ""):
+            targets.append((guard_path, guard_text))
+        dirty = git_dirty_lines([path for path, _ in targets])
+        if dirty:
+            raise ChannelGenError(
+                "рабочее дерево содержит чужие правки целевых файлов "
+                f"({len(dirty)}); запись отменена"
+            )
+        before_manifest = manifest_path.read_text(encoding="utf-8")
+        before_guard = guard_path.read_text(encoding="utf-8")
+        backups = [(path, path.read_bytes()) for path, _ in targets]
+        try:
+            for path, text in targets:
+                tmp = path.with_name(path.name + ".channel-gen.tmp")
+                tmp.write_text(text, encoding="utf-8")
+                os.replace(tmp, path)
+
+            def _validate() -> None:
+                after = PolicyManifest(manifest_path)
+                policies = after.policies()  # strict load_policy
+                for channel_id, enabled in expected_enabled.items():
+                    policy = policies.get(channel_id)
+                    if policy is None:
+                        raise ChannelGenError(
+                            f"post-write validation: channel {channel_id!r} missing"
+                        )
+                    if policy.enabled != enabled:
+                        raise ChannelGenError(
+                            f"post-write validation: {channel_id!r} "
+                            f"enabled={policy.enabled}, expected {enabled}"
+                        )
+                guard_after = GuardTest(guard_path)
+                for test_name in (ID_GUARD_TEST, ENABLED_GUARD_TEST):
+                    ids = guard_after.literal_ids(test_name)
+                    if ids is None:
+                        raise ChannelGenError(
+                            f"post-write validation: cannot re-parse guard set "
+                            f"{test_name}"
+                        )
+                    for channel_id in expected_enabled:
+                        if channel_id not in ids:
+                            raise ChannelGenError(
+                                f"post-write validation: {channel_id!r} missing "
+                                f"from guard set {test_name}"
+                            )
+                if len(after.blocks) != len(self.manifest.blocks) + blocks_delta:
+                    raise ChannelGenError(
+                        "post-write validation: unexpected channel block count "
+                        f"({len(after.blocks)} != {len(self.manifest.blocks)} + {blocks_delta})"
+                    )
+                if comment_line_count(after.text) < comment_line_count(before_manifest):
+                    raise ChannelGenError(
+                        "post-write validation: manifest comment count decreased"
+                    )
+                if comment_line_count(guard_after.text or "") < comment_line_count(
+                    before_guard
+                ):
+                    raise ChannelGenError(
+                        "post-write validation: guard comment count decreased"
+                    )
+                check_added_whitespace(before_manifest, after.text, "manifest")
+                check_added_whitespace(
+                    before_guard, guard_after.text or "", "guard"
+                )
+                # Счётчики guard обязаны совпадать с манифестом (stale
+                # число = падение native CI после merge policy-PR).
+                strict_count = len(policies)
+                strict_enabled = sum(
+                    1 for policy in policies.values() if policy.enabled
+                )
+                for match in LEN_POLICIES_ASSERT_RE.finditer(guard_after.text or ""):
+                    if int(match.group(2)) != strict_count:
+                        raise ChannelGenError(
+                            "post-write validation: len(POLICIES) assert "
+                            f"{match.group(2)} != manifest channels {strict_count}"
+                        )
+                for match in ENABLED_SUM_ASSERT_RE.finditer(guard_after.text or ""):
+                    if int(match.group(2)) != strict_enabled:
+                        raise ChannelGenError(
+                            "post-write validation: enabled-sum assert "
+                            f"{match.group(2)} != manifest enabled {strict_enabled}"
+                        )
+                try:
+                    compile(guard_after.text or "", str(guard_path), "exec")
+                except SyntaxError as exc:
+                    raise ChannelGenError(
+                        f"post-write validation: guard does not compile: {exc}"
+                    ) from exc
+
+            _validate()
+        except Exception as exc:
+            for (path, _), (backup_path, data) in zip(targets, backups):
+                try:
+                    tmp = backup_path.with_name(backup_path.name + ".channel-gen.revert")
+                    tmp.write_bytes(data)
+                    os.replace(tmp, path)
+                except OSError:  # pragma: no cover - revert сам не должен падать
+                    pass
+            raise ChannelGenError(
+                f"{label}: write failed, files reverted from backup: {exc}"
+            ) from exc
+
+    def add(
+        self,
+        repo: str,
+        prs: Sequence[int],
+        *,
+        write: bool = False,
+        allow_reused_head_ref: bool = False,
+        issue: int | None = None,
+        issue_repo: str | None = None,
+    ) -> MutateOutcome:
+        """§3.3: live-блок канала + оба guard-множества, батч all-or-nothing."""
+        if self.api is None:
+            raise ChannelGenError("add требует live GitHub API")
+        if not prs:
+            raise ChannelGenError("add требует хотя бы один --pr")
+        self._reload_local()
+        guard = self._require_guard()
+        native_checks = self.native_for(repo)
+        by_pr, by_head, by_id = self._manifest_index()
+        # Снимок до батча: _preflight_toc классифицирует по манифесту на диске
+        # (индекс мутируется по ходу батча, см. ниже).
+        initial_index = (
+            dict(by_pr),
+            {key: list(value) for key, value in by_head.items()},
+            dict(by_id),
+        )
+        lenient = self.manifest.lenient_channels()
+        actions: list[MutateAction] = []
+        notes: list[str] = []
+        refused = False
+        fresh_blocks: list[tuple[str, Candidate]] = []
+        fresh_ids: set[str] = set()
+        for number in dict.fromkeys(prs):  # повтор --pr N не даёт N блоков
+            pr_data = get_pull(self.api, repo, number)
+            candidate = self._classify(
+                repo, pr_data, native_checks, by_pr, by_head, by_id
+            )
+            try:
+                channel_id = channel_id_for(
+                    repo, number, existing=by_id, override=self.channel_id_override
+                )
+            except ChannelGenError as exc:
+                refused = True
+                actions.append(
+                    MutateAction("refused", f"{channel_slug(repo)}-{number}", repo, number, str(exc))
+                )
+                continue
+            other = by_pr.get((repo, number))
+            if other is not None and other != channel_id:
+                refused = True
+                actions.append(
+                    MutateAction(
+                        "refused",
+                        channel_id,
+                        repo,
+                        number,
+                        f"channel {other!r} already covers {repo}#{number}",
+                    )
+                )
+                continue
+            existing_raw = lenient.get(channel_id)
+            if existing_raw is not None:
+                # Идемпотентность/drift существующей записи важнее вердикта
+                # scan (existing-PR с тем же head/paths = no-op, без rewrite).
+                action, detail, extra = self._add_existing_action(
+                    channel_id, existing_raw, candidate
+                )
+                actions.append(MutateAction(action, channel_id, repo, number, detail))
+                notes.extend(extra)
+                if action == "refused":
+                    refused = True
+                continue
+            holders = [
+                channel
+                for channel in by_head.get((repo, candidate.head_ref), [])
+                if by_id.get(channel, (repo, -1))[1] != number
+            ]
+            enabled_holders = [
+                channel
+                for channel in holders
+                if lenient.get(channel, {}).get("enabled") is True
+                or channel in fresh_ids
+            ]
+            reused_ok = bool(allow_reused_head_ref and holders and not enabled_holders)
+            if candidate.verdict == "duplicate-head" and reused_ok:
+                # --allow-reused-head-ref: head_ref занят только disabled
+                # audit-записями; осознанное исключение из duplicate-head.
+                candidate = replace(candidate, verdict="candidate", detail="")
+            if candidate.verdict != "candidate":
+                refused = True
+                detail = f"verdict={candidate.verdict} ({candidate.detail})"
+                if candidate.verdict == "duplicate-head" and holders:
+                    detail += (
+                        "; pass --allow-reused-head-ref only for disabled "
+                        "audit records"
+                    )
+                actions.append(
+                    MutateAction("refused", channel_id, repo, number, detail)
+                )
+                continue
+            if not candidate.allowed_paths:
+                refused = True
+                actions.append(
+                    MutateAction(
+                        "refused",
+                        channel_id,
+                        repo,
+                        number,
+                        "Files API returned no files: allowed_paths would be "
+                        "empty/null (unrestricted); refusing (fail-closed)",
+                    )
+                )
+                continue
+            if holders and not reused_ok:
+                refused = True
+                actions.append(
+                    MutateAction(
+                        "refused",
+                        channel_id,
+                        repo,
+                        number,
+                        f"head_ref {candidate.head_ref!r} already used by "
+                        f"{', '.join(sorted(holders))}"
+                        + (" (enabled record)" if enabled_holders else "")
+                        + "; pass --allow-reused-head-ref only for disabled "
+                        "audit records",
+                    )
+                )
+                continue
+            fresh_blocks.append((channel_id, candidate))
+            fresh_ids.add(channel_id)
+            # Индекс обновляется сразу: следующий PR батча видит этот блок,
+            # поэтому E-DUP-PR/HEAD не проскакивают в итоговый манифест.
+            by_pr[(repo, number)] = channel_id
+            by_head.setdefault((repo, candidate.head_ref), []).append(channel_id)
+            by_id[channel_id] = (repo, number)
+            actions.append(MutateAction("append", channel_id, repo, number, ""))
+        if refused:
+            return MutateOutcome(actions=actions, changed=False, refused=True)
+        if not fresh_blocks:
+            return MutateOutcome(
+                actions=actions, changed=False, refused=False, notes=notes
+            )
+        manifest_text = self.manifest.with_appended_blocks(
+            [
+                render_channel_block(
+                    channel_id=channel_id,
+                    enabled=True,
+                    repository=repo,
+                    base_ref="main",
+                    head_ref=candidate.head_ref,
+                    pr=candidate.pr,
+                    native_checks=candidate.native_checks,
+                    allowed_paths=candidate.allowed_paths,
+                    comment_lines=audit_comment_lines(
+                        head_sha=candidate.head_sha,
+                        native_checks=candidate.native_checks,
+                        native=candidate.native,
+                        mergeable_state=candidate.mergeable_state,
+                        repo=repo,
+                        pr=candidate.pr,
+                    ),
+                    issue=issue,
+                    issue_repo=issue_repo,
+                )
+                for channel_id, candidate in fresh_blocks
+            ]
+        )
+        self._assert_fresh_blocks_unique(manifest_text, fresh_blocks)
+        guard_text = guard.text or ""
+        for channel_id, _ in fresh_blocks:
+            guard_text = guard_add_id(guard_text, ID_GUARD_TEST, channel_id)
+            guard_text = guard_add_id(guard_text, ENABLED_GUARD_TEST, channel_id)
+            guard_text = guard_set_assert(guard_text, channel_id, True)
+        guard_text = guard_bump_counts(
+            guard_text, len(fresh_blocks), len(fresh_blocks)
+        )
+        manifest_diff = unified_diff_text(
+            self.manifest.text, manifest_text, self.manifest.path.name
+        )
+        guard_diff = (
+            unified_diff_text(guard.text or "", guard_text, guard.path.name)
+            if guard_text != (guard.text or "")
+            else ""
+        )
+        if write:
+            self._preflight_toc(
+                repo,
+                fresh_blocks,
+                native_checks,
+                *initial_index,
+                allow_reused_head_ref=allow_reused_head_ref,
+            )
+            self._apply_mutation(
+                manifest_text=manifest_text,
+                guard_text=guard_text,
+                expected_enabled={channel_id: True for channel_id, _ in fresh_blocks},
+                blocks_delta=len(fresh_blocks),
+                label="add",
+            )
+        return MutateOutcome(
+            actions=actions,
+            changed=True,
+            refused=False,
+            manifest_diff=manifest_diff,
+            guard_diff=guard_diff,
+            notes=notes,
+        )
+
+    def _assert_fresh_blocks_unique(
+        self, manifest_text: str, fresh_blocks: Sequence[tuple[str, Candidate]]
+    ) -> None:
+        """Финальный fail-closed: fresh-блоки не дублируют id/repo+PR/head_ref.
+
+        Проверка идёт по итоговому тексту манифеста (E-DUP-ID/PR/HEAD из
+        ``duplicate_findings``), а не только по индексу до батча.  Совпадение
+        fresh-канала с уже существующей disabled audit-записью по head_ref
+        легально только как явный ``--allow-reused-head-ref`` (там в группе
+        один fresh id) и здесь не блокируется.
+        """
+        final = PolicyManifest.from_text(manifest_text, self.manifest.path)
+        final_lenient = final.lenient_channels()
+        raw_counts = Counter(final.raw_ids())
+        by_pr: dict[tuple[str, int], list[str]] = {}
+        by_head: dict[tuple[str, str], list[str]] = {}
+        for channel_id, raw in final_lenient.items():
+            repo = raw.get("repository")
+            number = raw.get("pr")
+            head_ref = raw.get("head_ref")
+            if not isinstance(repo, str):
+                continue
+            if isinstance(number, int) and not isinstance(number, bool):
+                by_pr.setdefault((repo, number), []).append(channel_id)
+            if isinstance(head_ref, str) and head_ref:
+                by_head.setdefault((repo, head_ref), []).append(channel_id)
+        fresh_ids = {channel_id for channel_id, _ in fresh_blocks}
+        problems: list[str] = []
+        for channel_id, candidate in fresh_blocks:
+            if raw_counts[channel_id] > 1:
+                problems.append(
+                    f"E-DUP-ID {channel_id} repeated {raw_counts[channel_id]} times"
+                )
+            pr_group = by_pr.get((candidate.repo, candidate.pr), [])
+            head_group = by_head.get((candidate.repo, candidate.head_ref), [])
+            for code, group in (("E-DUP-PR", pr_group), ("E-DUP-HEAD", head_group)):
+                if len(group) > 1 and len(set(group) & fresh_ids) > 1:
+                    problems.append(
+                        f"{code} {channel_id}: {', '.join(sorted(group))}"
+                    )
+        if problems:
+            raise ChannelGenError(
+                "итоговый манифест содержал бы дубликаты каналов: "
+                + "; ".join(problems)
+            )
+
+    def _preflight_toc(
+        self,
+        repo: str,
+        blocks: Sequence[tuple[str, Candidate]],
+        native_checks: Sequence[str],
+        by_pr: dict[tuple[str, int], str],
+        by_head: dict[tuple[str, str], list[str]],
+        by_id: dict[str, tuple[str, int]],
+        *,
+        allow_reused_head_ref: bool = False,
+    ) -> None:
+        """Повторный live-GET перед записью: drift → отказ (TOCTOU, §3.1)."""
+        fresh = self._fresh()
+        lenient = fresh.manifest.lenient_channels()
+        for _, candidate in blocks:
+            pr_data = get_pull(fresh.api, repo, candidate.pr)
+            again = fresh._classify(repo, pr_data, native_checks, by_pr, by_head, by_id)
+            verdict = again.verdict
+            if verdict == "duplicate-head" and allow_reused_head_ref:
+                holders = [
+                    channel
+                    for channel in by_head.get((repo, again.head_ref), [])
+                    if by_id.get(channel, (repo, -1))[1] != again.pr
+                ]
+                if holders and all(
+                    lenient.get(channel, {}).get("enabled") is not True
+                    for channel in holders
+                ):
+                    verdict = "candidate"
+            if verdict != "candidate":
+                raise ChannelGenError(
+                    f"TOCTOU: {repo}#{candidate.pr} verdict changed to "
+                    f"{again.verdict} before write; nothing written"
+                )
+            field = candidate_drift(candidate, again)
+            if field:
+                raise ChannelGenError(
+                    f"TOCTOU: {repo}#{candidate.pr} {field} changed during run; "
+                    "nothing written (re-run add on the fresh state)"
+                )
+
+    def self_channel(
+        self,
+        pr: int,
+        *,
+        branch: str | None = None,
+        update_branch: bool = False,
+        write: bool = False,
+    ) -> MutateOutcome:
+        """§3.5: self-канал policy-PR fah-manage-settings-<pr> (генератор не диспатчит)."""
+        if self.api is None:
+            raise ChannelGenError("self требует live GitHub API")
+        self._reload_local()
+        guard = self._require_guard()
+        repo = SELF_REPO
+        native_checks = self.native_for(repo)
+        channel_id = f"fah-manage-settings-{pr}"
+        pr_data = get_pull(self.api, repo, pr)
+        state = str(pr_data.get("state") or "")
+        head = pr_data.get("head") if isinstance(pr_data.get("head"), dict) else {}
+        base = pr_data.get("base") if isinstance(pr_data.get("base"), dict) else {}
+        live_head_ref = str(head.get("ref") or "")
+        live_head_sha = str(head.get("sha") or "")
+        live_base_ref = str(base.get("ref") or "")
+        if branch is not None and branch != live_head_ref:
+            return MutateOutcome(
+                actions=[
+                    MutateAction(
+                        "refused",
+                        channel_id,
+                        repo,
+                        pr,
+                        f"live head.ref={live_head_ref!r} != --branch {branch!r}",
+                    )
+                ],
+                changed=False,
+                refused=True,
+            )
+        if state != "open":
+            return MutateOutcome(
+                actions=[
+                    MutateAction(
+                        "refused",
+                        channel_id,
+                        repo,
+                        pr,
+                        f"PR state={state or 'missing'}; self is for open policy-PRs",
+                    )
+                ],
+                changed=False,
+                refused=True,
+            )
+        if live_base_ref != "main":
+            return MutateOutcome(
+                actions=[
+                    MutateAction(
+                        "refused",
+                        channel_id,
+                        repo,
+                        pr,
+                        f"base={live_base_ref!r}; self is for base main "
+                        "(stacked PR needs retarget first)",
+                    )
+                ],
+                changed=False,
+                refused=True,
+            )
+        files = list_pull_files(self.api, repo, pr)
+        if files != list(POLICY_PR_PATHS):
+            return MutateOutcome(
+                actions=[
+                    MutateAction(
+                        "refused",
+                        channel_id,
+                        repo,
+                        pr,
+                        "Files API != exactly the two policy files "
+                        f"{sorted(POLICY_PR_PATHS)}: got {files}; not a pure "
+                        "policy-PR (merger-code channels are handled manually, "
+                        "CHANNEL_AUTOGEN_SPEC §8.4)",
+                    )
+                ],
+                changed=False,
+                refused=True,
+            )
+        checks = (
+            latest_checks(list_check_runs(self.api, repo, live_head_sha))
+            if live_head_sha
+            else {}
+        )
+        native = {name: check_status(checks.get(name)) for name in native_checks}
+        mergeable_state = str(pr_data.get("mergeable_state") or "unknown")
+        lenient = self.manifest.lenient_channels()
+        existing_raw = lenient.get(channel_id)
+        notes: list[str] = []
+        update_head_ref = False
+        # Дубликаты по ВСЕМ каналам, не только по совпадению id: второй канал
+        # на тот же repo+PR или head_ref ломает манифест (E-DUP-PR/HEAD).
+        other_pr = [
+            other
+            for other, raw in lenient.items()
+            if other != channel_id
+            and raw.get("repository") == repo
+            and isinstance(raw.get("pr"), int)
+            and not isinstance(raw.get("pr"), bool)
+            and raw.get("pr") == pr
+        ]
+        if other_pr:
+            return MutateOutcome(
+                actions=[
+                    MutateAction(
+                        "refused",
+                        channel_id,
+                        repo,
+                        pr,
+                        f"channel(s) {', '.join(sorted(other_pr))} already "
+                        f"cover {repo}#{pr}",
+                    )
+                ],
+                changed=False,
+                refused=True,
+            )
+        other_head = [
+            other
+            for other, raw in lenient.items()
+            if other != channel_id
+            and raw.get("repository") == repo
+            and raw.get("head_ref") == live_head_ref
+        ]
+        if other_head:
+            return MutateOutcome(
+                actions=[
+                    MutateAction(
+                        "refused",
+                        channel_id,
+                        repo,
+                        pr,
+                        f"head_ref {live_head_ref!r} already used by "
+                        f"{', '.join(sorted(other_head))}",
+                    )
+                ],
+                changed=False,
+                refused=True,
+            )
+        if existing_raw is not None:
+            if (
+                existing_raw.get("repository") != repo
+                or existing_raw.get("pr") != pr
+            ):
+                return MutateOutcome(
+                    actions=[
+                        MutateAction(
+                            "refused",
+                            channel_id,
+                            repo,
+                            pr,
+                            "channel id already used by another "
+                            f"(repository, pr) record: {existing_raw.get('repository')}"
+                            f"#{existing_raw.get('pr')}",
+                        )
+                    ],
+                    changed=False,
+                    refused=True,
+                )
+            recorded_head_ref = existing_raw.get("head_ref")
+            recorded_paths = existing_raw.get("allowed_paths")
+            if recorded_head_ref != live_head_ref:
+                if not update_branch:
+                    return MutateOutcome(
+                        actions=[
+                            MutateAction(
+                                "refused",
+                                channel_id,
+                                repo,
+                                pr,
+                                f"head_ref drift: manifest {recorded_head_ref!r} "
+                                f"!= live {live_head_ref!r}; the channel is bound "
+                                "to the PR branch, pass --update-branch for an "
+                                "explicit rebind",
+                            )
+                        ],
+                        changed=False,
+                        refused=True,
+                    )
+                update_head_ref = True
+            if recorded_paths is None or list(recorded_paths) != list(
+                POLICY_PR_PATHS
+            ):
+                recorded = (
+                    "null" if recorded_paths is None else sorted(recorded_paths)
+                )
+                return MutateOutcome(
+                    actions=[
+                        MutateAction(
+                            "refused",
+                            channel_id,
+                            repo,
+                            pr,
+                            "allowed_paths drift: manifest "
+                            f"{recorded} != {sorted(POLICY_PR_PATHS)}",
+                        )
+                    ],
+                    changed=False,
+                    refused=True,
+                )
+            if existing_raw.get("enabled") is not True:
+                return MutateOutcome(
+                    actions=[
+                        MutateAction(
+                            "refused",
+                            channel_id,
+                            repo,
+                            pr,
+                            "channel exists as disabled audit record; "
+                            "re-enabling is a policy decision",
+                        )
+                    ],
+                    changed=False,
+                    refused=True,
+                )
+        comment_lines = audit_comment_lines(
+            head_sha=live_head_sha,
+            native_checks=native_checks,
+            native=native,
+            mergeable_state=mergeable_state,
+            repo=repo,
+            pr=pr,
+        )
+        expected_enabled = {channel_id: True}
+        blocks_delta = 0
+        if existing_raw is not None:
+            manifest_text = self.manifest.with_verified_comment(
+                channel_id, comment_lines
+            )
+            if update_head_ref:
+                # Сначала комментарий, затем rebinding ветки: правки на
+                # промежуточном тексте, соседние блоки не затрагиваются.
+                stepped = PolicyManifest.from_text(manifest_text, self.manifest.path)
+                manifest_text = stepped.with_head_ref(channel_id, live_head_ref)
+            action = "update-comment"
+        else:
+            block = render_channel_block(
+                channel_id=channel_id,
+                enabled=True,
+                repository=repo,
+                base_ref="main",
+                head_ref=live_head_ref,
+                pr=pr,
+                native_checks=native_checks,
+                allowed_paths=list(POLICY_PR_PATHS),
+                comment_lines=comment_lines,
+            )
+            manifest_text = self.manifest.with_appended_block(block)
+            blocks_delta = 1
+            action = "append"
+        guard_text = guard.text or ""
+        guard_text = guard_add_id(guard_text, ID_GUARD_TEST, channel_id)
+        guard_text = guard_add_id(guard_text, ENABLED_GUARD_TEST, channel_id)
+        guard_text = guard_set_assert(guard_text, channel_id, True)
+        guard_text = guard_bump_counts(guard_text, blocks_delta, blocks_delta)
+        manifest_diff = unified_diff_text(
+            self.manifest.text, manifest_text, self.manifest.path.name
+        )
+        guard_diff = (
+            unified_diff_text(guard.text or "", guard_text, guard.path.name)
+            if guard_text != (guard.text or "")
+            else ""
+        )
+        changed = manifest_text != self.manifest.text or guard_text != (
+            guard.text or ""
+        )
+        reminder = (
+            "dispatch (policy/self-PR): gh workflow run manual-dev-merge.yml "
+            f"--ref {live_head_ref} -f channel_id={channel_id} "
+            f"-f expected_head_sha={live_head_sha}; для PR, меняющих merger-код, "
+            "--ref main (L2 §1.4); генератор не диспатчит"
+        )
+        if not changed:
+            # Идемпотентность: свежий комментарий и guard уже на месте.
+            return MutateOutcome(
+                actions=[
+                    MutateAction("noop", channel_id, repo, pr, "already up to date")
+                ],
+                changed=False,
+                refused=False,
+                notes=notes,
+                reminder=reminder,
+            )
+        if write:
+            self._self_toc(
+                pr,
+                live_state=(state, live_base_ref, live_head_ref, live_head_sha, files),
+            )
+            self._apply_mutation(
+                manifest_text=manifest_text,
+                guard_text=guard_text,
+                expected_enabled=expected_enabled,
+                blocks_delta=blocks_delta,
+                label="self",
+            )
+        return MutateOutcome(
+            actions=[MutateAction(action, channel_id, repo, pr, "")],
+            changed=True,
+            refused=False,
+            manifest_diff=manifest_diff,
+            guard_diff=guard_diff,
+            notes=notes,
+            reminder=reminder,
+        )
+
+    def _self_toc(
+        self,
+        pr: int,
+        *,
+        live_state: tuple[str, str, str, str, list[str]],
+    ) -> None:
+        """Повторный live-GET PR перед записью self-канала (TOCTOU)."""
+        state, base_ref, head_ref, head_sha, files = live_state
+        fresh = self._fresh()
+        pr_data = get_pull(fresh.api, SELF_REPO, pr)
+        head = pr_data.get("head") if isinstance(pr_data.get("head"), dict) else {}
+        base = pr_data.get("base") if isinstance(pr_data.get("base"), dict) else {}
+        again = (
+            str(pr_data.get("state") or ""),
+            str(base.get("ref") or ""),
+            str(head.get("ref") or ""),
+            str(head.get("sha") or ""),
+            list_pull_files(fresh.api, SELF_REPO, pr),
+        )
+        if again != live_state:
+            raise ChannelGenError(
+                f"TOCTOU: fah-manage-settings#{pr} changed during run "
+                f"(state/base/head/files); nothing written (re-run self)"
+            )
+
 
 # --------------------------------------------------------------------- output
 SCAN_COLUMNS = ("channel", "pr", "head", "native", "files", "state", "verdict")
@@ -1095,7 +2583,8 @@ def format_check(result: CheckResult) -> str:
 # ----------------------------------------------------------------------- main
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Read-only аудит/проверка manual-dev каналов (PR1: scan/check)."
+        description="Аудит/проверка/генерация manual-dev каналов "
+        "(PR2: scan/check/add/self)."
     )
     parser.add_argument(
         "command", choices=("scan", "check", "add", "cleanup", "self")
@@ -1107,6 +2596,25 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--pr", action="append", type=int, default=[], help="номер PR (repeatable)"
+    )
+    parser.add_argument(
+        "--branch", default=None, help="self: ожидаемая ветка PR (default: live head.ref)"
+    )
+    parser.add_argument(
+        "--update-branch",
+        dest="update_branch",
+        action="store_true",
+        help="self: явно перебиндить head_ref на live ветку при переименовании",
+    )
+    parser.add_argument(
+        "--allow-reused-head-ref",
+        dest="allow_reused_head_ref",
+        action="store_true",
+        help="add: head_ref-коллизия с disabled записью (аудит-комментарий)",
+    )
+    parser.add_argument("--issue", type=int, default=None, help="add: issue контекст")
+    parser.add_argument(
+        "--issue-repo", dest="issue_repo", default=None, help="add: репо issue"
     )
     parser.add_argument("--json", action="store_true", help="машиночитаемый вывод")
     parser.add_argument(
@@ -1134,7 +2642,9 @@ def build_parser() -> argparse.ArgumentParser:
         "--channel-id", default=None, help="override channel id (коллизии)"
     )
     parser.add_argument(
-        "--write", action="store_true", help="не поддерживается в PR1 (read-only)"
+        "--write",
+        action="store_true",
+        help="применить изменения (add/self); по умолчанию dry-run: unified diff",
     )
     parser.add_argument(
         "--dry-run", action="store_true", help="поведение по умолчанию; no-op"
@@ -1154,15 +2664,100 @@ def _make_gh() -> GitHub:
     return GitHub(token=token)
 
 
+def report_mutation(
+    outcome: MutateOutcome, *, command: str, json_output: bool, write: bool
+) -> int:
+    """Печать итога add/self; exit 1 при отказе, иначе 0."""
+    if json_output:
+        payload = {
+            "command": command,
+            "write": write,
+            "changed": outcome.changed,
+            "refused": outcome.refused,
+            "actions": [asdict(action) for action in outcome.actions],
+            "notes": list(outcome.notes),
+        }
+        if outcome.reminder:
+            payload["reminder"] = outcome.reminder
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+    else:
+        for action in outcome.actions:
+            line = f"{action.action}: {action.channel} ({action.repo}#{action.pr})"
+            if action.detail:
+                line += f": {action.detail}"
+            print(line)
+        for note in outcome.notes:
+            print(f"note: {note}")
+        if outcome.manifest_diff:
+            print(outcome.manifest_diff)
+        if outcome.guard_diff:
+            print(outcome.guard_diff)
+        if outcome.reminder:
+            print(outcome.reminder)
+        if outcome.refused:
+            print("refused: no files written", file=sys.stderr)
+        elif not outcome.changed:
+            print("no changes")
+        elif not write:
+            print("dry-run: no files written (pass --write to apply)")
+    return 1 if outcome.refused else 0
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
-        if args.command in ("add", "cleanup", "self"):
+        if args.command == "cleanup":
             raise ChannelGenError(
-                f"{args.command!r} is not in PR1 (read-only MVP: scan/check)"
+                "'cleanup' is not implemented yet (planned for PR3: lifecycle)"
             )
         manifest = PolicyManifest(args.manifest)
         guard = GuardTest(args.guard_test)
+
+        if args.command in ("add", "self"):
+            if args.offline:
+                raise ChannelGenError(
+                    f"{args.command} требует live GitHub API (--offline не поддерживается)"
+                )
+            if args.write and args.dry_run:
+                raise ChannelGenError("--write и --dry-run взаимоисключающие")
+            generator = ChannelGen(
+                ApiCache(_make_gh()),
+                manifest,
+                guard,
+                native_override=args.native_check,
+                channel_id_override=args.channel_id,
+            )
+            if args.command == "add":
+                if len(args.repo) != 1:
+                    raise ChannelGenError(
+                        "add требует ровно один --repo (батч — по --pr)"
+                    )
+                if not args.pr:
+                    raise ChannelGenError("add требует хотя бы один --pr")
+                if bool(args.issue) != bool(args.issue_repo):
+                    raise ChannelGenError(
+                        "--issue и --issue-repo должны быть заданы вместе"
+                    )
+                outcome = generator.add(
+                    args.repo[0],
+                    args.pr,
+                    write=args.write,
+                    allow_reused_head_ref=args.allow_reused_head_ref,
+                    issue=args.issue,
+                    issue_repo=args.issue_repo,
+                )
+            else:
+                if len(args.pr) != 1:
+                    raise ChannelGenError("self требует ровно один --pr")
+                outcome = generator.self_channel(
+                    args.pr[0],
+                    branch=args.branch,
+                    update_branch=args.update_branch,
+                    write=args.write,
+                )
+            return report_mutation(
+                outcome, command=args.command, json_output=args.json, write=args.write
+            )
 
         if args.command == "scan":
             if args.write or args.dry_run:
