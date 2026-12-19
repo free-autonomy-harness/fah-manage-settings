@@ -849,7 +849,7 @@ def _duplicate_finding(
             path_sets.add(frozenset(paths))
         else:
             path_sets.add(None)
-    if None in path_sets or len(path_sets) <= 1:
+    if None in path_sets or len(path_sets) < len(ids):
         return Finding(f"E-DUP-{kind}", ids[0], detail)
     return Finding(
         f"W-DUP-{kind}",

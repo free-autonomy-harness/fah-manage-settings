@@ -523,6 +523,24 @@ class CheckStaticTest(ChannelGenCase):
         self.assertNotIn("W-DUP-PR", codes)
         self.assertNotIn("W-DUP-HEAD", codes)
 
+    def test_check_partial_path_duplicate_is_error(self) -> None:
+        # Наборы путей должны быть попарно различны, а не просто содержать
+        # >= 2 разных: при A, A, B две записи с A неразличимы для merger'а.
+        blocks = (
+            channel_yaml("core-1", pr=7, head_ref="feat/one", paths=["a.py"]),
+            channel_yaml("core-2", pr=7, head_ref="feat/two", paths=["a.py"]),
+            channel_yaml("core-3", pr=7, head_ref="feat/three", paths=["b.py"]),
+        )
+        ids = {"core-1", "core-2", "core-3"}
+        gen = self.generator(
+            FakeGH(),
+            manifest=manifest_text(*blocks),
+            guard=guard_text(ids, ids),
+        )
+        codes = [finding.code for finding in gen.check(offline=True).findings]
+        self.assertIn("E-DUP-PR", codes)
+        self.assertNotIn("W-DUP-PR", codes)
+
     def test_check_reports_guard_mismatch(self) -> None:
         manifest = manifest_text(
             channel_yaml("core-1", pr=1),
