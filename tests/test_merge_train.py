@@ -797,6 +797,29 @@ class SkipTest(MergeTrainTestCase):
         self.assertFalse(decision.dispatch)
         self.assertIn("лимит", decision.reason)
 
+    def test_unattributed_history_run_is_logged(self) -> None:
+        # Run без result-artifact не связывается с expected_head_sha:
+        # идемпотентность не должна молчать об этом -- warning в stderr.
+        policy = channel()
+        self.setup_channel(policy)
+        self.set_runs(
+            [
+                {
+                    "id": 777,
+                    "status": "completed",
+                    "conclusion": "failure",
+                    "event": "workflow_dispatch",
+                }
+            ]
+        )
+        manifest = self.write_manifest(policy)
+        code, _, stderr = self.run_cli(
+            self.base_argv(manifest) + ["--dry-run"]
+        )
+        self.assertEqual(code, 0)
+        self.assertIn("WARNING runs без result-artifact", stderr)
+        self.assertIn("777", stderr)
+
     def test_paused_harness_is_skipped(self) -> None:
         policy = channel()
         self.setup_channel(policy)

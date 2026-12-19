@@ -1601,6 +1601,16 @@ def run_train(
     history = RunHistory(
         gh, args.repo, history_runs, limit=args.run_history
     )
+    # Прогрев индекса: несвязываемые runs (нет/истёк result-artifact) --
+    # не молчаливая дыра идемпотентности, а явный warning в логе.
+    history.for_sha("")
+    if history.unattributed:
+        shown = ", ".join(str(run_id) for run_id in history.unattributed[:10])
+        print(
+            "merge_train: WARNING runs без result-artifact (не связаны с "
+            f"expected_head_sha): {shown}",
+            file=sys.stderr,
+        )
 
     channel_ids = sorted(channels)
     if args.limit > 0:
