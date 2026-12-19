@@ -6587,12 +6587,13 @@ channels:
 
   fah-core-361:
     # Deferred from wave 31 after meta-review reject. Verified head
-    # ab5bc15e1178b9cd09903dcb48ff2cbc216ca886; native test=success; live
-    # pulls/361/files == allowed_paths (2 paths). Independent Savant review on
-    # this exact head: progress_check adds one finished/stage consistency rule
-    # (finished: true with patch/verify/external still pending/running is a
-    # contradiction) plus tests; it only makes the report validator
-    # STRICTER, no merge/guard bypass. meta-review App reviews the merge.
+    # 0010f350bd91310888e2fbc6bfc729e4440c6f99; native test=success; live
+    # pulls/361/files == allowed_paths (2 paths); head advances with each push,
+    # re-GET before dispatch. Independent Savant review on this exact head:
+    # progress_check adds one finished/stage consistency rule (finished: true
+    # with patch/verify/external still pending/running is a contradiction)
+    # plus tests; it only makes the report validator STRICTER, no merge/guard
+    # bypass. meta-review App reviews the merge.
     enabled: true
     repository: free-autonomy-harness/fah-core
     base_ref: main
