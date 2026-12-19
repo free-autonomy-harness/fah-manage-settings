@@ -6613,3 +6613,25 @@ channels:
     allowed_paths:
       - manual-dev-channels.yml
       - tests/test_manual_dev_merge.py
+
+  # Policy wave 33: #111 stayed open after wave 32 deliberately dropped its
+  # suffixed channel as an E-DUP duplicate, leaving the parallel merge-train
+  # scheduling PR without a channel. It needs one to merge; once #111 lands
+  # the single-lane merge-train bottleneck is gone. Live re-GET on
+  # 2026-12-19: PR open, base main, not draft, head
+  # f1f1f0b8dd3e375158b368e5696c72ab4cb82f11; allowed_paths is the exact
+  # pulls/111/files set (4 paths, alphabetical).
+  fah-manage-settings-111b:
+    enabled: true
+    repository: free-autonomy-harness/fah-manage-settings
+    base_ref: main
+    head_ref: feat/parallel-merge-train-lanes
+    pr: 111
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - .github/workflows/manual-dev-merge.yml
+      - .github/workflows/merge-train.yml
+      - scripts/merge_train.py
+      - tests/test_merge_train.py

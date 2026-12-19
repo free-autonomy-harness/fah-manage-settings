@@ -595,6 +595,8 @@ class ManifestTest(unittest.TestCase):
         # + self-115 → ровно 95 enabled. Суффикс-дубли fah-work-55b,
         # fah-verify-30b/31b и fah-manage-settings-111b убраны: без W-DUP
         # ослабления они дают E-DUP по repo+PR/head.
+        # P33 возвращает 111b отдельной волной (111 остался открытым и без
+        # канала) → ровно 96 enabled до self-канала этой волны.
         self.assertEqual(
             {cid for cid, p in POLICIES.items() if p.enabled},
             {
@@ -747,12 +749,14 @@ class ManifestTest(unittest.TestCase):
                 "fah-docs-32",
                 # self-115: this policy PR's self channel
                 "fah-manage-settings-115",
+                # wave 33: parallel merge-train lanes (#111)
+                "fah-manage-settings-111b",
             },
         )
 
     def test_required_channels_and_frozen_policy_are_exact(self) -> None:
-        self.assertEqual(len(POLICIES), 369)
-        self.assertEqual(sum(1 for policy in POLICIES.values() if policy.enabled), 95)
+        self.assertEqual(len(POLICIES), 370)
+        self.assertEqual(sum(1 for policy in POLICIES.values() if policy.enabled), 96)
         self.assertEqual(
             set(POLICIES),
             {
@@ -1168,6 +1172,8 @@ class ManifestTest(unittest.TestCase):
                 "fah-docs-32",
                 # self-115: this policy PR's self channel
                 "fah-manage-settings-115",
+                # wave 33: parallel merge-train lanes (#111)
+                "fah-manage-settings-111b",
             },
         )
         # P4 cleanup: merged-enabled channels are audit records now.
