@@ -2,16 +2,32 @@ name: manage / manual-dev-merge
 
 # Узкий trusted merge для замороженных manual-development каналов.
 # Это НЕ kernel-merge и НЕ общий admin-merge: workflow_dispatch принимает
-# только channel_id + exact expected_head_sha, а repository/base/head/PR/path
-# policy лежит в manual-dev-channels.yml.
+# только channel_id + exact expected_head_sha (+ policy_ref), а
+# repository/base/head/PR/path policy лежит в manual-dev-channels.yml.
 #
 # Контур:
-#   1) actor gate: вручную запускать может только HARNESS_OPERATOR;
+#   0) lane: полоса merger'а, обязательна (input required: true).  Один
+#      repository = одна последовательная лента (concurrency group), разные
+#      repository идут параллельно.  lane обязан быть ровно каноническим
+#      owner/repo канала, регистр важен: 'Owner/Repo' -- другая строка и
+#      другая полоса.  alias-формы и пустой lane отклоняются merger'ом
+#      fail-closed, отдельной 'default' полосы нет;
+#   1) actor gate: запускать может только HARNESS_OPERATOR (человек) или
+#      trusted merger bot merge-train'а (App free-autonomy-harness-settings,
+#      actor "free-autonomy-harness-settings[bot]"); любой другой actor,
+#      включая wildcard "*[bot]", — fail-closed;
 #   2) fresh manual-channel meta-review в fah-verify от REVIEWER_APP_ID;
 #   3) native check(и) канала = success на exact SHA, App reviewer/manager не
 #      могут выдавать native verdict;
 #   4) exact scope/paths/pause + повторная проверка непосредственно перед
 #      merge; merge API получает exact head SHA.
+#
+# Dispatch всегда выполняется с ref=main: исполняется доверенный workflow и
+# скрипт из main.  Ветка policy-PR передаётся только как policy_ref, и
+# manual-dev-channels.yml читается с неё через contents API как ДАННЫЕ
+# (файл парсится, не исполняется).  policy_ref разрешён только для
+# self-канала и только если его запись совпадает с main или это новый
+# channel_id; иначе merger отклоняет запуск до мутаций.
 #
 # FORCE_MERGE, rebase, close/delete issue, произвольный repo и произвольный
 # PR здесь не поддерживаются.
@@ -26,19 +42,42 @@ on:
         description: "exact 40-символьный head SHA PR"
         required: true
         type: string
+      lane:
+        description: "полоса merger'а: канонический owner/repo канала"
+        required: true
+        type: string
+      policy_ref:
+        description: "branch ref для ЧТЕНИЯ policy как данных (default main; workflow всегда из main)"
+        required: false
+        type: string
+        default: main
 
 permissions:
   contents: read
 
-# Никаких raw inputs в group: один merge за раз, без cancellation.
+# Полосы merger'а: один repository = одна последовательная лента, разные
+# repository идут параллельно.  lane обязателен и передаётся merge-train'ом
+# (= repository канала) или оператором; merger принимает только точный
+# канонический owner/repo (регистр важен) и отклоняет alias-формы и пустой
+# lane fail-closed, поэтому одна полоса = один repository и fallback-группы
+# 'default' нет.
+# Параллельные полосы делят installation rate limit App'а и review streams
+# (lease'ы разрешают гонку), а SubQ-ключ у всех один — ёмкость полос не
+# хардкодим, её задаёт внешняя конфигурация.
 concurrency:
-  group: manage-manual-dev-merge
+  group: manage-manual-dev-merge-${{ inputs.lane }}
   cancel-in-progress: false
 
 jobs:
   merge:
+    # workflow_dispatch можно запустить с любой ветки, и тогда GitHub
+    # исполняет workflow ИЗ ЭТОЙ ветки с секретами и App-токеном.  Job с
+    # секретами стартует только с default branch -- тот же guard, что у
+    # merge-train.  Self-каналы (и train) диспатчатся с ref=main, поэтому
+    # guard им не мешает; policy-ветка передаётся только input'ом policy_ref.
+    if: github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
         with:
@@ -51,19 +90,27 @@ jobs:
       - name: Install dependencies
         run: python3 -m pip install -r requirements.txt
 
-      # Manual workflow запускает только оператор. Пустая/неизвестная var —
-      # fail-closed, а не тихий skip.
+      # Вручную запускает только оператор, автоматически (merge-train) —
+      # только trusted merger bot, ровно один явный login App'а
+      # free-autonomy-harness-settings; wildcard "*[bot]" не принимается.
+      # Пустая/неизвестная var и любой другой actor — fail-closed, а не
+      # тихий skip.
       - name: Operator gate
         env:
           ACTOR: ${{ github.actor }}
           OPERATOR: ${{ vars.HARNESS_OPERATOR }}
+          MERGER_BOT_ACTOR: "free-autonomy-harness-settings[bot]"
         run: |
+          if [ -n "$MERGER_BOT_ACTOR" ] && [ "$ACTOR" = "$MERGER_BOT_ACTOR" ]; then
+            echo "actor '$ACTOR' — trusted merger bot"
+            exit 0
+          fi
           if [ -z "$OPERATOR" ]; then
-            echo "::error::var HARNESS_OPERATOR не задана — actor gate fail-closed"
+            echo "::error::var HARNESS_OPERATOR не задана и actor '$ACTOR' не trusted merger bot ('$MERGER_BOT_ACTOR') — actor gate fail-closed"
             exit 1
           fi
           if [ "$ACTOR" != "$OPERATOR" ]; then
-            echo "::error::actor '$ACTOR' не является HARNESS_OPERATOR ('$OPERATOR')"
+            echo "::error::actor '$ACTOR' не является HARNESS_OPERATOR ('$OPERATOR') и не trusted merger bot ('$MERGER_BOT_ACTOR')"
             exit 1
           fi
 
@@ -96,13 +143,15 @@ jobs:
           app-id: ${{ secrets.MANAGE_APP_ID }}
           private-key: ${{ secrets.MANAGE_APP_PRIVATE_KEY }}
           owner: ${{ github.repository_owner }}
-          repositories: fah-core,fah-work,fah-console,fah-connection,fah-shell,fah-docs,fah-verify,oauth-worker-tool,fah-manage-settings
+          repositories: fah-core,fah-work,fah-console,fah-connection,fah-shell,fah-docs,fah-verify,dev-oauth,fah-manage-settings,fah-proxy
 
       - name: Merge manual-channel PR
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
           CHANNEL_ID: ${{ inputs.channel_id }}
           EXPECTED_HEAD_SHA: ${{ inputs.expected_head_sha }}
+          LANE: ${{ inputs.lane }}
+          POLICY_REF: ${{ inputs.policy_ref || 'main' }}
           REVIEWER_APP_ID: ${{ secrets.REVIEWER_APP_ID }}
           MANAGE_APP_ID: ${{ secrets.MANAGE_APP_ID }}
           # Trusted pause source. Пустое значение не означает false: merger
@@ -113,6 +162,8 @@ jobs:
           python3 scripts/manual_dev_merge.py \
             --channel-id "$CHANNEL_ID" \
             --expected-head-sha "$EXPECTED_HEAD_SHA" \
+            --lane "$LANE" \
+            --policy-ref "$POLICY_REF" \
             --reviewer-app-id "$REVIEWER_APP_ID" \
             --manage-app-id "$MANAGE_APP_ID" \
             --pause-value "$PAUSE_VALUE" \
@@ -132,6 +183,8 @@ jobs:
           import sys
           r = json.load(open(sys.argv[1], encoding="utf-8"))
           print(f"- Channel: `{r.get('channel_id')}`")
+          print(f"- Lane: `{r.get('lane')}`")
+          print(f"- Policy ref: `{r.get('policy_ref')}`")
           print(f"- PR: `{r.get('repo')}#{r.get('pr')}`")
           print(f"- Head SHA: `{r.get('head_sha') or r.get('expected_head_sha')}`")
           print(f"- merged: `{r.get('merged')}`")

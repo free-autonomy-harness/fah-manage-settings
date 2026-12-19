@@ -118,7 +118,7 @@ Exit 0 — валидно, 1 — CONFIG. `--strict` делает SKIP cross-chec
    публикуется в audit-issue из env `AUDIT_ISSUE` (переменная
    `HARNESS_AUDIT_ISSUE`, по умолчанию `free-autonomy-harness/fah-core#15`,
    формат `owner/repo#N`); exit reconcile-шага — финальный exit reconcile
-   (drift блокирующий, без `--mode`).
+   (drift всегда блокирующий, `--mode report` нет).
 
 Запуск: вручную `workflow_dispatch` с input `command` (`verify` — default,
 read-only drift-check; `plan` — предпросмотр без записей; `apply` — записи,
@@ -332,8 +332,23 @@ core (`vars` publish workflow). Если dispatch невозможен (нет
 замороженных dev-PR в leaf/work/core-репозиториях существует отдельный узкий
 контур. Он **не** является общим admin-merge и **не** обходом `kernel-merge`:
 
-- workflow имеет только `workflow_dispatch`; входы — ровно `channel_id` и
-  `expected_head_sha`;
+- workflow имеет только `workflow_dispatch`; входы — `channel_id`,
+  `expected_head_sha` и обязательный `lane` (полоса merger'а, `required: true`);
+- concurrency: один repository = одна последовательная полоса
+  (`manage-manual-dev-merge-<lane>`), разные repository идут параллельно.
+  `lane` обязан быть точным каноническим `owner/repo` канала: регистр важен
+  (`Owner/Repo` — другая строка и, значит, другая полоса), а пустой `lane` и
+  alias-формы отклоняются fail-closed до любых мутаций; fallback-группы
+  `default` нет. Полосы делят installation rate limit App'а и review streams
+  (lease'ы разрешают гонку), SubQ-ключ один — ёмкость полос не хардкодится;
+- dispatch всегда выполняется с `ref=main`: исполняются доверенные workflow и
+  скрипт из main. `policy_ref` (опциональный input, default `main`) задаёт ref,
+  откуда `manual-dev-channels.yml` читается через contents API **как данные**
+  (файл парсится, не исполняется). Non-main `policy_ref` разрешён только для
+  self-канала (manage-репо, `allowed_paths` содержит policy-файл) и только
+  если запись канала совпадает с main-записью либо это новый `channel_id`;
+  любое расхождение существующей записи отклоняется до мутаций. Для обычных
+  каналов `policy_ref` обязан быть `main`;
 - запускать может только actor из `vars.HARNESS_OPERATOR`;
 - repository, base ref, head ref, номер PR, native checks, issue-контекст и
   path-policy берутся только из `manual-dev-channels.yml`; неизвестное поле,
@@ -405,7 +420,7 @@ duplicate-quarantine marker, а не владелец задачи. Exact path-s
    каждом target-repo нужна `HARNESS_PAUSED` со значением `false` (или `true`
    для явной остановки); отсутствие считается unknown и запрещает merge.
 4. Admin App должен быть установлен на репозитории каналов: `fah-core`,
-   `fah-work`, `fah-console`, `fah-shell`, `fah-docs`, `fah-verify`, `oauth-worker-tool`
+   `fah-work`, `fah-console`, `fah-shell`, `fah-docs`, `fah-verify`, `dev-oauth`
    и `fah-manage-settings` (ровно этот список в `repositories:` workflow) и
    иметь фактические права на merge/dispatch/read checks/statuses/variables.
    Token workflow ограничен этими репозиториями.
@@ -423,7 +438,7 @@ Workflow `.github/workflows/repo-new.yml` запускается только в
 `mode` (`test`, `create`, `delete`), `name`, `alias`, `template`
 (`vite` или `leaf`, без default: обязателен для `mode=create` — пустой/неизвестный
 шаблон отклоняется до любых изменений; для `mode=test` и `mode=delete` не нужен),
-`description`, `private` (по умолчанию `true`). Он чекаутит `fah-core` в `core-checkout` и вызывает
+`description`, `private` (по умолчанию `false`). Он чекаутит `fah-core` в `core-checkout` и вызывает
 `scripts/repo_bootstrap.py`; библиотека создания репо находится в core
 (`core-checkout/scripts/repo_new.py`) и подключается через `--core-scripts`.
 

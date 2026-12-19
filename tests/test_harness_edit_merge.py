@@ -20,6 +20,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -28,12 +29,20 @@ from pathlib import Path
 from unittest import mock
 from urllib.parse import parse_qs, urlparse
 
+import yaml
+
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 
 import harness_edit_merge as hem  # noqa: E402
 
 REPO = "free-autonomy-harness/fah-work"
+WORKFLOW = (
+    Path(__file__).resolve().parents[1]
+    / ".github"
+    / "workflows"
+    / "harness-edit-merge.yml"
+)
 HEAD_SHA = "a" * 40
 NEW_HEAD_SHA = "c" * 40
 # Идентичности App: ревьюер (verify) и merger (manage) — разные App.
@@ -1068,6 +1077,76 @@ class MainTest(unittest.TestCase):
             )
         self.assertEqual(rc, 1)
         self.assertEqual(gh.merge_calls, [])
+
+
+class HarnessEditMergeWorkflowTest(unittest.TestCase):
+    """Reviewer-путь workflow: только REVIEWER_APP_ID, без подмены на APP_ID."""
+
+    def _doc(self) -> dict:
+        return yaml.safe_load(WORKFLOW.read_text(encoding="utf-8")) or {}
+
+    def _steps(self) -> list[dict]:
+        return self._doc()["jobs"]["merge"]["steps"]
+
+    def _step(self, name: str) -> dict:
+        return next(step for step in self._steps() if step.get("name") == name)
+
+    def _run_preflight(self, env: dict[str, str]) -> subprocess.CompletedProcess:
+        preflight = self._step("Preflight reviewer App id")
+        base = {"PATH": os.environ.get("PATH", "")}
+        base.update(env)
+        return subprocess.run(
+            ["bash", "-c", preflight["run"]],
+            env=base,
+            text=True,
+            capture_output=True,
+        )
+
+    def test_reviewer_preflight_uses_reviewer_app_id_without_fallback(self) -> None:
+        text = WORKFLOW.read_text(encoding="utf-8")
+        self.assertNotIn("secrets.APP_ID", text)
+        preflight = self._step("Preflight reviewer App id")
+        self.assertEqual(
+            preflight["env"]["REVIEW_APP_ID"], "${{ secrets.REVIEWER_APP_ID }}"
+        )
+        merge_step = self._step("Merge meta-edit PR")
+        self.assertEqual(
+            merge_step["env"]["META_REVIEW_APP_ID"], "${{ secrets.REVIEWER_APP_ID }}"
+        )
+
+    def test_reviewer_preflight_fails_closed_when_reviewer_app_id_empty(self) -> None:
+        # APP_ID-подмена запрещена: даже если merger App задан, пустой
+        # REVIEWER_APP_ID останавливает шаг с явной ошибкой.
+        proc = self._run_preflight({"MERGE_APP_ID": str(MERGE_APP_ID)})
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("REVIEWER_APP_ID", proc.stdout)
+        self.assertIn("APP_ID запрещён", proc.stdout)
+
+    def test_reviewer_preflight_accepts_distinct_reviewer_app(self) -> None:
+        proc = self._run_preflight(
+            {
+                "MERGE_APP_ID": str(MERGE_APP_ID),
+                "REVIEW_APP_ID": str(REVIEW_APP_ID),
+            }
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+
+    def test_reviewer_preflight_rejects_reviewer_equal_to_merger(self) -> None:
+        proc = self._run_preflight(
+            {
+                "MERGE_APP_ID": str(MERGE_APP_ID),
+                "REVIEW_APP_ID": str(MERGE_APP_ID),
+            }
+        )
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("совпадает с MANAGE_APP_ID", proc.stdout)
+
+    def test_admin_token_path_is_untouched(self) -> None:
+        token = self._step("Admin App token")
+        self.assertEqual(token["with"]["app-id"], "${{ secrets.MANAGE_APP_ID }}")
+        self.assertEqual(
+            token["with"]["private-key"], "${{ secrets.MANAGE_APP_PRIVATE_KEY }}"
+        )
 
 
 if __name__ == "__main__":

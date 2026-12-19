@@ -20,7 +20,7 @@ repos:
   console:    {name: fah-console, kind: console}
   docs:       {name: fah-docs, kind: docs}
   shell:      {name: fah-shell, kind: harness}
-  oauth:      {name: oauth-worker-tool, kind: worker}
+  oauth:      {name: dev-oauth, kind: worker}
   chronicle:  {name: fah-chronicle, kind: docs}
 
 variables:
