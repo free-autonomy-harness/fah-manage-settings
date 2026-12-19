@@ -5027,8 +5027,11 @@ channels:
       - tests/test_subagent_monitor_subq.py
 
   fah-verify-12:
-    # Part A of the split: verified live head 16d4bbad95325e8074ef6058313879003b28274c;
-    # native test+verify=success; live pulls/12/files == allowed_paths (5 paths).
+    # Part A of the split: verified live head dd6fac0eeae9dd84580fd98bf4c3f027770cb9de;
+    # native test+verify=success; live pulls/12/files == allowed_paths (6 paths).
+    # The split layout moves the workflow-dispatch ref guards into their own
+    # test module, so tests/test_workflow_dispatch_ref_guards.py is part of
+    # the exact pulls/12/files set.
     enabled: true
     repository: free-autonomy-harness/fah-verify
     base_ref: main
@@ -5043,6 +5046,7 @@ channels:
       - scripts/verify.py
       - tests/test_verify.py
       - tests/test_verify_workflow.py
+      - tests/test_workflow_dispatch_ref_guards.py
 
   fah-core-269:
     # Verified head b31a467bf5342eb183b61844a7592c5488f6e7ff; native test=success;
