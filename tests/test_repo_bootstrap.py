@@ -170,6 +170,15 @@ def fake_repo_new() -> FakeRepoNew:
             "initial_commit": dict(initial_commit),
         }
 
+    def pages_homepage(org, name):
+        # Зеркало core.pages_homepage (canonical fixture ниже в файле):
+        # URL по ИМЕНИ репо; пустой owner → "" (URL не выдумываем).
+        repo_name = validate_repo_name(name)
+        owner = str(org or "").strip()
+        if not owner:
+            return ""
+        return f"https://{owner}.github.io/{repo_name}/"
+
     def create_initial_commit(gh, full_name: str, step: dict) -> str:
         # Тот же контракт, что у core: Contents API PUT на default-ветке.
         repo = gh.get_repo(full_name) or {}
@@ -191,6 +200,7 @@ def fake_repo_new() -> FakeRepoNew:
         validate_repo_name=validate_repo_name,
         plan_repo_bootstrap=plan_repo_bootstrap,
         create_initial_commit=create_initial_commit,
+        pages_homepage=pages_homepage,
         LABELS=[dict(x) for x in labels],
         GitHub=FakeGH,
         holder=holder,
@@ -224,6 +234,8 @@ class FakeGH:
         self.issue_labels: list[str] = []
         self.issue_error: Exception | None = None
         self.issue_payload: dict | None = None
+        # ensure_homepage: имитация ошибки API (например 500 на PATCH).
+        self.homepage_error: Exception | None = None
 
     def create_repo(
         self, name, *, description="", private=False, org="", auto_init=False,
@@ -285,6 +297,23 @@ class FakeGH:
     def create_issue(self, full_name, title, body, labels=None):
         self.calls.append(("issue", full_name, title, list(labels or [])))
         return {"number": 7}
+
+    def ensure_homepage(self, full_name, homepage):
+        # Зеркало core.GitHub.ensure_homepage: чтение → сравнение с точностью
+        # до завершающего `/` → PATCH только при расхождении; ошибки наружу.
+        self.calls.append(("ensure_homepage", full_name, homepage))
+        if self.homepage_error is not None:
+            raise self.homepage_error
+        expected = str(homepage or "").strip()
+        if not expected:
+            raise FakeRepoError(
+                "ensure_homepage: пустой homepage", status=0, body=""
+            )
+        current = str((self.get_repo(full_name) or {}).get("homepage") or "").strip()
+        if current.rstrip("/") == expected.rstrip("/"):
+            return "exists"
+        self.patch(f"/repos/{full_name}", {"homepage": expected})
+        return "updated"
 
     def patch(self, path, data):
         self.calls.append(("settings", path, tuple(sorted(data))))
@@ -1560,6 +1589,201 @@ class WorkflowYamlTest(unittest.TestCase):
         self.assertEqual(uploads[0]["if"], "${{ always() }}")
         self.assertEqual(uploads[0]["with"]["path"], "bootstrap-result.json")
         self.assertEqual(uploads[0]["with"]["if-no-files-found"], "error")
+
+
+
+# Канонический контракт pages_homepage (core scripts/repo_new.py): URL по
+# ИМЕНИ репо, пустой owner → "". Любое расхождение фейка или core с этим
+# списком — drift, тест падает (fail-closed).
+CANONICAL_PAGES_FIXTURE = [
+    ("acme", "app-vite", "https://acme.github.io/app-vite/"),
+    ("acme", "fah-integrations", "https://acme.github.io/fah-integrations/"),
+    ("acme", "my.repo-1_x", "https://acme.github.io/my.repo-1_x/"),
+    ("  acme  ", "app-vite", "https://acme.github.io/app-vite/"),
+    ("", "app-vite", ""),
+]
+
+
+class PagesHomepageContractTest(unittest.TestCase):
+    """A-33: homepage = Pages URL по имени репо; единственный источник —
+    хелперы core (pages_homepage / ensure_homepage), второй формулы нет."""
+
+    def setUp(self) -> None:
+        self.gh = FakeGH()
+        self.rn = fake_repo_new()
+
+    def _create(self, *extra: str, name: str = "app-vite", alias: str = "vite-app"):
+        return run_mode(
+            "create", self.gh, self.rn,
+            "--name", name, "--alias", alias, "--template", "vite", *extra,
+        )
+
+    # ---- canonical fixture / parity -------------------------------------
+    def test_fake_matches_canonical_fixture(self) -> None:
+        for org, name, expected in CANONICAL_PAGES_FIXTURE:
+            with self.subTest(org=org, name=name):
+                self.assertEqual(self.rn.pages_homepage(org, name), expected)
+
+    def test_fake_rejects_invalid_name_like_core(self) -> None:
+        with self.assertRaises(Exception):
+            self.rn.pages_homepage("acme", "INVALID NAME")
+
+    @unittest.skipUnless(CORE_PRESENT, f"нет {CORE_SCRIPTS}")
+    def test_real_core_matches_canonical_fixture(self) -> None:
+        real = rb.load_repo_module(CORE_SCRIPTS)
+        for org, name, expected in CANONICAL_PAGES_FIXTURE:
+            with self.subTest(org=org, name=name):
+                self.assertEqual(real.pages_homepage(org, name), expected)
+
+    @unittest.skipUnless(CORE_PRESENT, f"нет {CORE_SCRIPTS}")
+    def test_fake_and_real_core_agree_on_fixture(self) -> None:
+        real = rb.load_repo_module(CORE_SCRIPTS)
+        for org, name, _ in CANONICAL_PAGES_FIXTURE:
+            with self.subTest(org=org, name=name):
+                self.assertEqual(
+                    self.rn.pages_homepage(org, name),
+                    real.pages_homepage(org, name),
+                )
+
+    # ---- create path: URL приходит из core-хелпера, не из своей формулы --
+    def test_target_create_gets_homepage_from_core_helper(self) -> None:
+        sentinel = "https://sentinel.invalid/sentinel-url/"
+        self.rn.pages_homepage = lambda org, name: sentinel
+        self._create()
+        self.assertEqual(self.gh.homepages[-1], sentinel)
+
+    def test_leaf_create_gets_homepage_from_core_helper(self) -> None:
+        result = run_mode(
+            "create", self.gh, self.rn,
+            "--name", "fah-chronicle", "--template", "leaf",
+        )
+        self.assertEqual(self.gh.homepages[-1], "https://acme.github.io/fah-chronicle/")
+        self.assertEqual(result["repo_status"], "created")
+
+    def test_alias_does_not_leak_into_homepage(self) -> None:
+        self._create(name="app-vite", alias="vite-app")
+        url = self.gh.homepages[-1]
+        self.assertEqual(url, "https://acme.github.io/app-vite/")
+        self.assertNotIn("vite-app", url)
+
+    def test_unknown_owner_homepage_is_empty_not_fabricated(self) -> None:
+        self.rn.pages_homepage = lambda org, name: ""
+        result = self._create()
+        self.assertEqual(self.gh.homepages[-1], "")
+        self.assertNotIn("homepage", result)
+
+    def test_unknown_owner_empty_helper_output_not_in_create_payload_url(self) -> None:
+        # Пустая строка от хелпера не превращается bootstrap'ом в URL.
+        self.rn.pages_homepage = lambda org, name: ""
+        self._create()
+        self.assertFalse(any(h.startswith("https://") for h in self.gh.homepages))
+
+    def test_old_core_without_pages_homepage_is_rejected(self) -> None:
+        del self.rn.pages_homepage
+        with self.assertRaisesRegex(rb.BootstrapError, "pages_homepage"):
+            self._create()
+        self.assertFalse([c for c in self.gh.calls if c[0] == "create_repo"])
+
+    # ---- exists path: ensure_homepage core-хелпером ----------------------
+    def _make_existing(self, homepage: str) -> str:
+        full_name = "acme/app-vite"
+        self.gh.create_errors["app-vite"] = FakeRepoError(
+            "name already exists",
+            status=422,
+            body=(
+                '{"message": "Repository creation failed.", "errors": '
+                '[{"field": "name", "message": "name already exists on this '
+                'account"}]}'
+            ),
+        )
+        self.gh.existing[full_name] = {
+            "name": "app-vite",
+            "full_name": full_name,
+            "owner": {"login": "acme"},
+            "homepage": homepage,
+            "default_branch": "main",
+        }
+        self.gh.branches[full_name] = [{"name": "main"}]
+        return full_name
+
+    def test_exists_mode_backfills_homepage_via_core_helper(self) -> None:
+        full_name = self._make_existing("")
+        result = self._create()
+        self.assertEqual(result["homepage"], "updated")
+        ensure_calls = [c for c in self.gh.calls if c[0] == "ensure_homepage"]
+        self.assertEqual(
+            ensure_calls, [("ensure_homepage", full_name,
+                            "https://acme.github.io/app-vite/")]
+        )
+
+    def test_exists_mode_trailing_slash_tolerance(self) -> None:
+        self._make_existing("https://acme.github.io/app-vite")  # без `/`
+        result = self._create()
+        self.assertEqual(result["homepage"], "exists")
+        patches = [c for c in self.gh.calls if c[0] == "settings"]
+        self.assertFalse(
+            [c for c in patches if c[1] == "/repos/acme/app-vite"
+             and c[2] == ("homepage",)]
+        )
+
+    def test_exists_mode_uses_core_helper_not_local_compare(self) -> None:
+        full_name = self._make_existing("")
+        calls = []
+
+        def sentinel_ensure(full, homepage):
+            calls.append((full, homepage))
+            return "updated"
+
+        self.gh.ensure_homepage = sentinel_ensure
+        result = self._create()
+        self.assertEqual(calls, [(full_name, "https://acme.github.io/app-vite/")])
+        self.assertEqual(result["homepage"], "updated")
+
+    def test_exists_mode_api_error_is_not_masked(self) -> None:
+        self._make_existing("")
+        self.gh.homepage_error = FakeRepoError(
+            "GitHub API 500: boom", status=500, body="boom"
+        )
+        with self.assertRaises(FakeRepoError):
+            self._create()
+
+    def test_exists_mode_api_error_reaches_exit_code_1(self) -> None:
+        full_name = self._make_existing("")
+        self.gh.homepage_error = FakeRepoError(
+            "GitHub API 500: boom", status=500, body="boom"
+        )
+        fake = fake_repo_new()
+        fake.GitHub = lambda token: self.gh
+        with tempfile.TemporaryDirectory() as tmp:
+            out_path = str(Path(tmp) / "bootstrap-result.json")
+            with mock.patch.dict(os.environ, {"GH_TOKEN": "t0k"}), mock.patch.object(
+                rb, "load_repo_module", return_value=fake
+            ), redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                code = rb.main([
+                    "--mode", "create",
+                    "--org", "acme",
+                    "--name", "app-vite",
+                    "--alias", "vite-app",
+                    "--template", "vite",
+                    "--out", out_path,
+                ])
+            self.assertEqual(code, 1)
+            written = json.loads(Path(out_path).read_text(encoding="utf-8"))
+        self.assertIn("boom", written["error"])
+        self.assertEqual(written.get("repo"), full_name)
+
+    def test_exists_mode_without_core_ensure_homepage_fails_closed(self) -> None:
+        self._make_existing("")
+        self.gh.ensure_homepage = None
+        with self.assertRaisesRegex(rb.BootstrapError, "ensure_homepage"):
+            self._create()
+
+    def test_exists_mode_unknown_owner_skips_homepage(self) -> None:
+        self._make_existing("")
+        self.rn.pages_homepage = lambda org, name: ""
+        result = self._create()
+        self.assertNotIn("homepage", result)
+        self.assertFalse([c for c in self.gh.calls if c[0] == "ensure_homepage"])
 
 
 if __name__ == "__main__":

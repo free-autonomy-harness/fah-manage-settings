@@ -34,6 +34,15 @@
   `harness-test-*`, оставшихся после упавшего смоука). Требует
   Administration: write.
 
+Homepage (P4.4) — единый контракт с core: ссылка на GitHub Pages
+`pages_homepage(org, name)` (URL по ИМЕНИ репо, не alias) вычисляется
+только core-хелпером из подключённого checkout; при создании репо уходит
+в тело create_repo, у уже существующего — догоняется core-хелпером
+`GitHub.ensure_homepage` (идемпотентно, сравнение с точностью до
+завершающего `/`). Ошибки API из хелпера пробрасываются — неуспех не
+маскируется под success; пустой homepage (owner неизвестен) — URL не
+выдумывается, поле просто не шлётся.
+
 Terminal give-up (`--mode create`): если передан `--issue` (очередь в
 `--issue-repo`, по умолчанию `<org>/fah-core`), перед СОЗДАНИЕМ репо
 fail-closed проверяются лейблы этой issue — `harness:give-up` означает
@@ -211,6 +220,27 @@ def load_repo_module(core_scripts: str | os.PathLike[str]) -> Any:
 
 
 # -------------------------------------------------------------------- modes
+def supports_pages_homepage(rn: Any) -> bool:
+    """Есть ли в библиотеке core хелпер `pages_homepage`.
+
+    Homepage репо — это Pages URL по ИМЕНИ репо (`pages_homepage(org, name)`),
+    единственный формат живёт в core. Bootstrap свою формулу не имеет:
+    без хелпера пришлось бы выдумывать URL — fail-closed.
+    """
+    return callable(getattr(rn, "pages_homepage", None))
+
+
+def supports_ensure_homepage(gh: Any) -> bool:
+    """Есть ли у клиента core идемпотентный `ensure_homepage`.
+
+    Старый клиент без `ensure_homepage` не может догнать homepage у уже
+    существующего репо по каноничной схеме (чтение → сравнение с точностью
+    до завершающего `/` → PATCH только при расхождении) — падаем с понятной
+    ошибкой, а не пишем свой второй механизм.
+    """
+    return callable(getattr(gh, "ensure_homepage", None))
+
+
 def supports_issue_repo(rn: Any) -> bool:
     """Поддерживает ли библиотека core параметр `issue_repo` в плане.
 
@@ -555,6 +585,11 @@ def run_create(
         raise BootstrapError("--alias обязателен в --mode create")
     name = rn.validate_repo_name(args.name)
     private = parse_private(args.private)
+    if not supports_pages_homepage(rn):
+        raise BootstrapError(
+            "устаревший checkout core: scripts/repo_new.py без pages_homepage — "
+            "обновите core, иначе homepage уйдёт в чужом формате"
+        )
 
     if template == "leaf":
         # Лист: проверки старого core — свои (issue_repo/initial_commit
@@ -628,7 +663,10 @@ def run_create(
         (step for step in plan["steps"] if step["id"] == "create_repo"), {}
     )
     auto_init = bool(create_step.get("auto_init"))
-    homepage = f"https://{org}.github.io/{name}/" if org else ""
+    # P4.4: homepage — Pages URL по ИМЕНИ репо из core-хелпера; свой формат
+    # здесь не изобретаем (alias и чужой формат в URL не попадают; пустой
+    # owner → "", URL не выдумываем).
+    homepage = str(rn.pages_homepage(org, name) or "").strip()
     # Идемпотентность: 422 «name already exists» — не failure. Повторный
     # `manage / repo-new` для того же target'а должен догнать настройки у
     # уже существующего репо, а не падать. Чужой репо (другой владелец/
@@ -649,7 +687,7 @@ def run_create(
     except Exception as exc:  # noqa: BLE001 — различаем только 422 exists
         if not repo_exists_error(exc):
             raise
-        repo = verify_existing_repo(gh, org, name, full_name)
+        verify_existing_repo(gh, org, name, full_name)
         created = False
         print(
             "repo_bootstrap: repo already exists, continuing with idempotent "
@@ -660,19 +698,29 @@ def run_create(
     state["repo_status"] = repo_status
     state["repo_created"] = created
 
-    # homepage задаётся при создании; у существующего репо его догоняем
-    # отдельным PATCH (только если реально отличается — идемпотентно).
+    # homepage задаётся при создании; у существующего репо его догоняет
+    # core-хелпер ensure_homepage (чтение → сравнение с точностью до
+    # завершающего `/` → PATCH только при расхождении). Ошибки API из
+    # хелпера пробрасываются — неуспех не маскируется под exists/updated.
     homepage_result: str | None = None
     if not created and homepage:
-        current_homepage = str(repo.get("homepage") or "").rstrip("/")
-        if current_homepage == homepage.rstrip("/"):
-            homepage_result = "exists"
-        else:
-            gh.patch(f"/repos/{full_name}", {"homepage": homepage})
-            homepage_result = "updated"
-            print(
-                f"repo_bootstrap: homepage обновлён → {homepage}", file=sys.stderr
+        if not supports_ensure_homepage(gh):
+            raise BootstrapError(
+                "устаревший checkout core: клиент GitHub без ensure_homepage — "
+                "обновите core, иначе homepage существующего репо не догнать"
             )
+        homepage_result = str(gh.ensure_homepage(full_name, homepage))
+        print(
+            f"repo_bootstrap: homepage {homepage_result} ({full_name}) → {homepage}",
+            file=sys.stderr,
+        )
+    elif not created:
+        # pages_homepage вернул пусто (owner неизвестен) — URL не выдумываем.
+        print(
+            "repo_bootstrap: homepage пропущен — pages_homepage вернул пусто "
+            "(owner неизвестен)",
+            file=sys.stderr,
+        )
     if homepage_result:
         state["homepage"] = homepage_result
 
