@@ -552,6 +552,8 @@ class ManifestTest(unittest.TestCase):
                 "fah-manage-settings-92",
                 # self-94: this policy PR's self channel
                 "fah-manage-settings-94",
+                # self-96: this policy PR's self channel
+                "fah-manage-settings-96",
                 # 3 канала P17 wave 17
                 "fah-core-335",
                 "fah-work-56",
@@ -562,8 +564,8 @@ class ManifestTest(unittest.TestCase):
         )
 
     def test_required_channels_and_frozen_policy_are_exact(self) -> None:
-        self.assertEqual(len(POLICIES), 317)
-        self.assertEqual(sum(1 for policy in POLICIES.values() if policy.enabled), 58)
+        self.assertEqual(len(POLICIES), 318)
+        self.assertEqual(sum(1 for policy in POLICIES.values() if policy.enabled), 59)
         self.assertEqual(
             set(POLICIES),
             {
@@ -892,6 +894,8 @@ class ManifestTest(unittest.TestCase):
                 "fah-manage-settings-92",
                 # self-94: this policy PR's self channel
                 "fah-manage-settings-94",
+                # self-96: this policy PR's self channel
+                "fah-manage-settings-96",
                 # self-89: wave 16 self channel (disabled in P17), kept for audit
                 "fah-manage-settings-89",
                 # P17 wave 17
