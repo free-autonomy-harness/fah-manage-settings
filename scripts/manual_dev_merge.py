@@ -65,9 +65,12 @@ base_ref ``main``, ``head_ref == policy_ref``, enabled, native_checks ровно
 ``tests/test_manual_dev_merge.py``, а ``pr`` -- номер единственного
 открытого PR этого репо на exact head SHA ветки (pulls API; чужой/форк/
 несуществующий PR отклоняется).  Любое расхождение существующей записи
-(allowed_paths/native/head_ref/pr/enabled), недопустимая форма нового канала
-или лишний новый канал отклоняются до мутаций.  Для обычных каналов
-``policy_ref`` обязан быть ``main``.
+(allowed_paths/native/head_ref/pr/enabled) или недопустимая форма нового
+канала отклоняются до мутаций.  Дополнительные новые каналы в ``policy_ref``
+допустимы только как часть диффа самого мерджащегося PR: ``policy_ref``
+указывает ровно на его head и PR меняет policy-файл (Files API) -- тогда
+после merge весь документ станет обычной main-политикой; иначе лишний новый
+канал отклоняется.  Для обычных каналов ``policy_ref`` обязан быть ``main``.
 """
 from __future__ import annotations
 
@@ -90,6 +93,10 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
 from gh import GitHub, GitHubError  # noqa: E402
+from review_stream_dispatch import (  # noqa: E402
+    select_review_stream,
+    stream_payload_fields,
+)
 
 OWNER = "free-autonomy-harness"
 VERIFY_REPO = "free-autonomy-harness/fah-verify"
@@ -791,6 +798,56 @@ def _validate_new_self_channel(
         )
 
 
+def _extra_new_channel_problems(
+    gh: Any,
+    policy: ChannelPolicy,
+    policy_ref: str,
+    policy_ref_sha: str,
+    extra_new: list[str],
+) -> list[str]:
+    """Extra-каналы легитимны только как часть диффа самого мерджащегося PR.
+
+    Policy-волна добавляет несколько каналов одним PR: ``policy_ref`` -- ветка
+    этого PR, и документ на её head содержит dispatched self-канал и остальные
+    новые записи.  После merge весь документ попадёт в main, поэтому каждый
+    extra-канал пройдёт обычный main-периметр (CI + независимый review), а не
+    обойдёт его.  Разрешение поэтому условное: ``policy_ref`` обязан указывать
+    ровно на head PR (тот же пин, что :func:`validate_policy_ref_pin`) и PR
+    обязан реально менять :data:`POLICY_FILE` (Files API).  Иначе ``policy_ref``
+    -- чужая ветка, и её данные не могут авторизовать каналы.
+    """
+    names = ", ".join(extra_new)
+    try:
+        pr = get_pr(gh, policy)
+    except Exception as exc:  # noqa: BLE001 -- transport/API error fail-closed
+        return [
+            f"extra-каналы {names}: PR {policy.repository}#{policy.pr} "
+            f"не читается ({type(exc).__name__})"
+        ]
+    head = pr.get("head") or {}
+    head_sha = str(head.get("sha") or "") if isinstance(head, dict) else ""
+    if head_sha != policy_ref_sha:
+        return [
+            f"extra-каналы {names}: policy_ref {policy_ref!r}@{policy_ref_sha} "
+            f"не совпадает с head PR {head_sha or 'missing'} -- "
+            "extra-каналы не из диффа этого PR"
+        ]
+    try:
+        entries = get_pr_files(gh, policy, pr)
+    except Exception as exc:  # noqa: BLE001 -- transport/API error fail-closed
+        return [
+            f"extra-каналы {names}: файлы PR {policy.pr} "
+            f"не читаются ({type(exc).__name__})"
+        ]
+    changed = {str(entry.get("filename") or "") for entry in entries}
+    if POLICY_FILE not in changed:
+        return [
+            f"extra-каналы {names}: PR {policy.pr} не меняет {POLICY_FILE} -- "
+            "policy_ref не может авторизовать extra-каналы"
+        ]
+    return []
+
+
 def resolve_channel_policy(
     gh: Any,
     main_policies: dict[str, ChannelPolicy],
@@ -808,7 +865,9 @@ def resolve_channel_policy(
     только в ровно зафиксированной форме (manage-репо, base ``main``,
     ``head_ref == policy_ref``, ``pr`` -- открытый PR на exact head SHA,
     native checks ровно ``test``, paths ровно policy-файл + этот тест,
-    enabled); прочие новые каналы в policy_ref-документе запрещены.
+    enabled).  Дополнительные новые каналы разрешены только когда policy_ref
+    указывает ровно на head мерджащегося PR и этот PR меняет policy-файл
+    (см. :func:`_extra_new_channel_problems`); иначе -- отказ.
     ``policy_ref_sha`` может быть уже резолвленным SHA ветки (один git/ref GET
     на запуск; вызов без него резолвит ref сам).  Возвращает
     ``(policy, policy_ref_sha)``; SHA -- для аудита результата.
@@ -841,9 +900,8 @@ def resolve_channel_policy(
             problems.append(f"{known_id}: " + "; ".join(diffs))
     extra_new = sorted(set(ref_policies) - set(main_policies) - {channel_id})
     if extra_new:
-        problems.append(
-            "лишние новые каналы в policy_ref (кроме разрешаемого "
-            f"{channel_id!r}): " + ", ".join(extra_new)
+        problems.extend(
+            _extra_new_channel_problems(gh, policy, ref, ref_sha, extra_new)
         )
     if problems:
         raise ManualDevMergeError(
@@ -1601,8 +1659,18 @@ def dispatch_meta_review(
     gh: Any,
     policy: ChannelPolicy,
     head_sha: str,
+    *,
+    stream: int | None = None,
+    assumed_busy: list[int] | None = None,
+    fallback_streams: str | None = None,
 ) -> None:
-    """Отправить manual-channel payload в fah-verify с issue-контекстом."""
+    """Отправить manual-channel payload в fah-verify с issue-контекстом.
+
+    ``stream``/``assumed_busy``/``fallback_streams`` — опциональная
+    metadata параллельных потоков ревью (схема владельца 2026-12-17):
+    выбор свободного потока делает вызывающий код; при ``stream=None``
+    payload остаётся совместимым со старым ревьюером (полей нет).
+    """
     client_payload: dict[str, Any] = {
         "repo": policy.repository,
         "pr": policy.pr,
@@ -1616,6 +1684,9 @@ def dispatch_meta_review(
     if policy.issue is not None and policy.issue_repo is not None:
         client_payload["issue_repo"] = policy.issue_repo
         client_payload["issue_number"] = policy.issue
+    client_payload.update(
+        stream_payload_fields(stream, assumed_busy, fallback_streams)
+    )
     payload = {
         "event_type": REVIEW_CHECK_NAME,
         "client_payload": client_payload,
@@ -1659,6 +1730,27 @@ def wait_for_fresh_review(
         if time.monotonic() >= deadline:
             return False, f"таймаут ожидания fresh meta-review: {reason}", run
         time.sleep(max(0.01, poll))
+
+
+def _record_review_stream(
+    result: dict[str, Any],
+    stream: int | None,
+    busy: list[int] | None,
+    fallbacks: str | None,
+) -> None:
+    """Записать в result выбранный поток и его audit-metadata.
+
+    При ``stream is None`` (исчерпание/ошибка API) поля предыдущего выбора
+    обязательно удаляются: иначе на повторном dispatch в result остались бы
+    stale ``review_stream_assumed_busy``/``review_stream_fallbacks``.
+    """
+    result["review_stream"] = stream
+    if stream is not None:
+        result["review_stream_assumed_busy"] = busy
+        result["review_stream_fallbacks"] = fallbacks
+    else:
+        result.pop("review_stream_assumed_busy", None)
+        result.pop("review_stream_fallbacks", None)
 
 
 # --------------------------------------------------------------------- merge
@@ -1785,7 +1877,23 @@ def merge_manual_dev_pr(
             result["review_run_id"] = _run_id(cached_latest)
             raise ManualDevMergeError(cached_reason)
 
-    dispatch_meta_review(gh, policy, head_sha)
+    # Выбор потока ревью (схема владельца 2026-12-17): свободный поток с
+    # наименьшим номером по live active meta-review runs. Сбой API —
+    # dispatch без stream-полей (ревьюер выберет поток сам); на cached
+    # reject/unavailable семантику и последовательность dispatch'es это
+    # не влияет.
+    stream, busy_streams, fallback_streams = select_review_stream(
+        gh, VERIFY_REPO
+    )
+    _record_review_stream(result, stream, busy_streams, fallback_streams)
+    dispatch_meta_review(
+        gh,
+        policy,
+        head_sha,
+        stream=stream,
+        assumed_busy=busy_streams,
+        fallback_streams=fallback_streams,
+    )
     result["meta_review_dispatched"] = True
     result["meta_review_dispatch_count"] = 1
 
@@ -1807,7 +1915,23 @@ def merge_manual_dev_pr(
         result["review_unavailable_run_id"] = _run_id(first_unavailable)
         baseline_ids = set(baseline_ids)
         baseline_ids.add(_run_id(first_unavailable))
-        dispatch_meta_review(gh, policy, head_sha)
+        # Повторный dispatch — с тем же правилом выбора потока: свободный
+        # с наименьшим номером по свежему списку (к моменту unavailable
+        # занятость потоков могла измениться).
+        retry_stream, retry_busy, retry_fallbacks = select_review_stream(
+            gh, VERIFY_REPO
+        )
+        _record_review_stream(
+            result, retry_stream, retry_busy, retry_fallbacks
+        )
+        dispatch_meta_review(
+            gh,
+            policy,
+            head_sha,
+            stream=retry_stream,
+            assumed_busy=retry_busy,
+            fallback_streams=retry_fallbacks,
+        )
         result["meta_review_dispatch_count"] = 2
         ok, reason, review_run = wait_for_fresh_review(
             gh,

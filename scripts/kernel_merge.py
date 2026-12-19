@@ -62,6 +62,10 @@ from typing import Any
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from gh import GitHub, GitHubError  # noqa: E402
+from review_stream_dispatch import (  # noqa: E402
+    select_review_stream,
+    stream_payload_fields,
+)
 from harness_edit_merge import (  # noqa: E402
     HarnessEditMergeError,
     _pr_changed_files_count,
@@ -426,8 +430,12 @@ def dispatch_meta_review(
     """Запросить свежий meta-review в fah-verify (repository_dispatch).
 
     Событие ``meta-review`` с client_payload ``repo``/``pr``/``head_sha``.
-    Любая ошибка (403/404 — нет прав/репо недоступно, сеть) — KernelMergeError:
-    вызывающий обязан fail-closed отклонить merge с понятным комментарием.
+    Плюс опциональная metadata параллельных потоков ревью (схема владельца
+    2026-12-17): свободный поток с наименьшим номером по live active
+    meta-review runs; сбой API — dispatch без stream-полей (ревьюер
+    выберет поток сам). Любая ошибка dispatch'а (403/404 — нет
+    прав/репо недоступно, сеть) — KernelMergeError: вызывающий обязан
+    fail-closed отклонить merge с понятным комментарием.
     """
     if not VERIFY_REPO_RE.fullmatch(verify_repo or ""):
         raise KernelMergeError(
@@ -435,13 +443,20 @@ def dispatch_meta_review(
         )
     if not head_sha:
         raise KernelMergeError("dispatch meta-review: пустой head SHA — merge запрещён")
+    stream, busy_streams, fallback_streams = select_review_stream(
+        gh, verify_repo
+    )
+    client_payload: dict[str, Any] = {
+        "repo": repo,
+        "pr": int(pr_number),
+        "head_sha": head_sha,
+    }
+    client_payload.update(
+        stream_payload_fields(stream, busy_streams, fallback_streams)
+    )
     payload = {
         "event_type": CHECK_NAME,
-        "client_payload": {
-            "repo": repo,
-            "pr": int(pr_number),
-            "head_sha": head_sha,
-        },
+        "client_payload": client_payload,
     }
     try:
         gh.post(f"/repos/{verify_repo}/dispatches", payload)
