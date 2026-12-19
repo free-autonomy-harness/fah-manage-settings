@@ -13,12 +13,17 @@ Workflow всегда диспатчится с ``ref=main``: исполняют
 main, сам merge) остаются внутри ``scripts/manual_dev_merge.py``; train
 только решает, стоит ли будить merger, и не создаёт собственных статусов.
 
-Почему один dispatch за прогон: у ``manual-dev-merge`` полосы per-repository
-без cancellation, а новый queued run в той же полосе отменяет предыдущий
-pending. Параллельные dispatch'и одного repository бессмысленны и опасны,
-поэтому train сам последовательный: один готовый канал -> один dispatch ->
-(опционально --wait) terminal result, следующий цикл запускается событием
-завершения merger'а или cron-watchdog'ом.
+Планирование по полосам: у ``manual-dev-merge`` concurrency group
+``manage-manual-dev-merge-<lane>``, поэтому разные repository идут
+параллельно, а новый queued run в той же полосе отменяет предыдущий
+pending. Train читает run-name активных runs
+(``manual-dev-merge <lane> <channel_id> <sha>``) и за цикл диспатчит не
+больше одного канала в каждую СВОБОДНУЮ lane: готовые каналы разных
+repository стартуют одновременно, один repository остаётся
+последовательным. Active run без распознаваемого lane (старый workflow
+без run-name) консервативно блокирует ВСЕ lane, чтобы не отменить его
+pending. Следующий цикл запускается событием завершения merger'а или
+cron-watchdog'ом.
 
 Режимы запуска (workflow ``merge-train.yml``):
 
@@ -48,7 +53,9 @@ pending. Параллельные dispatch'и одного repository бессм
    missing при известном mapping -- dispatch producer'а вместо merger'а,
    pending/failure/неизвестное состояние -- skip, mapping None или
    недоступная protection без mapping -- честный skip с причиной;
-8. нет active (queued/in_progress) run'а ``manual-dev-merge``;
+8. в lane канала нет active (queued/in_progress) run'а
+   ``manual-dev-merge``; active run без распознаваемого lane блокирует
+   все lane (консервативно);
 9. по истории runs с этим ``expected_head_sha`` нет уже merged/success
    dispatch'а и нет нерассмотренного failure; повтор разрешён только после
    unavailable или одного failure до meta-review в пределах лимита;
@@ -65,7 +72,8 @@ pending. Параллельные dispatch'и одного repository бессм
 Никаких direct merge/force/самодельных check-run'ов: мутирующие операции --
 ``POST .../manual-dev-merge.yml/dispatches`` и (только когда required
 producer-статуса нет) ``POST <repo>/actions/workflows/<producer>/dispatches``.
-За прогон выполняется ровно один dispatch: либо producer, либо merger.
+За прогон выполняется не более одного dispatch на lane: producer и merger
+одного канала взаимоисключающие, разные lane независимы.
 
 Два клиента (least privilege, App установки не хватает на reads):
 
@@ -112,6 +120,10 @@ DEFAULT_MANIFEST = ROOT / "manual-dev-channels.yml"
 
 MERGER_WORKFLOW_FILE = "manual-dev-merge.yml"
 MERGER_WORKFLOW_NAME = "manage / manual-dev-merge"
+# run-name merger'а: `manual-dev-merge <lane> <channel_id> <sha>`.
+# Lane виден в runs API без result-artifact, поэтому планировщик строит карту
+# занятости полос по именам runs, не дожидаясь их завершения.
+MERGER_RUN_NAME_PREFIX = "manual-dev-merge"
 # Merger всегда диспатчится с default branch: его workflow/скрипт -- trusted
 # код из main, а policy-ветка передаётся только input'ом policy_ref (данные).
 MERGER_WORKFLOW_REF = "main"
@@ -572,11 +584,79 @@ def _run_int_id(run: dict[str, Any]) -> int:
         return 0
 
 
-def active_run(runs: list[dict[str, Any]]) -> dict[str, Any] | None:
-    for run in runs:
-        if str(run.get("status") or "") in ACTIVE_STATUSES:
-            return run
+def parse_run_lane(run: dict[str, Any]) -> str | None:
+    """Lane из run-name ``manual-dev-merge <lane> <channel_id> <sha>``.
+
+    GitHub кладёт run-name в ``display_title`` (``name`` остаётся именем
+    workflow), поэтому смотрим оба поля: точное API-поле с run-name могло
+    меняться, а строгий формат (префикс + канонический owner/repo вторым
+    токеном) защищает от случайного совпадения с commit message. Всё, что не
+    распознано, -- None: вызывающий обязан трактовать такой run консервативно.
+    """
+    for key in ("display_title", "name"):
+        title = str(run.get(key) or "").strip()
+        if not title:
+            continue
+        tokens = title.split()
+        if len(tokens) < 2 or tokens[0] != MERGER_RUN_NAME_PREFIX:
+            continue
+        lane = tokens[1]
+        if mdm.REPO_RE.fullmatch(lane):
+            return lane
     return None
+
+
+@dataclass(frozen=True)
+class LaneOccupancy:
+    """Занятость полос merger'а по активным runs.
+
+    ``lanes`` -- casefold'нутые lane распознанных активных runs (регистр
+    сравниваем без учёта: merger различает ``Owner/Repo`` как другую полосу,
+    и train не должен считать такую полосу свободной). ``block_all`` --
+    есть активный run без распознаваемого lane: старый workflow без
+    run-name, ручной запуск с alias-формой и т.п. Такой run мог занять
+    любую реальную полосу, а новый queued run в той же полосе отменяет его
+    pending, поэтому безопасный default -- блокировать все lane.
+    """
+
+    lanes: frozenset[str] = frozenset()
+    block_all: bool = False
+    run_ids: tuple[int, ...] = ()
+
+    def is_busy(self, lane: str) -> bool:
+        return self.block_all or lane.casefold() in self.lanes
+
+
+def lane_occupancy(runs: list[dict[str, Any]]) -> LaneOccupancy:
+    """Карта занятых lane по активным (queued/in_progress/...) merger runs."""
+    lanes: set[str] = set()
+    run_ids: list[int] = []
+    block_all = False
+    for run in runs:
+        if str(run.get("status") or "") not in ACTIVE_STATUSES:
+            continue
+        run_id = _run_int_id(run)
+        if run_id > 0:
+            run_ids.append(run_id)
+        lane = parse_run_lane(run)
+        if lane is None:
+            block_all = True
+        else:
+            lanes.add(lane.casefold())
+    return LaneOccupancy(frozenset(lanes), block_all, tuple(run_ids))
+
+
+def lane_busy_reason(lane: str, occupancy: LaneOccupancy) -> str:
+    runs = ", ".join(str(run_id) for run_id in occupancy.run_ids) or "?"
+    if occupancy.block_all:
+        return (
+            "перед dispatch: есть active merger run без распознаваемого lane "
+            f"в run-name (runs: {runs}) — консервативно заняты все lane"
+        )
+    return (
+        f"перед dispatch lane {lane} уже занята active merger run "
+        f"(runs: {runs})"
+    )
 
 
 # ------------------------------------------------------- dispatch history
@@ -1311,8 +1391,8 @@ def evaluate_channel(
 
     previous = history.for_sha(head_sha)
     # Active merger runs не привязываются к SHA из artifact'а (его ещё нет):
-    # глобальная занятость merger'а проверяется в начале прогона и повторно
-    # непосредственно перед POST.
+    # занятость lane канала проверяется в начале прогона и повторно
+    # непосредственно перед каждым POST (LaneOccupancy).
     merged = [record for record in previous if record.merged]
     if merged:
         return _skip(
@@ -1374,11 +1454,15 @@ def dispatch_merger(
     repo: str,
     decision: Decision,
 ) -> dict[str, Any]:
-    """Ровно один workflow_dispatch; перед ним повторно проверяется занятость.
+    """Ровно один workflow_dispatch; перед ним повторно проверяется lane.
 
     ``gh`` -- App-клиент (единственный POST), ``gh_read`` -- GITHUB_TOKEN для
     чтения runs. Возвращает ``previous_run_ids`` для ``--wait``: это run'ы,
     уже известные на момент dispatch'а, поэтому новый run отличим от старых.
+
+    Повторная проверка -- только по СВОЕЙ lane канала: активность в других
+    полосах не мешает (они идут параллельно), а активный run без
+    распознаваемого lane по-прежнему блокирует все.
     """
     lane = str(decision.repository or "").strip()
     if not lane:
@@ -1389,15 +1473,12 @@ def dispatch_merger(
     runs = list_workflow_runs(
         gh_read, repo, MERGER_WORKFLOW_FILE, max_runs=10
     )
-    busy = active_run(runs)
-    if busy is not None:
+    occupancy = lane_occupancy(runs)
+    if occupancy.is_busy(lane):
         return {
             "dispatched": False,
             "busy": True,
-            "reason": (
-                f"перед dispatch появился active merger run {_run_int_id(busy)} "
-                f"({busy.get('status')}) — dispatch отменён"
-            ),
+            "reason": lane_busy_reason(lane, occupancy) + " — dispatch отменён",
         }
     previous_run_ids = sorted(
         _run_int_id(run) for run in runs if _run_int_id(run) > 0
@@ -1562,8 +1643,12 @@ def run_train(
         "event": event.as_dict(),
         "exclude_head_sha": "",
         "operator_gate": {},
-        "busy_run_id": 0,
+        "busy_lanes": [],
+        "lanes_blocked_all": False,
+        "active_merger_run_ids": [],
+        "free_lanes": [],
         "decisions": [],
+        "selected": [],
         "dispatched": None,
         "waited": None,
     }
@@ -1651,15 +1736,10 @@ def run_train(
         return 2
 
     runs = list_workflow_runs(gh_read, args.repo, MERGER_WORKFLOW_FILE, max_runs=10)
-    busy = active_run(runs)
-    if busy is not None:
-        plan["busy_run_id"] = _run_int_id(busy)
-        plan["reason"] = (
-            f"manual-dev-merge уже active (run {_run_int_id(busy)}, "
-            f"{busy.get('status')}) — новый dispatch запрещён"
-        )
-        emit()
-        return 0
+    occupancy = lane_occupancy(runs)
+    plan["busy_lanes"] = sorted(occupancy.lanes)
+    plan["lanes_blocked_all"] = occupancy.block_all
+    plan["active_merger_run_ids"] = list(occupancy.run_ids)
 
     if event.name == "workflow_run":
         exclude = _trigger_sha(gh_read, args.repo, event)
@@ -1692,9 +1772,42 @@ def run_train(
     channel_ids = sorted(channels)
     if args.limit > 0:
         channel_ids = channel_ids[: args.limit]
+    if not channel_ids:
+        emit()
+        return 0
+    # Ёмкость цикла = число СВОБОДНЫХ lane среди оцениваемых каналов: одна
+    # lane -- не больше одного dispatch (мержер в одной полосе последователен).
+    free_lanes = {
+        lane
+        for lane in (channels[channel_id].repository for channel_id in channel_ids)
+        if not occupancy.is_busy(lane)
+    }
+    plan["free_lanes"] = sorted(free_lanes)
+    if not free_lanes:
+        if occupancy.block_all:
+            run_ids = ", ".join(str(run_id) for run_id in occupancy.run_ids) or "?"
+            plan["reason"] = (
+                f"manual-dev-merge уже active (run(s) {run_ids}) без "
+                "распознаваемого lane в run-name (старый run) — блокируются "
+                "все lane (консервативно)"
+            )
+        else:
+            plan["reason"] = (
+                "все lane каналов уже заняты active merger runs: "
+                + ", ".join(sorted(occupancy.lanes))
+            )
+        emit()
+        return 0
+    dispatch_limit = len(free_lanes)
+    if args.wait:
+        # --wait ждёт terminal-результат каждого dispatch'а: параллелить его
+        # нельзя, поэтому wait-режим остаётся строго одним dispatch'ем.
+        dispatch_limit = min(dispatch_limit, 1)
     protection_cache: dict[tuple[str, str], tuple[str, ...] | None] = {}
     decisions: list[Decision] = []
-    chosen: Decision | None = None
+    selected: list[Decision] = []
+    selected_lanes: set[str] = set()
+    selected_targets: set[tuple[str, str]] = set()
     # GITHUB_TOKEN привязан к repository этого job'а: чужой repository может
     # ответить 403/404. Это не повод валить весь train -- канал пропускается
     # с явной причиной в плане, остальные каналы продолжают обрабатываться.
@@ -1726,10 +1839,20 @@ def run_train(
             )
             continue
         decisions.append(decision)
-        if decision.dispatches and chosen is None:
-            chosen = decision
-            if mode == "apply":
-                break
+        if not decision.dispatches or len(selected) >= dispatch_limit:
+            continue
+        # Один dispatch на lane за цикл: второй queued run в той же полосе
+        # отменил бы pending первого. Занятая lane и lane, уже выбранная в
+        # этом цикле, пропускаются; один SHA не диспатчится дважды.
+        if occupancy.is_busy(decision.repository):
+            continue
+        if decision.repository.casefold() in selected_lanes:
+            continue
+        if (decision.repository.casefold(), decision.head_sha) in selected_targets:
+            continue
+        selected.append(decision)
+        selected_lanes.add(decision.repository.casefold())
+        selected_targets.add((decision.repository.casefold(), decision.head_sha))
     plan["unreadable"] = unreadable
     plan["decisions"] = [decision.as_dict() for decision in decisions]
     plan["ready"] = [
@@ -1740,45 +1863,61 @@ def run_train(
         for decision in decisions
         if decision.action == "dispatch_producer"
     ]
+    plan["selected"] = [decision.channel_id for decision in selected]
 
-    if chosen is None or mode != "apply":
+    if not selected or mode != "apply":
         emit()
         return 0
 
-    policy = channels[chosen.channel_id]
-    # R1: TOCTOU -- PR мог уехать на новый head, а self-канал -- принести другую
-    # policy в ветку. Повторяем exact проверку непосредственно перед POST.
-    recheck = pre_dispatch_recheck(gh_read, policy, chosen)
-    if recheck:
-        plan["reason"] = recheck
-        plan["dispatched"] = {"dispatched": False, "reason": recheck}
-        emit()
-        return 0
-
-    if chosen.action == "dispatch_producer":
-        dispatched = dispatch_producer(gh, chosen)
-        plan["dispatched"] = dispatched
-        emit()
-        return 0 if dispatched.get("dispatched") else 1
-
-    dispatched = dispatch_merger(gh, gh_read, args.repo, chosen)
-    previous_run_ids = set(dispatched.pop("previous_run_ids", []))
-    plan["dispatched"] = dispatched
-    if dispatched.get("dispatched") and args.wait:
-        plan["waited"] = wait_for_merger_run(
-            gh_read,
-            args.repo,
-            previous_run_ids=previous_run_ids,
-            timeout=args.wait_timeout,
-            poll=args.poll_interval,
-            sleep=sleep,
-            clock=clock,
-        )
+    results: list[dict[str, Any]] = []
+    waited: dict[str, Any] | None = None
+    for chosen in selected:
+        policy = channels[chosen.channel_id]
+        # R1: TOCTOU -- PR мог уехать на новый head, а self-канал -- принести
+        # другую policy в ветку. Повторяем exact проверку перед каждым POST.
+        recheck = pre_dispatch_recheck(gh_read, policy, chosen)
+        if recheck:
+            if not plan.get("reason"):
+                plan["reason"] = recheck
+            results.append(
+                {
+                    "channel_id": chosen.channel_id,
+                    "kind": (
+                        "producer"
+                        if chosen.action == "dispatch_producer"
+                        else "merger"
+                    ),
+                    "dispatched": False,
+                    "cancelled": True,
+                    "reason": recheck,
+                }
+            )
+            continue
+        if chosen.action == "dispatch_producer":
+            dispatched = dispatch_producer(gh, chosen)
+        else:
+            dispatched = dispatch_merger(gh, gh_read, args.repo, chosen)
+            previous_run_ids = set(dispatched.pop("previous_run_ids", []))
+            if dispatched.get("dispatched") and args.wait:
+                waited = wait_for_merger_run(
+                    gh_read,
+                    args.repo,
+                    previous_run_ids=previous_run_ids,
+                    timeout=args.wait_timeout,
+                    poll=args.poll_interval,
+                    sleep=sleep,
+                    clock=clock,
+                )
+        results.append({"channel_id": chosen.channel_id, **dispatched})
+    plan["dispatched"] = results
+    plan["waited"] = waited
     emit()
-    if dispatched.get("dispatched"):
+    if any(result.get("dispatched") for result in results):
         return 0
-    # Проигранная гонка с уже запущенным merger'ом -- штатный skip, не ошибка.
-    return 0 if dispatched.get("busy") else 1
+    # Проигранные гонки (lane занята) и TOCTOU-отмены -- штатные skip, не ошибки.
+    if all(result.get("busy") or result.get("cancelled") for result in results):
+        return 0
+    return 1
 
 
 def build_parser() -> argparse.ArgumentParser:
