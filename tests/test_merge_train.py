@@ -5,7 +5,8 @@ manual-dev-merge за прогон. Dispatch разрешён только дл�
 открытым non-draft PR на exact head SHA, полным Files API == allowed_paths,
 успешными native checks, отсутствием cached reject (unavailable ограничен),
 свободным merger'ом и без уже смерженного/проваленного dispatch'а на этом SHA.
-Self-канал policy-PR диспатчится в ветку PR, обычный -- в base/main.
+Self-канал policy-PR и обычный канал диспатчатся только в main (default
+branch), никогда -- в ветку PR.
 Event-режим workflow_run по умолчанию apply и не дублирует только что
 обработанный SHA; workflow_dispatch по умолчанию dry-run.
 """
@@ -628,15 +629,11 @@ class DispatchTest(MergeTrainTestCase):
         self.assertFalse(plan["dispatched"]["dispatched"])
 
     def test_self_channel_policy_drift_cancels_post(self) -> None:
+        # Локальный manifest -- main на момент checkout (уже widened), ветка PR
+        # совпадает с ним, а live main уехал на обычную запись. Guard обязан
+        # сверяться именно с live main: под устаревшим локальным main dispatch
+        # прошёл бы, хотя merger из main увидит другую policy.
         policy = channel(
-            "manage-self",
-            repository=MANAGE_REPO,
-            pr=7,
-            head_ref="feat/policy-wave",
-            allowed_paths=("manual-dev-channels.yml",),
-        )
-        self.setup_channel(policy, file_names=["manual-dev-channels.yml"])
-        widened = channel(
             "manage-self",
             repository=MANAGE_REPO,
             pr=7,
@@ -646,9 +643,26 @@ class DispatchTest(MergeTrainTestCase):
                 "scripts/manual_dev_merge.py",
             ),
         )
+        self.setup_channel(
+            policy,
+            file_names=["manual-dev-channels.yml", "scripts/manual_dev_merge.py"],
+        )
+        ordinary = channel(
+            "manage-self",
+            repository=MANAGE_REPO,
+            pr=7,
+            head_ref="feat/policy-wave",
+            allowed_paths=("manual-dev-channels.yml",),
+        )
+
+        def contents(path: str) -> dict:
+            if f"ref={HEAD_SHA}" in path:
+                return contents_payload(policy_document(policy))
+            self.assertIn("ref=main", path)
+            return contents_payload(policy_document(ordinary))
+
         self.gh.on_get(
-            f"/repos/{MANAGE_REPO}/contents/manual-dev-channels.yml",
-            contents_payload(policy_document(widened)),
+            f"/repos/{MANAGE_REPO}/contents/manual-dev-channels.yml", contents
         )
         manifest = self.write_manifest(policy)
         code, stdout, _ = self.run_cli(self.base_argv(manifest) + ["--apply"])
@@ -657,6 +671,12 @@ class DispatchTest(MergeTrainTestCase):
         plan = json.loads(stdout)
         self.assertIn("policy drift", plan["reason"])
         self.assertIn("allowed_paths", plan["reason"])
+        # В reason -- значения live main, а не локального manifest.
+        self.assertIn("main=('manual-dev-channels.yml',)", plan["reason"])
+        self.assertIn(
+            "branch=('manual-dev-channels.yml', 'scripts/manual_dev_merge.py')",
+            plan["reason"],
+        )
 
     def test_self_channel_policy_unreadable_cancels_post(self) -> None:
         policy = channel(

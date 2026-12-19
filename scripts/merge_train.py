@@ -259,12 +259,15 @@ def self_channel_policy_drift(
     """Проверить self-канал перед dispatch'ем; пустая строка = можно.
 
     Merger всегда диспатчится из main (``dispatch_ref``), поэтому self-канал
-    безопасен только если его ``channel_id`` уже существует в policy main:
-    запись ветки на exact head SHA обязана совпасть с frozen main-записью по
+    безопасен только если его ``channel_id`` уже существует в policy main
+    (live, по ref=main):
+    запись ветки на exact head SHA обязана совпасть с live main-записью по
     всем полям (расширенный allowed_paths, ослабленные native checks, другой
-    PR/head_ref -- отказ). НОВЫЙ self-канал (есть только в ветке) не
-    диспатчится: merger из main его не увидит, а branch-ref попытка запрещена;
-    его проведёт trusted-merger policy_ref-механизм (fah-manage-settings#86).
+    PR/head_ref -- отказ). Main читается в момент проверки, а не берётся из
+    checkout: устаревший локальный main не эталон. НОВЫЙ self-канал (есть
+    только в ветке) не диспатчится: merger из main его не увидит, а branch-ref
+    попытка запрещена; его проведёт trusted-merger policy_ref-механизм
+    (fah-manage-settings#86).
     """
     try:
         branch = _policy_entry(gh, policy, head_sha)
@@ -286,7 +289,10 @@ def self_channel_policy_drift(
         )
     problems = []
     for name in _POLICY_COMPARED_FIELDS:
-        main_value = getattr(policy, name)
+        # Эталон -- live main-entry, а не frozen policy из checkout: main мог
+        # уехать между checkout и POST, и ветка, равная устаревшему main, не
+        # должна проходить guard.
+        main_value = getattr(main_entry, name)
         branch_value = getattr(branch, name)
         if main_value != branch_value:
             problems.append(f"{name} main={main_value!r} branch={branch_value!r}")
