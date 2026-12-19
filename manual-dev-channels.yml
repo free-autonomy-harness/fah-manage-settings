@@ -6380,6 +6380,7 @@ channels:
     issue_repo: null
     allowed_paths:
       - .github/workflows/manual-dev-merge.yml
+      - .github/workflows/merge-train.yml
       - manual-dev-channels.yml
       - scripts/merge_train.py
       - tests/test_manual_dev_merge.py

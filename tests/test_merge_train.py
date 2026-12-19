@@ -1,10 +1,12 @@
 """Тесты merge-train dispatcher'а.
 
-Контракт: train сам ничего не мержит и делает ровно один workflow_dispatch
-manual-dev-merge за прогон. Dispatch разрешён только для enabled канала с
-открытым non-draft PR на exact head SHA, полным Files API == allowed_paths,
-успешными native checks, отсутствием cached reject (unavailable ограничен),
-свободным merger'ом и без уже смерженного/проваленного dispatch'а на этом SHA.
+Контракт: train сам ничего не мержит и за прогон делает не больше одного
+workflow_dispatch manual-dev-merge на КАЖДУЮ свободную lane (per-repository
+полосу merger'а), а не один глобально. Dispatch разрешён только для enabled
+канала с открытым non-draft PR на exact head SHA, полным Files API ==
+allowed_paths, успешными native checks, отсутствием cached reject (unavailable
+ограничен), свободной lane канала и без уже смерженного/проваленного
+dispatch'а на этом SHA.
 Merger всегда диспатчится с ref=main: self-канал передаёт ветку policy-PR
 только input'ом policy_ref (policy как данные), обычный канал -- policy_ref=main.
 Event-режим workflow_run по умолчанию apply и не дублирует только что

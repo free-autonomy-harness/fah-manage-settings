@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Автономный последовательный merge-train для manual-dev каналов.
+"""Автономный merge-train для manual-dev каналов с планированием по полосам.
 
 Train ничего не мержит сам. Он читает frozen ``manual-dev-channels.yml``,
-находит первый канал, который заведомо готов к trusted merge, и делает РОВНО
-ОДИН ``workflow_dispatch`` workflow ``manage / manual-dev-merge`` с теми же
-входами, что и ручной запуск: ``channel_id`` + exact ``expected_head_sha`` +
-``lane`` (= repository канала, чтобы merger шёл в последовательной полосе
-этого repository) + ``policy_ref`` (откуда merger ЧИТАЕТ policy как данные).
+находит каналы, заведомо готовые к trusted merge, и делает ``workflow_dispatch``
+workflow ``manage / manual-dev-merge`` с теми же входами, что и ручной запуск:
+``channel_id`` + exact ``expected_head_sha`` + ``lane`` (= repository канала,
+чтобы merger шёл в последовательной полосе этого repository) + ``policy_ref``
+(откуда merger ЧИТАЕТ policy как данные).
 Workflow всегда диспатчится с ``ref=main``: исполняются доверенные workflow и
 скрипт из main, а ветка policy-PR не даёт исполняемого кода. Все real гейты
 (fresh meta-review, native checks, paths, pause, TOCTOU, сверка policy_ref с
