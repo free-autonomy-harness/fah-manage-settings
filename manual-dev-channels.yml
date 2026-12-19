@@ -5649,6 +5649,7 @@ channels:
     issue_repo: null
     allowed_paths:
       - manual-dev-channels.yml
+      - scripts/manual_dev_merge.py
       - scripts/merge_train.py
       - tests/test_manual_dev_merge.py
       - tests/test_merge_train.py
