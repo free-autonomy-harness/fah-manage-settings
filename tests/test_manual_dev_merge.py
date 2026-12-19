@@ -600,6 +600,11 @@ class ManifestTest(unittest.TestCase):
         # P34 выключает 45 merged-каналов (live-аудит 2026-12-19: все PR
         # merged, ни один open PR не делит head_ref с кандидатом) → ровно
         # 52 enabled; + self-<N> новой волны → 53.
+        # P35 (стек на P34) добавляет 4 суффикс-канала волны 35
+        # (fah-verify-30b, fah-work-55b, fah-core-313b, fah-core-352b) для
+        # дрейфа allowed_paths у открытых PR: старые main-каналы нельзя
+        # править (field-diff), а дубли с РАЗНЫМИ путями -- W-DUP, не E-DUP.
+        # + self-118 → ровно 58 enabled.
         self.assertEqual(
             {cid for cid, p in POLICIES.items() if p.enabled},
             {
@@ -712,12 +717,18 @@ class ManifestTest(unittest.TestCase):
                 # self-116: this policy PR's self channel
                 "fah-manage-settings-116",
                 "fah-manage-settings-117",
+                # P35 wave 35: suffix records for drifted allowed_paths
+                "fah-verify-30b",
+                "fah-work-55b",
+                "fah-core-313b",
+                "fah-core-352b",
+                "fah-manage-settings-118",
             },
         )
 
     def test_required_channels_and_frozen_policy_are_exact(self) -> None:
-        self.assertEqual(len(POLICIES), 372)
-        self.assertEqual(sum(1 for policy in POLICIES.values() if policy.enabled), 53)
+        self.assertEqual(len(POLICIES), 377)
+        self.assertEqual(sum(1 for policy in POLICIES.values() if policy.enabled), 58)
         self.assertEqual(
             set(POLICIES),
             {
@@ -1138,6 +1149,12 @@ class ManifestTest(unittest.TestCase):
                 # self-116: this policy PR's self channel
                 "fah-manage-settings-116",
                 "fah-manage-settings-117",
+                # P35 wave 35: suffix records for drifted allowed_paths
+                "fah-verify-30b",
+                "fah-work-55b",
+                "fah-core-313b",
+                "fah-core-352b",
+                "fah-manage-settings-118",
             },
         )
         # P4 cleanup: merged-enabled channels are audit records now.
