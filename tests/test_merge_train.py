@@ -262,8 +262,11 @@ def contents_payload(document: dict) -> dict:
 
 class MergeTrainTestCase(unittest.TestCase):
     def setUp(self) -> None:
-        self.gh = FakeGitHub()
-        self.gh.on_get(
+        # Два клиента как в workflow: reader = GITHUB_TOKEN (все GET'ы),
+        # app = App-токен (единственный POST dispatch'ей).
+        self.reader = FakeGitHub()
+        self.app = FakeGitHub()
+        self.reader.on_get(
             f"/repos/{MANAGE_REPO}/actions/workflows/{mt.MERGER_WORKFLOW_FILE}/runs",
             {"workflow_runs": []},
         )
@@ -279,6 +282,11 @@ class MergeTrainTestCase(unittest.TestCase):
         self.addCleanup(patcher.stop)
 
     def tearDown(self) -> None:
+        # Инвариант двух токенов после КАЖДОГО теста (включая негативные):
+        # read-клиент (GITHUB_TOKEN) никогда не POST'ит, App-клиент никогда
+        # не GET'ит. Иначе POST через read-токен остался бы незамеченным.
+        self.assertEqual(self.reader.posts, [])
+        self.assertEqual(self.app.gets, [])
         for path in self._temp_files:
             try:
                 os.unlink(path)
@@ -334,10 +342,10 @@ class MergeTrainTestCase(unittest.TestCase):
                 else ["src/app.py"]
             )
         entries = [file_entry(name) for name in file_names]
-        self.gh.on_get(
+        self.reader.on_get(
             f"/repos/{repo}/pulls/{policy.pr}/files", entries
         )
-        self.gh.on_get(
+        self.reader.on_get(
             f"/repos/{repo}/pulls/{policy.pr}",
             pr_payload(
                 policy,
@@ -358,11 +366,11 @@ class MergeTrainTestCase(unittest.TestCase):
                 else [native_run(name=name, sha=sha)]
             )
         runs_by_name["meta-review"] = review_runs or []
-        self.gh.on_get(
+        self.reader.on_get(
             f"/repos/{repo}/commits/{sha}/check-runs",
             check_runs_handler(runs_by_name),
         )
-        self.gh.on_get(
+        self.reader.on_get(
             f"/repos/{repo}/actions/variables/HARNESS_PAUSED", {"value": "false"}
         )
 
@@ -379,7 +387,7 @@ class MergeTrainTestCase(unittest.TestCase):
         artifact_url = (
             f"https://api.github.com/repos/{MANAGE_REPO}/actions/artifacts/{run_id}/zip"
         )
-        self.gh.on_get(
+        self.reader.on_get(
             f"/repos/{MANAGE_REPO}/actions/runs/{run_id}/artifacts",
             {
                 "artifacts": [
@@ -391,7 +399,7 @@ class MergeTrainTestCase(unittest.TestCase):
                 ]
             },
         )
-        self.gh.downloads[artifact_url] = artifact_zip(
+        self.reader.downloads[artifact_url] = artifact_zip(
             {
                 "expected_head_sha": sha,
                 "merged": merged,
@@ -410,7 +418,7 @@ class MergeTrainTestCase(unittest.TestCase):
         self.set_runs(runs)
 
     def _runs_payload(self) -> list[dict]:
-        for prefix, payload in self.gh._gets:
+        for prefix, payload in self.reader._gets:
             if prefix.endswith(f"/{mt.MERGER_WORKFLOW_FILE}/runs"):
                 if callable(payload):
                     return list(payload(prefix).get("workflow_runs") or [])
@@ -418,12 +426,12 @@ class MergeTrainTestCase(unittest.TestCase):
         return []
 
     def set_runs(self, runs: list[dict]) -> None:
-        self.gh._gets = [
+        self.reader._gets = [
             (prefix, payload)
-            for prefix, payload in self.gh._gets
+            for prefix, payload in self.reader._gets
             if not prefix.endswith(f"/{mt.MERGER_WORKFLOW_FILE}/runs")
         ]
-        self.gh.on_get(
+        self.reader.on_get(
             f"/repos/{MANAGE_REPO}/actions/workflows/{mt.MERGER_WORKFLOW_FILE}/runs",
             {"workflow_runs": runs},
         )
@@ -448,7 +456,7 @@ class MergeTrainTestCase(unittest.TestCase):
         stdout = io.StringIO()
         stderr = io.StringIO()
         with redirect_stdout(stdout), redirect_stderr(stderr):
-            code = mt.main(argv, gh=self.gh, sleep=lambda _seconds: None)
+            code = mt.main(argv, gh=self.app, gh_read=self.reader, sleep=lambda _seconds: None)
         return code, stdout.getvalue(), stderr.getvalue()
 
     def evaluate(
@@ -460,10 +468,10 @@ class MergeTrainTestCase(unittest.TestCase):
         runs: list[dict] | None = None,
     ) -> mt.Decision:
         history = mt.RunHistory(
-            self.gh, MANAGE_REPO, runs or [], limit=len(runs or [])
+            self.reader, MANAGE_REPO, runs or [], limit=len(runs or [])
         )
         return mt.evaluate_channel(
-            self.gh,
+            self.reader,
             policy,
             reviewer_app_id=REVIEWER_APP_ID,
             manage_app_id=MANAGE_APP_ID,
@@ -483,8 +491,12 @@ class DispatchTest(MergeTrainTestCase):
             self.base_argv(manifest) + ["--apply"]
         )
         self.assertEqual(code, 0, stderr)
-        self.assertEqual(len(self.gh.posts), 1)
-        path, data = self.gh.posts[0]
+        self.assertEqual(len(self.app.posts), 1)
+        # Клиенты не смешиваются: POST -- только App, GET -- только reader.
+        self.assertEqual(self.app.gets, [])
+        self.assertEqual(self.reader.posts, [])
+        self.assertTrue(self.reader.gets)
+        path, data = self.app.posts[0]
         self.assertEqual(
             path,
             f"/repos/{MANAGE_REPO}/actions/workflows/"
@@ -503,6 +515,27 @@ class DispatchTest(MergeTrainTestCase):
         self.assertEqual(plan["mode"], "apply")
         self.assertEqual(plan["ready"], [policy.channel_id])
 
+    def test_unreadable_repo_skips_channel_and_train_continues(self) -> None:
+        # GITHUB_TOKEN привязан к repository этого job'а: чужой repository
+        # может ответить 404/403. Train обязан пропустить канал с явной
+        # причиной и продолжить, а не упасть целиком (FakeGitHub даёт 404
+        # на неизвестный маршрут -- как живой API для недоступного репо).
+        foreign = channel(
+            "foreign", repository="free-autonomy-harness/fah-docs", pr=9
+        )
+        readable = channel("readable")
+        self.setup_channel(readable)
+        manifest = self.write_manifest(foreign, readable)
+        code, stdout, stderr = self.run_cli(self.base_argv(manifest) + ["--apply"])
+        self.assertEqual(code, 0, stderr)
+        plan = json.loads(stdout)
+        decisions = {d["channel_id"]: d for d in plan["decisions"]}
+        self.assertEqual(decisions["foreign"]["action"], "skip")
+        self.assertIn("PR недоступен", decisions["foreign"]["reason"])
+        self.assertEqual(plan["ready"], [readable.channel_id])
+        self.assertEqual(len(self.app.posts), 1)
+        self.assertEqual(self.reader.posts, [])
+
     def test_dispatch_merger_refuses_empty_lane(self) -> None:
         decision = mt.Decision(
             channel_id="broken",
@@ -512,10 +545,10 @@ class DispatchTest(MergeTrainTestCase):
             head_sha=HEAD_SHA,
             dispatch_ref="main",
         )
-        result = mt.dispatch_merger(self.gh, MANAGE_REPO, decision)
+        result = mt.dispatch_merger(self.app, self.reader, MANAGE_REPO, decision)
         self.assertFalse(result["dispatched"])
         self.assertIn("lane", result["reason"])
-        self.assertEqual(self.gh.posts, [])
+        self.assertEqual(self.app.posts, [])
 
     def test_dry_run_is_default_and_never_dispatches(self) -> None:
         policy = channel()
@@ -523,7 +556,7 @@ class DispatchTest(MergeTrainTestCase):
         manifest = self.write_manifest(policy)
         code, stdout, stderr = self.run_cli(self.base_argv(manifest))
         self.assertEqual(code, 0, stderr)
-        self.assertEqual(self.gh.posts, [])
+        self.assertEqual(self.app.posts, [])
         plan = json.loads(stdout)
         self.assertEqual(plan["mode"], "dry_run")
         self.assertEqual(plan["ready"], [policy.channel_id])
@@ -556,23 +589,23 @@ class DispatchTest(MergeTrainTestCase):
         self.setup_channel(
             policy, file_names=["manual-dev-channels.yml"]
         )
-        self.gh.on_get(
+        self.reader.on_get(
             f"/repos/{MANAGE_REPO}/contents/manual-dev-channels.yml",
             contents_payload(policy_document(policy)),
         )
         manifest = self.write_manifest(policy)
         code, _, stderr = self.run_cli(self.base_argv(manifest) + ["--apply"])
         self.assertEqual(code, 0, stderr)
-        self.assertEqual(len(self.gh.posts), 1)
+        self.assertEqual(len(self.app.posts), 1)
         # Merger никогда не диспатчится с ветки PR: workflow исполнялся бы из
         # ветки с секретами и App-токеном.
-        self.assertEqual(self.gh.posts[0][1]["ref"], "main")
+        self.assertEqual(self.app.posts[0][1]["ref"], "main")
         # Полоса = repository канала, а не head_ref.
-        self.assertEqual(self.gh.posts[0][1]["inputs"]["lane"], MANAGE_REPO)
+        self.assertEqual(self.app.posts[0][1]["inputs"]["lane"], MANAGE_REPO)
         # Policy ветки читается на exact head SHA, main -- для existence check.
         contents_gets = [
             path
-            for path in self.gh.gets
+            for path in self.reader.gets
             if "/contents/manual-dev-channels.yml" in path
         ]
         self.assertTrue(contents_gets)
@@ -596,13 +629,13 @@ class DispatchTest(MergeTrainTestCase):
                 return contents_payload(policy_document())
             return contents_payload(policy_document(policy))
 
-        self.gh.on_get(
+        self.reader.on_get(
             f"/repos/{MANAGE_REPO}/contents/manual-dev-channels.yml", contents
         )
         manifest = self.write_manifest(policy)
         code, stdout, _ = self.run_cli(self.base_argv(manifest) + ["--apply"])
         self.assertEqual(code, 0)
-        self.assertEqual(self.gh.posts, [])
+        self.assertEqual(self.app.posts, [])
         reason = json.loads(stdout)["reason"]
         self.assertIn("not in main yet", reason)
         self.assertIn("#86", reason)
@@ -617,13 +650,13 @@ class DispatchTest(MergeTrainTestCase):
             sha = HEAD_SHA if calls["n"] == 1 else OTHER_SHA
             return pr_payload(policy, sha=sha)
 
-        self.gh.on_get(
+        self.reader.on_get(
             f"/repos/{policy.repository}/pulls/{policy.pr}", pr_payload_handler
         )
         manifest = self.write_manifest(policy)
         code, stdout, _ = self.run_cli(self.base_argv(manifest) + ["--apply"])
         self.assertEqual(code, 0)
-        self.assertEqual(self.gh.posts, [])
+        self.assertEqual(self.app.posts, [])
         plan = json.loads(stdout)
         self.assertIn("TOCTOU", plan["reason"])
         self.assertFalse(plan["dispatched"]["dispatched"])
@@ -661,13 +694,13 @@ class DispatchTest(MergeTrainTestCase):
             self.assertIn("ref=main", path)
             return contents_payload(policy_document(ordinary))
 
-        self.gh.on_get(
+        self.reader.on_get(
             f"/repos/{MANAGE_REPO}/contents/manual-dev-channels.yml", contents
         )
         manifest = self.write_manifest(policy)
         code, stdout, _ = self.run_cli(self.base_argv(manifest) + ["--apply"])
         self.assertEqual(code, 0)
-        self.assertEqual(self.gh.posts, [])
+        self.assertEqual(self.app.posts, [])
         plan = json.loads(stdout)
         self.assertIn("policy drift", plan["reason"])
         self.assertIn("allowed_paths", plan["reason"])
@@ -690,7 +723,7 @@ class DispatchTest(MergeTrainTestCase):
         manifest = self.write_manifest(policy)
         code, stdout, _ = self.run_cli(self.base_argv(manifest) + ["--apply"])
         self.assertEqual(code, 0)
-        self.assertEqual(self.gh.posts, [])
+        self.assertEqual(self.app.posts, [])
         self.assertIn("policy ветки не читается", json.loads(stdout)["reason"])
 
     def test_self_channel_wrapped_base64_is_decoded(self) -> None:
@@ -710,15 +743,15 @@ class DispatchTest(MergeTrainTestCase):
             "\n".join(encoded[i:i + 60] for i in range(0, len(encoded), 60))
             + "\n"
         )
-        self.gh.on_get(
+        self.reader.on_get(
             f"/repos/{MANAGE_REPO}/contents/manual-dev-channels.yml",
             payload,
         )
         manifest = self.write_manifest(policy)
         code, _, stderr = self.run_cli(self.base_argv(manifest) + ["--apply"])
         self.assertEqual(code, 0, stderr)
-        self.assertEqual(len(self.gh.posts), 1)
-        self.assertEqual(self.gh.posts[0][1]["ref"], "main")
+        self.assertEqual(len(self.app.posts), 1)
+        self.assertEqual(self.app.posts[0][1]["ref"], "main")
 
     def test_limit_caps_number_of_evaluated_channels(self) -> None:
         first = channel("aaa", pr=1)
@@ -734,7 +767,7 @@ class DispatchTest(MergeTrainTestCase):
         self.assertEqual(len(plan["decisions"]), 1)
         self.assertEqual(plan["decisions"][0]["channel_id"], "aaa")
         self.assertFalse(
-            any("/pulls/2" in path for path in self.gh.gets),
+            any("/pulls/2" in path for path in self.reader.gets),
             "второй канал не должен читаться при --limit 1",
         )
 
@@ -828,13 +861,13 @@ class SkipTest(MergeTrainTestCase):
         argv[argv.index("--pause-value") + 1] = "true"
         code, stdout, _ = self.run_cli(argv + ["--apply"])
         self.assertEqual(code, 0)
-        self.assertEqual(self.gh.posts, [])
+        self.assertEqual(self.app.posts, [])
         self.assertIn("HARNESS_PAUSED=true", json.loads(stdout)["reason"])
 
     def test_target_repo_pause_is_skipped(self) -> None:
         policy = channel()
         self.setup_channel(policy)
-        self.gh.on_get(
+        self.reader.on_get(
             f"/repos/{policy.repository}/actions/variables/HARNESS_PAUSED",
             {"value": "true"},
         )
@@ -849,7 +882,7 @@ class SkipTest(MergeTrainTestCase):
         manifest = self.write_manifest(policy)
         code, stdout, _ = self.run_cli(self.base_argv(manifest) + ["--apply"])
         self.assertEqual(code, 0)
-        self.assertEqual(self.gh.posts, [])
+        self.assertEqual(self.app.posts, [])
         self.assertIn("уже active", json.loads(stdout)["reason"])
 
     def test_busy_run_appearing_before_post_cancels_dispatch(self) -> None:
@@ -869,7 +902,7 @@ class SkipTest(MergeTrainTestCase):
                 ]
             }
 
-        self.gh.on_get(
+        self.reader.on_get(
             f"/repos/{MANAGE_REPO}/actions/workflows/"
             f"{mt.MERGER_WORKFLOW_FILE}/runs",
             runs_payload,
@@ -878,11 +911,11 @@ class SkipTest(MergeTrainTestCase):
         def forbidden_post() -> None:
             self.fail("POST не должен происходить: merger уже active")
 
-        self.gh.post_hook = forbidden_post
+        self.app.post_hook = forbidden_post
         manifest = self.write_manifest(policy)
         code, stdout, _ = self.run_cli(self.base_argv(manifest) + ["--apply"])
         self.assertEqual(code, 0)
-        self.assertEqual(self.gh.posts, [])
+        self.assertEqual(self.app.posts, [])
         dispatched = json.loads(stdout)["dispatched"]
         self.assertFalse(dispatched["dispatched"])
         self.assertTrue(dispatched["busy"])
@@ -986,9 +1019,9 @@ class EventModeTest(MergeTrainTestCase):
         plan = json.loads(stdout)
         self.assertEqual(plan["mode"], "apply")
         self.assertEqual(plan["exclude_head_sha"], HEAD_SHA)
-        self.assertEqual(len(self.gh.posts), 1)
+        self.assertEqual(len(self.app.posts), 1)
         self.assertEqual(
-            self.gh.posts[0][1]["inputs"]["channel_id"], "bbb"
+            self.app.posts[0][1]["inputs"]["channel_id"], "bbb"
         )
 
     def test_event_from_own_workflow_is_ignored(self) -> None:
@@ -1004,7 +1037,7 @@ class EventModeTest(MergeTrainTestCase):
             + ["--event-name", "workflow_run", "--event-path", event_path]
         )
         self.assertEqual(code, 0)
-        self.assertEqual(self.gh.posts, [])
+        self.assertEqual(self.app.posts, [])
         self.assertIn("игнорируется", json.loads(stdout)["reason"])
 
     def test_non_terminal_event_run_is_skipped(self) -> None:
@@ -1017,7 +1050,7 @@ class EventModeTest(MergeTrainTestCase):
             + ["--event-name", "workflow_run", "--event-path", event_path]
         )
         self.assertEqual(code, 0)
-        self.assertEqual(self.gh.posts, [])
+        self.assertEqual(self.app.posts, [])
         self.assertIn("не terminal", json.loads(stdout)["reason"])
 
     def test_event_mode_defaults_to_apply_when_trigger_sha_unknown(self) -> None:
@@ -1035,7 +1068,7 @@ class EventModeTest(MergeTrainTestCase):
         plan = json.loads(stdout)
         self.assertEqual(plan["mode"], "apply")
         self.assertEqual(plan["exclude_head_sha"], "")
-        self.assertEqual(self.gh.posts, [])
+        self.assertEqual(self.app.posts, [])
         self.assertIn("WARNING", stderr)
 
     def test_operator_gate_mismatch_fails_closed_in_apply(self) -> None:
@@ -1046,7 +1079,7 @@ class EventModeTest(MergeTrainTestCase):
         argv[argv.index("--dispatch-actor") + 1] = "other-bot[bot]"
         code, _, stderr = self.run_cli(argv + ["--apply"])
         self.assertEqual(code, 1)
-        self.assertEqual(self.gh.posts, [])
+        self.assertEqual(self.app.posts, [])
         self.assertIn("operator gate", stderr)
 
     def test_operator_gate_mismatch_is_only_a_warning_in_dry_run(self) -> None:
@@ -1057,7 +1090,7 @@ class EventModeTest(MergeTrainTestCase):
         argv[argv.index("--dispatch-actor") + 1] = "other-bot[bot]"
         code, _, stderr = self.run_cli(argv + ["--dry-run"])
         self.assertEqual(code, 0)
-        self.assertEqual(self.gh.posts, [])
+        self.assertEqual(self.app.posts, [])
         self.assertIn("WARNING", stderr)
 
     def test_operator_gate_allows_trusted_merger_bot(self) -> None:
@@ -1071,7 +1104,7 @@ class EventModeTest(MergeTrainTestCase):
         argv[argv.index("--dispatch-actor") + 1] = mt.MERGER_BOT_ACTOR
         code, stdout, stderr = self.run_cli(argv + ["--apply"])
         self.assertEqual(code, 0, stderr)
-        self.assertEqual(len(self.gh.posts), 1)
+        self.assertEqual(len(self.app.posts), 1)
         gate = json.loads(stdout)["operator_gate"]
         self.assertTrue(gate["compatible"])
         self.assertEqual(gate["merger_bot_actor"], mt.MERGER_BOT_ACTOR)
@@ -1113,7 +1146,7 @@ class EventModeTest(MergeTrainTestCase):
         argv[argv.index("--merger-operator") + 1] = ""
         code, stdout, stderr = self.run_cli(argv + ["--apply"])
         self.assertEqual(code, 1)
-        self.assertEqual(self.gh.posts, [])
+        self.assertEqual(self.app.posts, [])
         self.assertIn("operator gate", stderr)
         self.assertFalse(json.loads(stdout)["operator_gate"]["compatible"])
 
@@ -1166,8 +1199,21 @@ class DispatchRefGuardTest(MergeTrainTestCase):
         self.assertEqual(stdout, "")
         self.assertIn("refs/heads/main", stderr)
         # Fail-closed до любого обращения к GitHub: ни чтений, ни dispatch'а.
-        self.assertEqual(self.gh.gets, [])
-        self.assertEqual(self.gh.posts, [])
+        self.assertEqual(self.reader.gets, [])
+        self.assertEqual(self.app.posts, [])
+
+    def test_apply_without_app_token_never_uses_read_token_for_post(self) -> None:
+        # Read-токен не подменяет write-токен: без APP_TOKEN apply
+        # завершается fail-closed до run_train, а не dispatch'ит
+        # GITHUB_TOKEN'ом (у него нет actions: write).
+        with mock.patch.dict(
+            os.environ, {"GH_TOKEN": "read-token", "APP_TOKEN": ""}
+        ):
+            with mock.patch.object(mt, "GitHub") as ctor:
+                code = mt.main(["--apply"], sleep=lambda _seconds: None)
+        self.assertEqual(code, 2)
+        # Единственный созданный клиент -- read-клиент из GH_TOKEN.
+        ctor.assert_called_once_with(token="read-token")
 
     def test_main_dispatch_still_plans(self) -> None:
         policy = channel()
@@ -1179,7 +1225,7 @@ class DispatchRefGuardTest(MergeTrainTestCase):
                 + ["--event-name", "workflow_dispatch", "--dry-run"]
             )
         self.assertEqual(code, 0, stderr)
-        self.assertEqual(self.gh.posts, [])
+        self.assertEqual(self.app.posts, [])
         self.assertEqual(json.loads(stdout)["mode"], "dry_run")
 
     def test_event_and_schedule_paths_ignore_ref(self) -> None:
@@ -1210,7 +1256,7 @@ class DispatchRefGuardTest(MergeTrainTestCase):
                     )
                 self.assertEqual(code, 0, stderr)
                 self.assertEqual(json.loads(stdout)["mode"], "dry_run")
-        self.assertEqual(self.gh.posts, [])
+        self.assertEqual(self.app.posts, [])
 
 
 # ---------------------------------------------------------------- producers
@@ -1235,7 +1281,7 @@ class ProducerTest(MergeTrainTestCase):
             payload["checks"] = [
                 {"context": context, "app_id": 1} for context in checks
             ]
-        self.gh.on_get(
+        self.reader.on_get(
             f"/repos/{repository}/branches/main/protection/required_status_checks",
             payload,
         )
@@ -1243,7 +1289,7 @@ class ProducerTest(MergeTrainTestCase):
     def set_producer_runs(
         self, repository: str, workflow: str, runs: list[dict] | None = None
     ) -> None:
-        self.gh.on_get(
+        self.reader.on_get(
             f"/repos/{repository}/actions/workflows/{workflow}/runs",
             {"workflow_runs": runs or []},
         )
@@ -1251,7 +1297,7 @@ class ProducerTest(MergeTrainTestCase):
     def set_statuses(
         self, repository: str, sha: str, statuses: list[tuple[str, str]]
     ) -> None:
-        self.gh.on_get(
+        self.reader.on_get(
             f"/repos/{repository}/commits/{sha}/statuses",
             [
                 {"context": context, "state": state}
@@ -1272,8 +1318,8 @@ class ProducerTest(MergeTrainTestCase):
             self.base_argv(manifest) + ["--apply"]
         )
         self.assertEqual(code, 0, stderr)
-        self.assertEqual(len(self.gh.posts), 1)
-        path, data = self.gh.posts[0]
+        self.assertEqual(len(self.app.posts), 1)
+        path, data = self.app.posts[0]
         self.assertEqual(
             path,
             f"/repos/{policy.repository}/actions/workflows/"
@@ -1310,8 +1356,8 @@ class ProducerTest(MergeTrainTestCase):
             ),
         )
         with self.assertRaises(mt.MergeTrainError):
-            mt.dispatch_producer(self.gh, decision)
-        self.assertEqual(self.gh.posts, [])
+            mt.dispatch_producer(self.app, decision)
+        self.assertEqual(self.app.posts, [])
 
     def test_pending_producer_skips_both(self) -> None:
         policy = self.core_channel()
@@ -1325,7 +1371,7 @@ class ProducerTest(MergeTrainTestCase):
             self.base_argv(manifest) + ["--apply"]
         )
         self.assertEqual(code, 0)
-        self.assertEqual(self.gh.posts, [])
+        self.assertEqual(self.app.posts, [])
         plan = json.loads(stdout)
         self.assertEqual(plan["decisions"][0]["producer"]["kind"], "pending")
 
@@ -1341,7 +1387,7 @@ class ProducerTest(MergeTrainTestCase):
             self.base_argv(manifest) + ["--apply"]
         )
         self.assertEqual(code, 0)
-        self.assertEqual(self.gh.posts, [])
+        self.assertEqual(self.app.posts, [])
         plan = json.loads(stdout)
         self.assertEqual(plan["decisions"][0]["producer"]["kind"], "failure")
 
@@ -1361,8 +1407,8 @@ class ProducerTest(MergeTrainTestCase):
             self.base_argv(manifest) + ["--apply"]
         )
         self.assertEqual(code, 0, stderr)
-        self.assertEqual(len(self.gh.posts), 1)
-        self.assertIn("manual-dev-merge.yml/dispatches", self.gh.posts[0][0])
+        self.assertEqual(len(self.app.posts), 1)
+        self.assertIn("manual-dev-merge.yml/dispatches", self.app.posts[0][0])
 
     def test_mapping_none_skips_with_reason(self) -> None:
         policy = channel(
@@ -1376,7 +1422,7 @@ class ProducerTest(MergeTrainTestCase):
             self.base_argv(manifest) + ["--apply"]
         )
         self.assertEqual(code, 0)
-        self.assertEqual(self.gh.posts, [])
+        self.assertEqual(self.app.posts, [])
         plan = json.loads(stdout)
         self.assertEqual(plan["decisions"][0]["producer"]["kind"], "no_mapping")
         self.assertIn("producer", plan["decisions"][0]["reason"])
@@ -1392,7 +1438,7 @@ class ProducerTest(MergeTrainTestCase):
         manifest = self.write_manifest(policy)
         code, _, _ = self.run_cli(self.base_argv(manifest) + ["--apply"])
         self.assertEqual(code, 0)
-        self.assertEqual(self.gh.posts, [])
+        self.assertEqual(self.app.posts, [])
 
     def test_one_producer_dispatch_per_run(self) -> None:
         first = self.core_channel("core-318", pr=318)
@@ -1409,9 +1455,9 @@ class ProducerTest(MergeTrainTestCase):
             self.base_argv(manifest) + ["--apply"]
         )
         self.assertEqual(code, 0)
-        self.assertEqual(len(self.gh.posts), 1)
+        self.assertEqual(len(self.app.posts), 1)
         self.assertEqual(
-            self.gh.posts[0][1]["inputs"]["pr"], "318"
+            self.app.posts[0][1]["inputs"]["pr"], "318"
         )
         plan = json.loads(stdout)
         self.assertEqual(len(plan["decisions"]), 1)
@@ -1436,7 +1482,7 @@ class ProducerTest(MergeTrainTestCase):
         manifest = self.write_manifest(policy)
         code, _, _ = self.run_cli(self.base_argv(manifest) + ["--apply"])
         self.assertEqual(code, 0)
-        self.assertEqual(self.gh.posts, [])
+        self.assertEqual(self.app.posts, [])
 
     def test_main_ref_producer_run_is_not_bound_to_pr(self) -> None:
         # Run producer'а на main не привязан к PR по head_sha/head_branch;
@@ -1452,7 +1498,7 @@ class ProducerTest(MergeTrainTestCase):
                 return []
             return [{"context": "harness/verify", "state": "pending"}]
 
-        self.gh.on_get(
+        self.reader.on_get(
             f"/repos/{policy.repository}/commits/{HEAD_SHA}/statuses", statuses
         )
         self.set_producer_runs(
@@ -1471,7 +1517,7 @@ class ProducerTest(MergeTrainTestCase):
         manifest = self.write_manifest(policy)
         code, stdout, _ = self.run_cli(self.base_argv(manifest) + ["--apply"])
         self.assertEqual(code, 0)
-        self.assertEqual(self.gh.posts, [])
+        self.assertEqual(self.app.posts, [])
         producer = json.loads(stdout)["decisions"][0]["producer"]
         self.assertEqual(producer["kind"], "pending")
         self.assertIn("recheck", producer["reason"])
@@ -1485,7 +1531,7 @@ class ProducerTest(MergeTrainTestCase):
         def forbidden(path: str):
             raise GitHubError(403, "Forbidden", path)
 
-        self.gh.on_get(
+        self.reader.on_get(
             f"/repos/{policy.repository}/branches/main/"
             "protection/required_status_checks",
             forbidden,
@@ -1493,7 +1539,7 @@ class ProducerTest(MergeTrainTestCase):
         manifest = self.write_manifest(policy)
         code, stdout, _ = self.run_cli(self.base_argv(manifest) + ["--apply"])
         self.assertEqual(code, 0)
-        self.assertEqual(self.gh.posts, [])
+        self.assertEqual(self.app.posts, [])
         decision = json.loads(stdout)["decisions"][0]
         self.assertEqual(decision["producer"]["kind"], "no_mapping")
         self.assertIn("branch protection", decision["producer"]["reason"])
@@ -1506,7 +1552,7 @@ class ProducerTest(MergeTrainTestCase):
         manifest = self.write_manifest(policy)
         code, stdout, _ = self.run_cli(self.base_argv(manifest) + ["--apply"])
         self.assertEqual(code, 0)
-        self.assertEqual(self.gh.posts, [])
+        self.assertEqual(self.app.posts, [])
         producer = json.loads(stdout)["decisions"][0]["producer"]
         self.assertEqual(producer["kind"], "pending")
         self.assertIn("unknown", producer["reason"])
@@ -1520,14 +1566,14 @@ class ProducerTest(MergeTrainTestCase):
         def broken(path: str):
             raise GitHubError(500, "Server Error", path)
 
-        self.gh.on_get(
+        self.reader.on_get(
             f"/repos/{policy.repository}/actions/workflows/verify-pr.yml/runs",
             broken,
         )
         manifest = self.write_manifest(policy)
         code, stdout, _ = self.run_cli(self.base_argv(manifest) + ["--apply"])
         self.assertEqual(code, 0)
-        self.assertEqual(self.gh.posts, [])
+        self.assertEqual(self.app.posts, [])
         producer = json.loads(stdout)["decisions"][0]["producer"]
         self.assertEqual(producer["kind"], "unknown")
         self.assertIn("producer runs", producer["reason"])
@@ -1537,7 +1583,7 @@ class ProducerTest(MergeTrainTestCase):
         self.set_protection(
             policy.repository, [], checks=["harness/verify", "test"]
         )
-        contexts = mt.required_status_contexts(self.gh, policy, {})
+        contexts = mt.required_status_contexts(self.reader, policy, {})
         self.assertEqual(contexts, ("harness/verify", "test"))
 
     def test_fah_verify_mapping_is_honest(self) -> None:
@@ -1666,7 +1712,7 @@ class WaitTest(MergeTrainTestCase):
             ]
         )
         result = mt.wait_for_merger_run(
-            self.gh,
+            self.reader,
             MANAGE_REPO,
             previous_run_ids={1000},
             timeout=5,
@@ -1684,7 +1730,7 @@ class WaitTest(MergeTrainTestCase):
             return next(ticks, 10.0)
 
         result = mt.wait_for_merger_run(
-            self.gh,
+            self.reader,
             MANAGE_REPO,
             previous_run_ids=set(),
             timeout=5,
@@ -1716,7 +1762,18 @@ class WorkflowTest(unittest.TestCase):
     def test_concurrency_and_permissions(self) -> None:
         self.assertEqual(self.doc["concurrency"]["group"], "manage-merge-train")
         self.assertTrue(self.doc["concurrency"]["cancel-in-progress"])
-        self.assertEqual(self.doc["permissions"], {"contents": "read"})
+        # Точный контракт: GITHUB_TOKEN читает ровно то, что нужно train'у,
+        # и ничего не пишет; administration (branch protection) не запрошена.
+        self.assertEqual(
+            self.doc["permissions"],
+            {
+                "contents": "read",
+                "pull-requests": "read",
+                "checks": "read",
+                "statuses": "read",
+                "actions": "read",
+            },
+        )
         job = self.doc["jobs"]["train"]
         self.assertEqual(job["timeout-minutes"], 30)
 
@@ -1754,8 +1811,11 @@ class WorkflowTest(unittest.TestCase):
         self.assertIn("Run merge train", steps)
         self.assertLess(steps.index("Admin App token"), steps.index("Run merge train"))
 
-    def test_app_token_is_least_privilege(self) -> None:
-        # Без permission-* App-токен получал ВСЕ права установки на 9 репо.
+    def test_app_token_is_write_only(self) -> None:
+        # App-токен -- только POST dispatch'ей. Без permission-* он получал
+        # ВСЕ права установки; permission-* на чтение не запрашиваются, потому
+        # что checks/statuses установке не выданы (live permission-зонд), а
+        # чтения обслуживает GITHUB_TOKEN.
         steps = {
             str(step.get("name") or ""): step
             for step in self.doc["jobs"]["train"]["steps"]
@@ -1765,19 +1825,22 @@ class WorkflowTest(unittest.TestCase):
             set(with_),
             {
                 "app-id", "private-key", "owner", "repositories",
-                "permission-actions", "permission-contents",
-                "permission-pull-requests", "permission-checks",
-                "permission-statuses",
+                "permission-actions",
             },
         )
         self.assertEqual(with_["permission-actions"], "write")
-        for key in (
-            "permission-contents",
-            "permission-pull-requests",
-            "permission-checks",
-            "permission-statuses",
-        ):
-            self.assertEqual(with_[key], "read")
+
+    def test_run_step_gets_read_and_write_tokens_separately(self) -> None:
+        # GH_TOKEN -- read-клиент (workflow token), APP_TOKEN -- write-клиент
+        # (App). Один токен на всё невозможен: App не имеет checks/statuses,
+        # а GITHUB_TOKEN не имеет actions: write.
+        steps = {
+            str(step.get("name") or ""): step
+            for step in self.doc["jobs"]["train"]["steps"]
+        }
+        env = steps["Run merge train"]["env"]
+        self.assertEqual(env["GH_TOKEN"], "${{ secrets.GITHUB_TOKEN }}")
+        self.assertEqual(env["APP_TOKEN"], "${{ steps.app.outputs.token }}")
 
     def test_dispatch_actor_is_runtime_app_slug_bot(self) -> None:
         # Actor dispatch'а должен быть login'ом App'а из токена, а не
