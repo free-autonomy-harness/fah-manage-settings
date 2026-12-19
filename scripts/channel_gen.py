@@ -828,11 +828,44 @@ class PolicyManifest:
         )
 
 
+def _duplicate_finding(
+    kind: str,
+    lenient: dict[str, dict[str, Any]],
+    ids: list[str],
+    detail: str,
+) -> Finding:
+    """Дубликат repo+PR / repo+head: error либо warning для superseded-записи.
+
+    ``policy_ref`` не может править существующие main-каналы, поэтому дрейф
+    файлового набора PR оставляет старую запись и требует новой. Merger
+    сравнивает ``allowed_paths`` с файлами PR точно: при разных наборах путей
+    одновременно сматчиться может максимум одна запись, это не двусмысленность
+    dispatch, а исторический дубль -- предупреждаем, а не блокируем CI.
+    """
+    path_sets: set[frozenset[str] | None] = set()
+    for channel_id in ids:
+        paths = lenient[channel_id].get("allowed_paths")
+        if isinstance(paths, list) and all(isinstance(p, str) for p in paths):
+            path_sets.add(frozenset(paths))
+        else:
+            path_sets.add(None)
+    if None in path_sets or len(path_sets) <= 1:
+        return Finding(f"E-DUP-{kind}", ids[0], detail)
+    return Finding(
+        f"W-DUP-{kind}",
+        ids[0],
+        detail
+        + " (superseded record: allowed_paths differ; the merger matches the"
+        " exact PR file set, so at most one can match)",
+    )
+
+
 def duplicate_findings(manifest: PolicyManifest) -> list[Finding]:
     """E-DUP-ID/PR/HEAD по сырому тексту манифеста (без live API).
 
     ``E-DUP-ID``: повтор ключа (PyYAML молча оставляет последний).
-    ``E-DUP-PR``/``E-DUP-HEAD``: разные каналы на один repository+pr/head_ref.
+    ``E-DUP-PR``/``E-DUP-HEAD``: разные каналы на один repository+pr/head_ref;
+    при разных ``allowed_paths`` это исторический superseded-дубль -- W-DUP.
     """
     findings: list[Finding] = []
     for channel_id, count in sorted(Counter(manifest.raw_ids()).items()):
@@ -845,9 +878,10 @@ def duplicate_findings(manifest: PolicyManifest) -> list[Finding]:
                     "(PyYAML keeps the last one)",
                 )
             )
+    lenient = manifest.lenient_channels()
     by_pr: dict[tuple[str, int], list[str]] = {}
     by_head: dict[tuple[str, str], list[str]] = {}
-    for channel_id, raw in sorted(manifest.lenient_channels().items()):
+    for channel_id, raw in sorted(lenient.items()):
         repo = raw.get("repository")
         number = raw.get("pr")
         head_ref = raw.get("head_ref")
@@ -860,9 +894,10 @@ def duplicate_findings(manifest: PolicyManifest) -> list[Finding]:
     for (repo, number), ids in sorted(by_pr.items()):
         if len(ids) > 1:
             findings.append(
-                Finding(
-                    "E-DUP-PR",
-                    ids[0],
+                _duplicate_finding(
+                    "PR",
+                    lenient,
+                    ids,
                     f"channels {', '.join(sorted(ids))} share "
                     f"repository={repo} pr={number}",
                 )
@@ -870,9 +905,10 @@ def duplicate_findings(manifest: PolicyManifest) -> list[Finding]:
     for (repo, head_ref), ids in sorted(by_head.items()):
         if len(ids) > 1:
             findings.append(
-                Finding(
-                    "E-DUP-HEAD",
-                    ids[0],
+                _duplicate_finding(
+                    "HEAD",
+                    lenient,
+                    ids,
                     f"channels {', '.join(sorted(ids))} share "
                     f"repository={repo} head_ref={head_ref}",
                 )
