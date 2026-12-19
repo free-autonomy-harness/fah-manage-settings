@@ -555,12 +555,32 @@ def enforce_dispatch_ref(event_name: str, ref: str) -> None:
 
 # --------------------------------------------------------------------- runs
 def list_workflow_runs(
-    gh_read: Any, repo: str, workflow_file: str, *, max_runs: int
-) -> list[dict[str, Any]]:
-    """Последние runs workflow'а, новые первыми; все страницы до max_runs."""
+    gh_read: Any,
+    repo: str,
+    workflow_file: str,
+    *,
+    max_runs: int | None = None,
+) -> tuple[list[dict[str, Any]], bool]:
+    """Runs workflow'а, новые первыми: ``(runs, complete)``.
+
+    ``max_runs=None`` -- листать до конца списка (в пределах MAX_RUN_PAGES):
+    occupancy обязана видеть ВСЕ active runs, а не только верхнее окно.
+    ``max_runs`` обрезает выборку до окна (история, ожидание run'а) -- это
+    осознанно неполный список для тех, кому полнота не нужна.
+
+    ``complete`` False, когда в выборке могли остаться невидимые runs:
+    достигнут MAX_RUN_PAGES с полной последней страницей, а ``total_count``
+    не доказывает, что список исчерпан. Старый active run мог выпасть из
+    окна, и dispatch в его lane отменил бы pending, поэтому вызывающий
+    обязан трактовать неполноту консервативно (block_all, fail-closed).
+    """
     runs: list[dict[str, Any]] = []
+    total_count: int | None = None
     page = 1
-    while len(runs) < max_runs and page <= MAX_RUN_PAGES:
+    while page <= MAX_RUN_PAGES:
+        if max_runs is not None and len(runs) >= max_runs:
+            complete = total_count is not None and len(runs) >= total_count
+            return runs[:max_runs], complete
         data = gh_read.get(
             f"/repos/{repo}/actions/workflows/{workflow_file}/runs"
             f"?per_page=100&page={page}"
@@ -570,11 +590,15 @@ def list_workflow_runs(
         page_runs = data.get("workflow_runs") or []
         if not isinstance(page_runs, list):
             raise MergeTrainError("GitHub вернул неожиданный payload workflow runs")
+        count = data.get("total_count")
+        if isinstance(count, int) and count >= 0:
+            total_count = count
         runs.extend(run for run in page_runs if isinstance(run, dict))
         if len(page_runs) < 100:
-            break
+            return runs, True
         page += 1
-    return runs[:max_runs]
+    complete = total_count is not None and len(runs) >= total_count
+    return runs, complete
 
 
 def _run_int_id(run: dict[str, Any]) -> int:
@@ -617,18 +641,32 @@ class LaneOccupancy:
     run-name, ручной запуск с alias-формой и т.п. Такой run мог занять
     любую реальную полосу, а новый queued run в той же полосе отменяет его
     pending, поэтому безопасный default -- блокировать все lane.
+
+    ``truncated`` -- список runs неполон (лимит страниц API): старые
+    active runs могли не попасть в выборку. Доказать, что lane свободна,
+    нельзя, поэтому это тоже блокирует все lane (fail-closed).
     """
 
     lanes: frozenset[str] = frozenset()
     block_all: bool = False
     run_ids: tuple[int, ...] = ()
+    truncated: bool = False
 
     def is_busy(self, lane: str) -> bool:
-        return self.block_all or lane.casefold() in self.lanes
+        return (
+            self.block_all
+            or self.truncated
+            or lane.casefold() in self.lanes
+        )
 
 
-def lane_occupancy(runs: list[dict[str, Any]]) -> LaneOccupancy:
-    """Карта занятых lane по активным (queued/in_progress/...) merger runs."""
+def lane_occupancy(
+    runs: list[dict[str, Any]], *, truncated: bool = False
+) -> LaneOccupancy:
+    """Карта занятых lane по активным (queued/in_progress/...) merger runs.
+
+    ``truncated`` приходит от неполной выборки runs и блокирует все lane.
+    """
     lanes: set[str] = set()
     run_ids: list[int] = []
     block_all = False
@@ -643,11 +681,17 @@ def lane_occupancy(runs: list[dict[str, Any]]) -> LaneOccupancy:
             block_all = True
         else:
             lanes.add(lane.casefold())
-    return LaneOccupancy(frozenset(lanes), block_all, tuple(run_ids))
+    return LaneOccupancy(frozenset(lanes), block_all, tuple(run_ids), truncated)
 
 
 def lane_busy_reason(lane: str, occupancy: LaneOccupancy) -> str:
     runs = ", ".join(str(run_id) for run_id in occupancy.run_ids) or "?"
+    if occupancy.truncated:
+        return (
+            "перед dispatch: список merger runs неполон (лимит страниц API) — "
+            "старые active runs могли не попасть в выборку; консервативно "
+            f"заняты все lane (видны runs: {runs})"
+        )
     if occupancy.block_all:
         return (
             "перед dispatch: есть active merger run без распознаваемого lane "
@@ -992,7 +1036,9 @@ def active_producer_run(
     остаётся главным идемпотентным признаком. Ошибка API не глотается:
     вызывающий обязан перейти в fail-closed skip, а не диспатчить повторно.
     """
-    runs = list_workflow_runs(gh_read, spec.repository, spec.workflow, max_runs=20)
+    runs, _ = list_workflow_runs(
+        gh_read, spec.repository, spec.workflow, max_runs=20
+    )
     for run in runs:
         if str(run.get("status") or "") not in ACTIVE_STATUSES:
             continue
@@ -1470,10 +1516,10 @@ def dispatch_merger(
             "dispatched": False,
             "reason": "lane пуст: repository канала неизвестен — dispatch отменён",
         }
-    runs = list_workflow_runs(
-        gh_read, repo, MERGER_WORKFLOW_FILE, max_runs=10
+    runs, complete = list_workflow_runs(
+        gh_read, repo, MERGER_WORKFLOW_FILE
     )
-    occupancy = lane_occupancy(runs)
+    occupancy = lane_occupancy(runs, truncated=not complete)
     if occupancy.is_busy(lane):
         return {
             "dispatched": False,
@@ -1571,7 +1617,9 @@ def wait_for_merger_run(
     """Дождаться terminal-состояния нового run'а (или timeout)."""
     deadline = clock() + max(0.0, timeout)
     while True:
-        runs = list_workflow_runs(gh_read, repo, MERGER_WORKFLOW_FILE, max_runs=10)
+        runs, _ = list_workflow_runs(
+            gh_read, repo, MERGER_WORKFLOW_FILE, max_runs=10
+        )
         fresh = [
             run
             for run in runs
@@ -1735,10 +1783,12 @@ def run_train(
         emit()
         return 2
 
-    runs = list_workflow_runs(gh_read, args.repo, MERGER_WORKFLOW_FILE, max_runs=10)
-    occupancy = lane_occupancy(runs)
+    runs, runs_complete = list_workflow_runs(
+        gh_read, args.repo, MERGER_WORKFLOW_FILE
+    )
+    occupancy = lane_occupancy(runs, truncated=not runs_complete)
     plan["busy_lanes"] = sorted(occupancy.lanes)
-    plan["lanes_blocked_all"] = occupancy.block_all
+    plan["lanes_blocked_all"] = occupancy.block_all or occupancy.truncated
     plan["active_merger_run_ids"] = list(occupancy.run_ids)
 
     if event.name == "workflow_run":
@@ -1752,7 +1802,7 @@ def run_train(
                 file=sys.stderr,
             )
 
-    history_runs = list_workflow_runs(
+    history_runs, _ = list_workflow_runs(
         gh_read, args.repo, MERGER_WORKFLOW_FILE, max_runs=args.run_history
     )
     history = RunHistory(
@@ -1784,7 +1834,14 @@ def run_train(
     }
     plan["free_lanes"] = sorted(free_lanes)
     if not free_lanes:
-        if occupancy.block_all:
+        if occupancy.truncated:
+            run_ids = ", ".join(str(run_id) for run_id in occupancy.run_ids) or "?"
+            plan["reason"] = (
+                "список merger runs неполон (лимит страниц API) — нельзя "
+                "доказать, что lane свободна; консервативно блокируются все "
+                f"lane (видны run(s) {run_ids})"
+            )
+        elif occupancy.block_all:
             run_ids = ", ".join(str(run_id) for run_id in occupancy.run_ids) or "?"
             plan["reason"] = (
                 f"manual-dev-merge уже active (run(s) {run_ids}) без "
@@ -1912,12 +1969,26 @@ def run_train(
     plan["dispatched"] = results
     plan["waited"] = waited
     emit()
-    if any(result.get("dispatched") for result in results):
-        return 0
-    # Проигранные гонки (lane занята) и TOCTOU-отмены -- штатные skip, не ошибки.
-    if all(result.get("busy") or result.get("cancelled") for result in results):
-        return 0
-    return 1
+    # Частичный сбой не маскируется успехом соседнего dispatch'а: зелёный
+    # exit только когда КАЖДЫЙ выбранный dispatch выполнен. Busy-гонки
+    # (lane занята) и TOCTOU-отмены -- штатные skip, не ошибки.
+    failed = [
+        result
+        for result in results
+        if not result.get("dispatched")
+        and not result.get("busy")
+        and not result.get("cancelled")
+    ]
+    if failed:
+        for result in failed:
+            print(
+                "merge_train: dispatch FAILED "
+                f"{result.get('channel_id')}: "
+                f"{result.get('reason') or 'reason unknown'}",
+                file=sys.stderr,
+            )
+        return 1
+    return 0
 
 
 def build_parser() -> argparse.ArgumentParser:
