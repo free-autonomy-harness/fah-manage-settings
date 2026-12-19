@@ -6363,3 +6363,24 @@ channels:
       - manual-dev-channels.yml
       - tests/test_manual_dev_merge.py
       - tests/test_repository_names.py
+
+  fah-manage-settings-111:
+    # Self-channel for PR #111 (parallel merge-train lanes). Disabled while
+    # stacked on #86 (base feat/trusted-merger-dispatch): enabling it would
+    # target the predecessor branch, and after #86 lands GitHub retargets the
+    # PR to main and a frozen base_ref goes stale (same rule as core-255).
+    # Re-enable with base_ref: main and refreshed allowed_paths after retarget.
+    enabled: false
+    repository: free-autonomy-harness/fah-manage-settings
+    base_ref: main
+    head_ref: feat/parallel-merge-train-lanes
+    pr: 111
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - .github/workflows/manual-dev-merge.yml
+      - manual-dev-channels.yml
+      - scripts/merge_train.py
+      - tests/test_manual_dev_merge.py
+      - tests/test_merge_train.py
