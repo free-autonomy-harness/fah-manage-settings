@@ -5524,4 +5524,5 @@ channels:
     allowed_paths:
       - .github/workflows/merge-train.yml
       - manual-dev-channels.yml
+      - tests/test_manual_dev_merge.py
       - tests/test_merge_train.py
