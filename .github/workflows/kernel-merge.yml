@@ -66,6 +66,9 @@ concurrency:
 
 jobs:
   merge:
+    # Dispatch только с main: job берёт Admin App token (admin-bypass merge).
+    # repository_dispatch всегда приходит на default branch и проходит guard.
+    if: ${{ github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     timeout-minutes: 50
     steps:
