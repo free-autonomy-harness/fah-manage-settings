@@ -20,7 +20,7 @@ repos:
   console:    {name: fah-console, kind: console}
   docs:       {name: fah-docs, kind: docs}
   shell:      {name: fah-shell, kind: harness}
-  oauth:      {name: oauth-worker-tool, kind: worker}
+  oauth:      {name: dev-oauth, kind: worker}
   chronicle:  {name: fah-chronicle, kind: docs}
 
 variables:
@@ -42,14 +42,20 @@ variables:
     scope: repo
     repos: [core]
   # 1 ключ = 1 слот (HARNESS_KEY_SLOTS + *_API_KEY_1..N); ключи живут
-  # в secrets, это только счётчик.
+  # в secrets, это только счётчик. Потребитель — dispatch в fah-core
+  # (.github/workflows/dispatch.yml читает vars.HARNESS_KEY_SLOTS), поэтому
+  # переменная остаётся управляемой, пока fah-core#329 не переведёт dispatch
+  # на динамический inventory (scripts/key_inventory.py + fah.config.yml).
   HARNESS_KEY_SLOTS:
     value: "1"
     scope: repo
     repos: [work]
 
 # Вне harness.yml: только имена/описания, никогда значения. Reconcile
-# никогда не читает secrets API.
+# никогда не читает secrets API. Динамический inventory имён ключей
+# (scripts/key_inventory.py + fah.config.yml) пока отчётный инструмент:
+# статический список ниже не удаляется, пока его не заменит интеграция
+# с dispatch (fah-core#329).
 impure:
   secrets:
     - NVIDIA_API_KEY_1

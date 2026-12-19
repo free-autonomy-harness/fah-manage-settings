@@ -97,13 +97,14 @@ jobs:
           exit 1
 
       # Preflight: reviewer App id задан и это НЕ merger App (B-01).
+      # Fail-closed: только REVIEWER_APP_ID; подмена на APP_ID запрещена.
       - name: Preflight reviewer App id
         env:
           MERGE_APP_ID: ${{ secrets.MANAGE_APP_ID }}
-          REVIEW_APP_ID: ${{ secrets.REVIEWER_APP_ID || secrets.APP_ID }}
+          REVIEW_APP_ID: ${{ secrets.REVIEWER_APP_ID }}
         run: |
           if [ -z "$REVIEW_APP_ID" ]; then
-            echo "::error::secret REVIEWER_APP_ID не задан — вердикт meta-review нельзя аутентифицировать (B-01)"
+            echo "::error::secret REVIEWER_APP_ID не задан — вердикт meta-review нельзя аутентифицировать (B-01); fallback на APP_ID запрещён"
             exit 1
           fi
           if [ -n "$MERGE_APP_ID" ] && [ "$REVIEW_APP_ID" = "$MERGE_APP_ID" ]; then
@@ -189,7 +190,8 @@ jobs:
           META_EDIT_PAUSE: ${{ vars.HARNESS_META_EDIT_PAUSE }}
           HARD_PAUSE: ${{ vars.HARNESS_PAUSED }}
           # B-01: числовой ID GitHub App независимого ревьюера (fah-verify).
-          META_REVIEW_APP_ID: ${{ secrets.REVIEWER_APP_ID || secrets.APP_ID }}
+          # Только REVIEWER_APP_ID: молчаливая подмена на APP_ID запрещена.
+          META_REVIEW_APP_ID: ${{ secrets.REVIEWER_APP_ID }}
           MANAGE_APP_ID: ${{ secrets.MANAGE_APP_ID }}
           # Сколько ждать свежий meta-review после rebase (секунды, default 1200).
           REVIEW_WAIT: ${{ vars.KERNEL_MERGE_REVIEW_WAIT_SECONDS || '1200' }}

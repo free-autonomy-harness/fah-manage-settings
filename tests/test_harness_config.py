@@ -1057,6 +1057,14 @@ class CanonicalFileTest(unittest.TestCase):
         for entry in config.variables.values():
             self.assertEqual(entry.scope, "repo", entry.name)
 
+    def test_C1f_key_slots_is_a_managed_variable(self) -> None:
+        # fah-core#329 ещё не смержена: dispatch читает vars.HARNESS_KEY_SLOTS,
+        # поэтому canonical harness.yml держит переменную управляемой.
+        config = self._config(OWNER)
+        entry = config.variables["HARNESS_KEY_SLOTS"]
+        self.assertEqual((entry.value, entry.resolved_value), ("1", "1"))
+        self.assertEqual((entry.scope, entry.repos), ("repo", ("work",)))
+
 
 # ---------------------------------------------------------------------------
 # CLI
@@ -1076,7 +1084,7 @@ repos:
   console:    {name: fah-console, kind: console}
   docs:       {name: fah-docs, kind: docs}
   shell:      {name: fah-shell, kind: harness}
-  oauth:      {name: oauth-worker-tool, kind: worker}
+  oauth:      {name: dev-oauth, kind: worker}
 
 variables:
   HARNESS_OPERATOR:

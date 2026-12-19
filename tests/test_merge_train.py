@@ -1,0 +1,2524 @@
+"""Тесты merge-train dispatcher'а.
+
+Контракт: train сам ничего не мержит и за прогон делает не больше одного
+workflow_dispatch manual-dev-merge на КАЖДУЮ свободную lane (per-repository
+полосу merger'а), а не один глобально. Dispatch разрешён только для enabled
+канала с открытым non-draft PR на exact head SHA, полным Files API ==
+allowed_paths, успешными native checks, отсутствием cached reject (unavailable
+ограничен), свободной lane канала и без уже смерженного/проваленного
+dispatch'а на этом SHA.
+Merger всегда диспатчится с ref=main: self-канал передаёт ветку policy-PR
+только input'ом policy_ref (policy как данные), обычный канал -- policy_ref=main.
+Event-режим workflow_run по умолчанию apply и не дублирует только что
+обработанный SHA; workflow_dispatch по умолчанию dry-run.
+"""
+from __future__ import annotations
+
+import base64
+import io
+import json
+import os
+import sys
+import tempfile
+import types
+import unittest
+import urllib.error
+import zipfile
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+from unittest import mock
+from urllib.parse import parse_qs, urlparse
+
+import yaml
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPTS = ROOT / "scripts"
+sys.path.insert(0, str(SCRIPTS))
+
+import manual_dev_merge as mdm  # noqa: E402
+import merge_train as mt  # noqa: E402
+from gh import GitHubError  # noqa: E402
+
+HEAD_SHA = "a" * 40
+OTHER_SHA = "b" * 40
+BASE_SHA = "c" * 40
+REVIEWER_APP_ID = 424242
+MANAGE_APP_ID = 130773
+NATIVE_APP_ID = 15368
+MANAGE_REPO = "free-autonomy-harness/fah-manage-settings"
+WORKFLOW = ROOT / ".github" / "workflows" / "merge-train.yml"
+MERGER_WORKFLOW = ROOT / ".github" / "workflows" / "manual-dev-merge.yml"
+
+
+# -------------------------------------------------------------------- fakes
+class FakeGitHub:
+    """Минимальный REST-двойник: prefix routes, POST log, artifact download."""
+
+    def __init__(self) -> None:
+        self._gets: list[tuple[str, object]] = []
+        self.gets: list[str] = []
+        self.posts: list[tuple[str, object]] = []
+        self.downloads: dict[str, bytes] = {}
+        self.post_hook = None
+
+    def on_get(self, prefix: str, payload: object) -> "FakeGitHub":
+        # Повторная настройка того же prefix'а заменяет прежний ответ.
+        self._gets = [
+            (known, value) for known, value in self._gets if known != prefix
+        ]
+        self._gets.append((prefix, payload))
+        return self
+
+    def get(self, path: str):
+        self.gets.append(path)
+        for prefix, payload in self._gets:
+            if path.startswith(prefix):
+                return payload(path) if callable(payload) else payload
+        raise GitHubError(404, f"no fake route for {path}", path)
+
+    def post(self, path: str, data=None):
+        self.posts.append((path, data))
+        if self.post_hook is not None:
+            self.post_hook()
+        return None
+
+    def download(self, url: str) -> bytes:
+        if url not in self.downloads:
+            raise RuntimeError(f"no fake artifact for {url}")
+        return self.downloads[url]
+
+
+def channel(
+    channel_id: str = "test-channel",
+    *,
+    repository: str = "free-autonomy-harness/fah-shell",
+    pr: int = 1,
+    head_ref: str = "manual/test-channel",
+    base_ref: str = "main",
+    native_checks: tuple[str, ...] = ("unit",),
+    allowed_paths: tuple[str, ...] | None = None,
+    enabled: bool = True,
+) -> mdm.ChannelPolicy:
+    return mdm.ChannelPolicy(
+        channel_id=channel_id,
+        enabled=enabled,
+        repository=repository,
+        base_ref=base_ref,
+        head_ref=head_ref,
+        pr=pr,
+        native_checks=native_checks,
+        issue=None,
+        issue_repo=None,
+        allowed_paths=allowed_paths,
+    )
+
+
+def channel_payload(policy: mdm.ChannelPolicy) -> dict:
+    return {
+        "enabled": policy.enabled,
+        "repository": policy.repository,
+        "base_ref": policy.base_ref,
+        "head_ref": policy.head_ref,
+        "pr": policy.pr,
+        "native_checks": list(policy.native_checks),
+        "issue": None,
+        "issue_repo": None,
+        "allowed_paths": (
+            None if policy.allowed_paths is None else list(policy.allowed_paths)
+        ),
+    }
+
+
+def pr_payload(
+    policy: mdm.ChannelPolicy,
+    *,
+    sha: str = HEAD_SHA,
+    state: str = "open",
+    draft: bool = False,
+    merged: bool = False,
+    mergeable: bool = True,
+    mergeable_state: str = "clean",
+    changed_files: int = 1,
+) -> dict:
+    return {
+        "number": policy.pr,
+        "state": state,
+        "draft": draft,
+        "merged": merged,
+        "merged_at": None,
+        "mergeable": mergeable,
+        "mergeable_state": mergeable_state,
+        "base": {
+            "ref": policy.base_ref,
+            "sha": BASE_SHA,
+            "repo": {"full_name": policy.repository},
+        },
+        "head": {
+            "ref": policy.head_ref,
+            "sha": sha,
+            "repo": {"full_name": policy.repository},
+        },
+        "title": "Test PR",
+        "body": "Test body",
+        "changed_files": changed_files,
+    }
+
+
+def file_entry(name: str, status: str = "modified") -> dict:
+    return {
+        "filename": name,
+        "status": status,
+        "patch": "@@ -1 +1 @@\n-old\n+new\n",
+    }
+
+
+def native_run(
+    name: str = "unit",
+    *,
+    sha: str = HEAD_SHA,
+    conclusion: str = "success",
+    status: str = "completed",
+    app_id: int = NATIVE_APP_ID,
+    run_id: int = 10,
+) -> dict:
+    return {
+        "id": run_id,
+        "name": name,
+        "head_sha": sha,
+        "status": status,
+        "conclusion": conclusion,
+        "app": {"id": app_id},
+        "details_url": "https://github.com/free-autonomy-harness/fah-shell/actions/runs/10",
+    }
+
+
+def review_run(
+    *,
+    run_id: int = 100,
+    sha: str = HEAD_SHA,
+    status: str = "completed",
+    conclusion: str = "failure",
+    title: str = "meta-review: rejected",
+    summary: str = "Verdict: `reject`",
+    app_id: int = REVIEWER_APP_ID,
+) -> dict:
+    return {
+        "id": run_id,
+        "name": "meta-review",
+        "head_sha": sha,
+        "status": status,
+        "conclusion": conclusion,
+        "app": {"id": app_id},
+        "output": {"title": title, "summary": summary},
+        "details_url": (
+            "https://github.com/free-autonomy-harness/fah-verify/actions/runs/1"
+        ),
+    }
+
+
+def unavailable_run(run_id: int = 101, sha: str = HEAD_SHA) -> dict:
+    return review_run(
+        run_id=run_id,
+        sha=sha,
+        title="meta-review: reviewer unavailable",
+        summary="Verdict: `unavailable`",
+    )
+
+
+def check_runs_handler(runs_by_name: dict[str, list[dict]]):
+    def handler(path: str) -> dict:
+        query = parse_qs(urlparse(path).query)
+        name = (query.get("check_name") or [""])[0]
+        return {"check_runs": runs_by_name.get(name, [])}
+
+    return handler
+
+
+def runs_pages_handler(
+    pages: dict[int, list[dict]], *, total_count: int | None = None
+):
+    """Постраничный ответ runs API: страница из query ``page``."""
+
+    def handler(path: str) -> dict:
+        query = parse_qs(urlparse(path).query)
+        page = int((query.get("page") or ["1"])[0])
+        payload: dict = {"workflow_runs": pages.get(page, [])}
+        if total_count is not None:
+            payload["total_count"] = total_count
+        return payload
+
+    return handler
+
+
+def completed_runs(start: int, count: int) -> list[dict]:
+    return [
+        {"id": start + index, "status": "completed", "conclusion": "success"}
+        for index in range(count)
+    ]
+
+
+def artifact_zip(result: dict) -> bytes:
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr(
+            "manual-dev-merge-result.json", json.dumps(result)
+        )
+    return buffer.getvalue()
+
+
+def policy_document(*policies: mdm.ChannelPolicy) -> dict:
+    return {
+        "version": 1,
+        "owner": "free-autonomy-harness",
+        "channels": {
+            policy.channel_id: channel_payload(policy) for policy in policies
+        },
+    }
+
+
+def contents_payload(document: dict) -> dict:
+    return {
+        "type": "file",
+        "encoding": "base64",
+        "content": base64.b64encode(
+            yaml.safe_dump(document, sort_keys=False).encode("utf-8")
+        ).decode("ascii"),
+    }
+
+
+class MergeTrainTestCase(unittest.TestCase):
+    def setUp(self) -> None:
+        # Два клиента как в workflow: reader = GITHUB_TOKEN (все GET'ы),
+        # app = App-токен (единственный POST dispatch'ей).
+        self.reader = FakeGitHub()
+        self.app = FakeGitHub()
+        self.reader.on_get(
+            f"/repos/{MANAGE_REPO}/actions/workflows/{mt.MERGER_WORKFLOW_FILE}/runs",
+            {"workflow_runs": []},
+        )
+        self._temp_files: list[str] = []
+        # Детерминизм: ambient env GitHub Actions не должен менять режим
+        # запуска или упираться в dispatch-ref guard. Конкретные тесты
+        # переопределяют GITHUB_REF/GITHUB_EVENT_NAME через patch.dict сами.
+        patcher = mock.patch.dict(
+            os.environ,
+            {"GITHUB_EVENT_NAME": "", "GITHUB_REF": "refs/heads/main"},
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def tearDown(self) -> None:
+        # Инвариант двух токенов после КАЖДОГО теста (включая негативные):
+        # read-клиент (GITHUB_TOKEN) никогда не POST'ит; App-клиент не GET'ит
+        # ничего, кроме actions/variables (единственный эндпоинт, который
+        # GITHUB_TOKEN не может читать в чужом репо). Иначе POST через
+        # read-токен остался бы незамеченным.
+        self.assertEqual(self.reader.posts, [])
+        self.assertEqual(
+            [path for path in self.app.gets if "/actions/variables/" not in path],
+            [],
+        )
+        for path in self._temp_files:
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
+
+    def write_manifest(self, *policies: mdm.ChannelPolicy) -> str:
+        fd, path = tempfile.mkstemp(suffix=".yml")
+        os.close(fd)
+        self._temp_files.append(path)
+        Path(path).write_text(
+            yaml.safe_dump(
+                {
+                    "version": 1,
+                    "owner": "free-autonomy-harness",
+                    "channels": {
+                        policy.channel_id: channel_payload(policy)
+                        for policy in policies
+                    },
+                },
+                sort_keys=False,
+            ),
+            encoding="utf-8",
+        )
+        return path
+
+    def write_event(self, payload: dict) -> str:
+        fd, path = tempfile.mkstemp(suffix=".json")
+        os.close(fd)
+        self._temp_files.append(path)
+        Path(path).write_text(json.dumps(payload), encoding="utf-8")
+        return path
+
+    def setup_channel(
+        self,
+        policy: mdm.ChannelPolicy,
+        *,
+        sha: str = HEAD_SHA,
+        file_names: list[str] | None = None,
+        native_runs: list[dict] | None = None,
+        review_runs: list[dict] | None = None,
+        state: str = "open",
+        draft: bool = False,
+        merged: bool = False,
+        mergeable: bool = True,
+        mergeable_state: str = "clean",
+    ) -> None:
+        repo = policy.repository
+        if file_names is None:
+            file_names = (
+                list(policy.allowed_paths)
+                if policy.allowed_paths is not None
+                else ["src/app.py"]
+            )
+        entries = [file_entry(name) for name in file_names]
+        self.reader.on_get(
+            f"/repos/{repo}/pulls/{policy.pr}/files", entries
+        )
+        self.reader.on_get(
+            f"/repos/{repo}/pulls/{policy.pr}",
+            pr_payload(
+                policy,
+                sha=sha,
+                state=state,
+                draft=draft,
+                merged=merged,
+                mergeable=mergeable,
+                mergeable_state=mergeable_state,
+                changed_files=len(entries),
+            ),
+        )
+        runs_by_name: dict[str, list[dict]] = {}
+        for name in policy.native_checks:
+            runs_by_name[name] = (
+                native_runs
+                if native_runs is not None
+                else [native_run(name=name, sha=sha)]
+            )
+        runs_by_name["meta-review"] = review_runs or []
+        self.reader.on_get(
+            f"/repos/{repo}/commits/{sha}/check-runs",
+            check_runs_handler(runs_by_name),
+        )
+        self.reader.on_get(
+            f"/repos/{repo}/actions/variables/HARNESS_PAUSED", {"value": "false"}
+        )
+
+    def add_run(
+        self,
+        run_id: int,
+        sha: str,
+        *,
+        conclusion: str = "failure",
+        merged: bool = False,
+        status: str = "completed",
+        meta_review_dispatched: bool = True,
+    ) -> None:
+        artifact_url = (
+            f"https://api.github.com/repos/{MANAGE_REPO}/actions/artifacts/{run_id}/zip"
+        )
+        self.reader.on_get(
+            f"/repos/{MANAGE_REPO}/actions/runs/{run_id}/artifacts",
+            {
+                "artifacts": [
+                    {
+                        "name": mt.RESULT_ARTIFACT,
+                        "expired": False,
+                        "archive_download_url": artifact_url,
+                    }
+                ]
+            },
+        )
+        self.reader.downloads[artifact_url] = artifact_zip(
+            {
+                "expected_head_sha": sha,
+                "merged": merged,
+                "meta_review_dispatched": meta_review_dispatched,
+            }
+        )
+        runs = self._runs_payload()
+        runs.append(
+            {
+                "id": run_id,
+                "status": status,
+                "conclusion": conclusion,
+                "event": "workflow_dispatch",
+            }
+        )
+        self.set_runs(runs)
+
+    def _runs_payload(self) -> list[dict]:
+        for prefix, payload in self.reader._gets:
+            if prefix.endswith(f"/{mt.MERGER_WORKFLOW_FILE}/runs"):
+                if callable(payload):
+                    return list(payload(prefix).get("workflow_runs") or [])
+                return list(payload.get("workflow_runs") or [])
+        return []
+
+    def set_runs(self, runs: list[dict]) -> None:
+        self.reader._gets = [
+            (prefix, payload)
+            for prefix, payload in self.reader._gets
+            if not prefix.endswith(f"/{mt.MERGER_WORKFLOW_FILE}/runs")
+        ]
+        self.reader.on_get(
+            f"/repos/{MANAGE_REPO}/actions/workflows/{mt.MERGER_WORKFLOW_FILE}/runs",
+            {"workflow_runs": runs},
+        )
+
+    def base_argv(self, manifest: str) -> list[str]:
+        return [
+            "--manifest",
+            manifest,
+            "--pause-value",
+            "false",
+            "--reviewer-app-id",
+            str(REVIEWER_APP_ID),
+            "--manage-app-id",
+            str(MANAGE_APP_ID),
+            "--merger-operator",
+            "harness-bot[bot]",
+            "--dispatch-actor",
+            "harness-bot[bot]",
+        ]
+
+    def run_cli(self, argv: list[str]) -> tuple[int, str, str]:
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+        with redirect_stdout(stdout), redirect_stderr(stderr):
+            code = mt.main(argv, gh=self.app, gh_read=self.reader, sleep=lambda _seconds: None)
+        return code, stdout.getvalue(), stderr.getvalue()
+
+    def evaluate(
+        self,
+        policy: mdm.ChannelPolicy,
+        *,
+        pause_value: str = "false",
+        exclude: str = "",
+        runs: list[dict] | None = None,
+    ) -> mt.Decision:
+        history = mt.RunHistory(
+            self.reader, MANAGE_REPO, runs or [], limit=len(runs or [])
+        )
+        return mt.evaluate_channel(
+            self.reader,
+            policy,
+            reviewer_app_id=REVIEWER_APP_ID,
+            manage_app_id=MANAGE_APP_ID,
+            pause_value=pause_value,
+            history=history,
+            exclude_head_sha=exclude,
+        )
+
+
+# --------------------------------------------------------------- happy path
+class DispatchTest(MergeTrainTestCase):
+    def test_ready_channel_dispatches_exactly_once(self) -> None:
+        policy = channel()
+        self.setup_channel(policy)
+        manifest = self.write_manifest(policy)
+        code, stdout, stderr = self.run_cli(
+            self.base_argv(manifest) + ["--apply"]
+        )
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual(len(self.app.posts), 1)
+        # Клиенты не смешиваются: POST -- только App, GET -- только reader
+        # (исключение -- actions/variables, см. tearDown).
+        self.assertEqual(
+            [path for path in self.app.gets if "/actions/variables/" not in path],
+            [],
+        )
+        self.assertEqual(self.reader.posts, [])
+        self.assertTrue(self.reader.gets)
+        path, data = self.app.posts[0]
+        self.assertEqual(
+            path,
+            f"/repos/{MANAGE_REPO}/actions/workflows/"
+            f"{mt.MERGER_WORKFLOW_FILE}/dispatches",
+        )
+        self.assertEqual(data["ref"], "main")
+        self.assertEqual(
+            data["inputs"],
+            {
+                "channel_id": policy.channel_id,
+                "expected_head_sha": HEAD_SHA,
+                "lane": policy.repository,
+                # Обычный канал: policy читается только из main.
+                "policy_ref": "main",
+            },
+        )
+        plan = json.loads(stdout)
+        self.assertEqual(plan["mode"], "apply")
+        self.assertEqual(plan["ready"], [policy.channel_id])
+
+    def test_unreadable_repo_skips_channel_and_train_continues(self) -> None:
+        # GITHUB_TOKEN привязан к repository этого job'а: чужой repository
+        # может ответить 404/403. Train обязан пропустить канал с явной
+        # причиной и продолжить, а не упасть целиком (FakeGitHub даёт 404
+        # на неизвестный маршрут -- как живой API для недоступного репо).
+        foreign = channel(
+            "foreign", repository="free-autonomy-harness/fah-docs", pr=9
+        )
+        readable = channel("readable")
+        self.setup_channel(readable)
+        manifest = self.write_manifest(foreign, readable)
+        code, stdout, stderr = self.run_cli(self.base_argv(manifest) + ["--apply"])
+        self.assertEqual(code, 0, stderr)
+        plan = json.loads(stdout)
+        decisions = {d["channel_id"]: d for d in plan["decisions"]}
+        self.assertEqual(decisions["foreign"]["action"], "skip")
+        self.assertIn("PR недоступен", decisions["foreign"]["reason"])
+        self.assertEqual(plan["ready"], [readable.channel_id])
+        self.assertEqual(len(self.app.posts), 1)
+        self.assertEqual(self.reader.posts, [])
+
+    def test_target_pause_variable_reads_fall_back_to_app(self) -> None:
+        # GITHUB_TOKEN ограничен текущим репо: HARNESS_PAUSED чужого репо
+        # отвечает 403. Train читает его App-токеном (actions permission),
+        # иначе все чужие каналы вечно skip'ались бы.
+        policy = channel()
+        self.setup_channel(policy)
+        self.reader.on_get(
+            f"/repos/{policy.repository}/actions/variables/HARNESS_PAUSED",
+            lambda _path: (_ for _ in ()).throw(mt.GitHubError(403, "Forbidden")),
+        )
+        self.app.on_get(
+            f"/repos/{policy.repository}/actions/variables/HARNESS_PAUSED",
+            {"value": "false"},
+        )
+        manifest = self.write_manifest(policy)
+        code, stdout, stderr = self.run_cli(self.base_argv(manifest) + ["--apply"])
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual(len(self.app.posts), 1)
+        self.assertEqual(
+            self.app.gets,
+            [f"/repos/{policy.repository}/actions/variables/HARNESS_PAUSED"],
+        )
+        self.assertEqual(self.reader.posts, [])
+
+    def test_unreadable_pause_does_not_block_dispatch(self) -> None:
+        # Target HARNESS_PAUSED не читается ни одним токеном train'а (403):
+        # dispatch разрешён, merger сам проверит pause fail-closed.
+        policy = channel()
+        self.setup_channel(policy)
+        self.reader.on_get(
+            f"/repos/{policy.repository}/actions/variables/HARNESS_PAUSED",
+            lambda _path: (_ for _ in ()).throw(mt.GitHubError(403, "Forbidden")),
+        )
+        self.app.on_get(
+            f"/repos/{policy.repository}/actions/variables/HARNESS_PAUSED",
+            lambda _path: (_ for _ in ()).throw(mt.GitHubError(403, "Forbidden")),
+        )
+        manifest = self.write_manifest(policy)
+        code, stdout, stderr = self.run_cli(self.base_argv(manifest) + ["--apply"])
+        self.assertEqual(code, 0, stderr)
+        self.assertIn("target pause неизвестен", stderr)
+        self.assertEqual(len(self.app.posts), 1)
+        plan = json.loads(stdout)
+        self.assertEqual(plan["ready"], [policy.channel_id])
+
+    def test_non_http_pause_error_still_blocks(self) -> None:
+        # Только 403/404 advisory: сетевые/5xx ошибки чтения pause остаются
+        # фатальными (fail-closed), dispatch не происходит.
+        policy = channel()
+        self.setup_channel(policy)
+        self.reader.on_get(
+            f"/repos/{policy.repository}/actions/variables/HARNESS_PAUSED",
+            lambda _path: (_ for _ in ()).throw(mt.GitHubError(500, "Server Error")),
+        )
+        manifest = self.write_manifest(policy)
+        code, stdout, stderr = self.run_cli(self.base_argv(manifest) + ["--apply"])
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual(self.app.posts, [])
+        plan = json.loads(stdout)
+        self.assertEqual(plan["ready"], [])
+        decisions = {d["channel_id"]: d for d in plan["decisions"]}
+        self.assertEqual(decisions[policy.channel_id]["action"], "skip")
+
+    def test_dispatch_merger_refuses_empty_lane(self) -> None:
+        decision = mt.Decision(
+            channel_id="broken",
+            action="dispatch_merger",
+            reason="test",
+            repository="",
+            head_sha=HEAD_SHA,
+            dispatch_ref="main",
+        )
+        result = mt.dispatch_merger(self.app, self.reader, MANAGE_REPO, decision)
+        self.assertFalse(result["dispatched"])
+        self.assertIn("lane", result["reason"])
+        self.assertEqual(self.app.posts, [])
+
+    def test_dry_run_is_default_and_never_dispatches(self) -> None:
+        policy = channel()
+        self.setup_channel(policy)
+        manifest = self.write_manifest(policy)
+        code, stdout, stderr = self.run_cli(self.base_argv(manifest))
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual(self.app.posts, [])
+        plan = json.loads(stdout)
+        self.assertEqual(plan["mode"], "dry_run")
+        self.assertEqual(plan["ready"], [policy.channel_id])
+
+    def test_explicit_dry_run_wins_even_in_apply_default_event(self) -> None:
+        self.assertEqual(
+            mt.resolve_mode(event_name="workflow_run", dry_run=True, apply=False),
+            "dry_run",
+        )
+        self.assertEqual(
+            mt.resolve_mode(event_name="workflow_dispatch", dry_run=False, apply=False),
+            "dry_run",
+        )
+        self.assertEqual(
+            mt.resolve_mode(event_name="workflow_run", dry_run=False, apply=False),
+            "apply",
+        )
+        with self.assertRaises(mt.MergeTrainError):
+            mt.resolve_mode(event_name="schedule", dry_run=True, apply=True)
+
+    def test_merger_always_runs_from_main_and_only_policy_ref_differs(self) -> None:
+        ordinary = channel()
+        self.assertEqual(mt.dispatch_ref(ordinary), "main")
+        self.assertEqual(mt.merger_policy_ref(ordinary), "main")
+        self_channel = channel(
+            "manage-self",
+            repository=MANAGE_REPO,
+            pr=7,
+            head_ref="feat/policy-wave",
+            allowed_paths=("manual-dev-channels.yml",),
+        )
+        # Workflow/скрипт -- всегда main; ветка -- только данные policy_ref.
+        self.assertEqual(mt.dispatch_ref(self_channel), "main")
+        self.assertEqual(mt.merger_policy_ref(self_channel), "feat/policy-wave")
+
+    def test_self_channel_dispatches_from_main(self) -> None:
+        policy = channel(
+            "manage-self",
+            repository=MANAGE_REPO,
+            pr=7,
+            head_ref="feat/policy-wave",
+            allowed_paths=("manual-dev-channels.yml",),
+        )
+        self.assertTrue(mt.is_self_channel(policy))
+        self.setup_channel(
+            policy, file_names=["manual-dev-channels.yml"]
+        )
+        self.reader.on_get(
+            f"/repos/{MANAGE_REPO}/contents/manual-dev-channels.yml",
+            contents_payload(policy_document(policy)),
+        )
+        manifest = self.write_manifest(policy)
+        code, _, stderr = self.run_cli(self.base_argv(manifest) + ["--apply"])
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual(len(self.app.posts), 1)
+        # Merger никогда не диспатчится с ветки PR: workflow исполнялся бы из
+        # ветки с секретами и App-токеном.
+        self.assertEqual(self.app.posts[0][1]["ref"], "main")
+        # Ветка -- только policy_ref (данные), workflow/скрипт -- из main.
+        self.assertEqual(
+            self.app.posts[0][1]["inputs"]["policy_ref"], "feat/policy-wave"
+        )
+        # Полоса = repository канала, а не head_ref.
+        self.assertEqual(self.app.posts[0][1]["inputs"]["lane"], MANAGE_REPO)
+        # Policy ветки читается на exact head SHA, main -- для existence check.
+        contents_gets = [
+            path
+            for path in self.reader.gets
+            if "/contents/manual-dev-channels.yml" in path
+        ]
+        self.assertTrue(contents_gets)
+        self.assertIn(f"ref={HEAD_SHA}", contents_gets[0])
+        self.assertIn("ref=main", contents_gets[-1])
+
+    def test_new_self_channel_dispatches_with_policy_ref(self) -> None:
+        # Канал есть только в ветке PR: merger читает ветку как policy_ref и
+        # сам проверяет строгую форму новой записи, поэтому train диспатчит
+        # его с ref=main, а не ждёт ручного вмешательства.
+        policy = channel(
+            "manage-self",
+            repository=MANAGE_REPO,
+            pr=7,
+            head_ref="feat/policy-wave",
+            allowed_paths=("manual-dev-channels.yml",),
+        )
+        self.setup_channel(policy, file_names=["manual-dev-channels.yml"])
+
+        def contents(path: str) -> dict:
+            if "ref=main" in path:
+                return contents_payload(policy_document())
+            return contents_payload(policy_document(policy))
+
+        self.reader.on_get(
+            f"/repos/{MANAGE_REPO}/contents/manual-dev-channels.yml", contents
+        )
+        manifest = self.write_manifest(policy)
+        code, stdout, _ = self.run_cli(self.base_argv(manifest) + ["--apply"])
+        self.assertEqual(code, 0)
+        self.assertEqual(len(self.app.posts), 1)
+        self.assertEqual(self.app.posts[0][1]["ref"], "main")
+        self.assertEqual(
+            self.app.posts[0][1]["inputs"]["policy_ref"], "feat/policy-wave"
+        )
+        plan = json.loads(stdout)
+        self.assertEqual(plan["ready"], [policy.channel_id])
+
+    def test_head_sha_change_before_dispatch_cancels_post(self) -> None:
+        policy = channel()
+        self.setup_channel(policy)
+        calls = {"n": 0}
+
+        def pr_payload_handler(_path: str) -> dict:
+            calls["n"] += 1
+            sha = HEAD_SHA if calls["n"] == 1 else OTHER_SHA
+            return pr_payload(policy, sha=sha)
+
+        self.reader.on_get(
+            f"/repos/{policy.repository}/pulls/{policy.pr}", pr_payload_handler
+        )
+        manifest = self.write_manifest(policy)
+        code, stdout, _ = self.run_cli(self.base_argv(manifest) + ["--apply"])
+        self.assertEqual(code, 0)
+        self.assertEqual(self.app.posts, [])
+        plan = json.loads(stdout)
+        self.assertIn("TOCTOU", plan["reason"])
+        self.assertFalse(plan["dispatched"][0]["dispatched"])
+
+    def test_self_channel_policy_drift_cancels_post(self) -> None:
+        # Локальный manifest -- main на момент checkout (уже widened), ветка PR
+        # совпадает с ним, а live main уехал на обычную запись. Guard обязан
+        # сверяться именно с live main: под устаревшим локальным main dispatch
+        # прошёл бы, хотя merger из main увидит другую policy.
+        policy = channel(
+            "manage-self",
+            repository=MANAGE_REPO,
+            pr=7,
+            head_ref="feat/policy-wave",
+            allowed_paths=(
+                "manual-dev-channels.yml",
+                "scripts/manual_dev_merge.py",
+            ),
+        )
+        self.setup_channel(
+            policy,
+            file_names=["manual-dev-channels.yml", "scripts/manual_dev_merge.py"],
+        )
+        ordinary = channel(
+            "manage-self",
+            repository=MANAGE_REPO,
+            pr=7,
+            head_ref="feat/policy-wave",
+            allowed_paths=("manual-dev-channels.yml",),
+        )
+
+        def contents(path: str) -> dict:
+            if f"ref={HEAD_SHA}" in path:
+                return contents_payload(policy_document(policy))
+            self.assertIn("ref=main", path)
+            return contents_payload(policy_document(ordinary))
+
+        self.reader.on_get(
+            f"/repos/{MANAGE_REPO}/contents/manual-dev-channels.yml", contents
+        )
+        manifest = self.write_manifest(policy)
+        code, stdout, _ = self.run_cli(self.base_argv(manifest) + ["--apply"])
+        self.assertEqual(code, 0)
+        self.assertEqual(self.app.posts, [])
+        plan = json.loads(stdout)
+        self.assertIn("policy drift", plan["reason"])
+        self.assertIn("allowed_paths", plan["reason"])
+        # В reason -- значения live main, а не локального manifest.
+        self.assertIn("main=('manual-dev-channels.yml',)", plan["reason"])
+        self.assertIn(
+            "branch=('manual-dev-channels.yml', 'scripts/manual_dev_merge.py')",
+            plan["reason"],
+        )
+
+    def test_self_channel_policy_unreadable_cancels_post(self) -> None:
+        policy = channel(
+            "manage-self",
+            repository=MANAGE_REPO,
+            pr=7,
+            head_ref="feat/policy-wave",
+            allowed_paths=("manual-dev-channels.yml",),
+        )
+        self.setup_channel(policy, file_names=["manual-dev-channels.yml"])
+        manifest = self.write_manifest(policy)
+        code, stdout, _ = self.run_cli(self.base_argv(manifest) + ["--apply"])
+        self.assertEqual(code, 0)
+        self.assertEqual(self.app.posts, [])
+        self.assertIn("policy ветки не читается", json.loads(stdout)["reason"])
+
+    def test_self_channel_wrapped_base64_is_decoded(self) -> None:
+        # GitHub отдаёт contents API base64 с переводами строк каждые ~60
+        # символов: строгий decode без снятия whitespace ломал self-канал.
+        policy = channel(
+            "manage-self",
+            repository=MANAGE_REPO,
+            pr=7,
+            head_ref="feat/policy-wave",
+            allowed_paths=("manual-dev-channels.yml",),
+        )
+        self.setup_channel(policy, file_names=["manual-dev-channels.yml"])
+        payload = contents_payload(policy_document(policy))
+        encoded = payload["content"]
+        payload["content"] = (
+            "\n".join(encoded[i:i + 60] for i in range(0, len(encoded), 60))
+            + "\n"
+        )
+        self.reader.on_get(
+            f"/repos/{MANAGE_REPO}/contents/manual-dev-channels.yml",
+            payload,
+        )
+        manifest = self.write_manifest(policy)
+        code, _, stderr = self.run_cli(self.base_argv(manifest) + ["--apply"])
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual(len(self.app.posts), 1)
+        self.assertEqual(self.app.posts[0][1]["ref"], "main")
+
+    def test_limit_caps_number_of_evaluated_channels(self) -> None:
+        first = channel("aaa", pr=1)
+        second = channel("bbb", pr=2, head_ref="manual/second")
+        self.setup_channel(first, state="closed")
+        self.setup_channel(second)
+        manifest = self.write_manifest(first, second)
+        code, stdout, _ = self.run_cli(
+            self.base_argv(manifest) + ["--dry-run", "--limit", "1"]
+        )
+        self.assertEqual(code, 0)
+        plan = json.loads(stdout)
+        self.assertEqual(len(plan["decisions"]), 1)
+        self.assertEqual(plan["decisions"][0]["channel_id"], "aaa")
+        self.assertFalse(
+            any("/pulls/2" in path for path in self.reader.gets),
+            "второй канал не должен читаться при --limit 1",
+        )
+
+
+# ------------------------------------------------------------ lane mapping
+class LaneParsingTest(unittest.TestCase):
+    REPO = "free-autonomy-harness/fah-shell"
+
+    def title(self, lane: str = REPO) -> str:
+        return f"manual-dev-merge {lane} fah-shell-1 {HEAD_SHA}"
+
+    def test_run_name_is_read_from_display_title(self) -> None:
+        self.assertEqual(
+            mt.parse_run_lane({"display_title": self.title()}), self.REPO
+        )
+
+    def test_run_name_falls_back_to_name(self) -> None:
+        self.assertEqual(mt.parse_run_lane({"name": self.title()}), self.REPO)
+
+    def test_display_title_wins_over_workflow_name(self) -> None:
+        run = {
+            "display_title": self.title(),
+            "name": "manage / manual-dev-merge",
+        }
+        self.assertEqual(mt.parse_run_lane(run), self.REPO)
+
+    def test_unrecognized_titles_are_none(self) -> None:
+        for run in (
+            {},
+            {"name": "manage / manual-dev-merge"},
+            {"display_title": "Merge pull request #1 from owner/branch"},
+            {"display_title": "manual-dev-merge"},
+            {"display_title": f"manual-dev-merge not-a-lane fah-shell-1 {HEAD_SHA}"},
+            {"display_title": f"manual-dev-merge owner/repo/extra fah-shell-1 {HEAD_SHA}"},
+            {"display_title": f"manual_dev_merge {self.REPO} fah-shell-1 {HEAD_SHA}"},
+        ):
+            with self.subTest(run=run):
+                self.assertIsNone(mt.parse_run_lane(run))
+
+    def test_occupancy_maps_only_active_runs(self) -> None:
+        runs = [
+            {"id": 1, "status": "in_progress", "display_title": self.title()},
+            {
+                "id": 2,
+                "status": "queued",
+                "display_title": self.title("free-autonomy-harness/fah-docs"),
+            },
+            {
+                "id": 3,
+                "status": "completed",
+                "conclusion": "success",
+                "display_title": self.title("free-autonomy-harness/fah-work"),
+            },
+        ]
+        occupancy = mt.lane_occupancy(runs)
+        self.assertFalse(occupancy.block_all)
+        self.assertEqual(occupancy.run_ids, (1, 2))
+        self.assertTrue(occupancy.is_busy(self.REPO))
+        # Регистр не делает полосу свободной: merger различает Owner/Repo.
+        self.assertTrue(occupancy.is_busy("Free-Autonomy-Harness/FAH-Docs"))
+        self.assertFalse(occupancy.is_busy("free-autonomy-harness/fah-work"))
+
+    def test_legacy_active_run_without_lane_blocks_all(self) -> None:
+        runs = [
+            {"id": 55, "status": "in_progress", "name": "manage / manual-dev-merge"},
+            {"id": 56, "status": "queued", "display_title": self.title()},
+        ]
+        occupancy = mt.lane_occupancy(runs)
+        self.assertTrue(occupancy.block_all)
+        self.assertTrue(occupancy.is_busy(self.REPO))
+        self.assertTrue(occupancy.is_busy("free-autonomy-harness/fah-docs"))
+
+
+# ----------------------------------------------------------- runs listing
+class WorkflowRunsListingTest(MergeTrainTestCase):
+    URL = (
+        f"/repos/{MANAGE_REPO}/actions/workflows/"
+        f"{mt.MERGER_WORKFLOW_FILE}/runs"
+    )
+
+    def test_full_listing_follows_pages_to_the_end(self) -> None:
+        # Верхнее окно в 10 runs теряло active run со второй страницы:
+        # occupancy обязана видеть ВСЕ runs, а не только свежие.
+        active = {
+            "id": 101,
+            "status": "in_progress",
+            "conclusion": None,
+            "display_title": (
+                "manual-dev-merge free-autonomy-harness/fah-shell "
+                f"shell {HEAD_SHA}"
+            ),
+        }
+        self.reader.on_get(
+            self.URL,
+            runs_pages_handler(
+                {1: completed_runs(1, 100), 2: [active]}, total_count=101
+            ),
+        )
+        runs, complete = mt.list_workflow_runs(
+            self.reader, MANAGE_REPO, mt.MERGER_WORKFLOW_FILE
+        )
+        self.assertTrue(complete)
+        self.assertEqual([run["id"] for run in runs], list(range(1, 102)))
+        self.assertTrue(
+            mt.lane_occupancy(runs).is_busy("free-autonomy-harness/fah-shell")
+        )
+
+    def test_page_cap_without_total_count_is_incomplete(self) -> None:
+        self.reader.on_get(
+            self.URL,
+            runs_pages_handler(
+                {1: completed_runs(1, 100), 2: completed_runs(101, 100)}
+            ),
+        )
+        with mock.patch.object(mt, "MAX_RUN_PAGES", 2):
+            runs, complete = mt.list_workflow_runs(
+                self.reader, MANAGE_REPO, mt.MERGER_WORKFLOW_FILE
+            )
+        self.assertFalse(complete)
+        self.assertEqual(len(runs), 200)
+
+    def test_page_cap_with_total_count_is_complete(self) -> None:
+        self.reader.on_get(
+            self.URL,
+            runs_pages_handler({1: completed_runs(1, 100)}, total_count=100),
+        )
+        with mock.patch.object(mt, "MAX_RUN_PAGES", 1):
+            runs, complete = mt.list_workflow_runs(
+                self.reader, MANAGE_REPO, mt.MERGER_WORKFLOW_FILE
+            )
+        self.assertTrue(complete)
+        self.assertEqual(len(runs), 100)
+
+    def test_bounded_window_still_trims(self) -> None:
+        self.reader.on_get(
+            self.URL, runs_pages_handler({1: completed_runs(1, 100)})
+        )
+        runs, _ = mt.list_workflow_runs(
+            self.reader, MANAGE_REPO, mt.MERGER_WORKFLOW_FILE, max_runs=10
+        )
+        self.assertEqual(len(runs), 10)
+
+    def test_truncated_listing_blocks_every_lane(self) -> None:
+        occupancy = mt.lane_occupancy([], truncated=True)
+        self.assertTrue(occupancy.is_busy("free-autonomy-harness/fah-shell"))
+        self.assertIn(
+            "неполон",
+            mt.lane_busy_reason("free-autonomy-harness/fah-shell", occupancy),
+        )
+
+
+# ----------------------------------------------------------- parallel lanes
+class ParallelLanesTest(MergeTrainTestCase):
+    def test_two_free_lanes_dispatch_two_mergers(self) -> None:
+        shell = channel(
+            "shell", repository="free-autonomy-harness/fah-shell", pr=1
+        )
+        docs = channel(
+            "docs",
+            repository="free-autonomy-harness/fah-docs",
+            pr=2,
+            head_ref="manual/docs",
+        )
+        self.setup_channel(shell)
+        self.setup_channel(docs)
+        manifest = self.write_manifest(shell, docs)
+        code, stdout, stderr = self.run_cli(
+            self.base_argv(manifest) + ["--apply"]
+        )
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual(len(self.app.posts), 2)
+        # Каналы оцениваются в порядке channel_id (docs < shell).
+        self.assertEqual(
+            [data["inputs"]["lane"] for _, data in self.app.posts],
+            [docs.repository, shell.repository],
+        )
+        plan = json.loads(stdout)
+        self.assertEqual(plan["busy_lanes"], [])
+        self.assertFalse(plan["lanes_blocked_all"])
+        self.assertEqual(plan["selected"], ["docs", "shell"])
+
+    def test_busy_lane_is_skipped_while_other_lane_dispatches(self) -> None:
+        shell = channel(
+            "shell", repository="free-autonomy-harness/fah-shell", pr=1
+        )
+        docs = channel(
+            "docs",
+            repository="free-autonomy-harness/fah-docs",
+            pr=2,
+            head_ref="manual/docs",
+        )
+        self.setup_channel(shell)
+        self.setup_channel(docs)
+        self.set_runs(
+            [
+                {
+                    "id": 55,
+                    "status": "in_progress",
+                    "conclusion": None,
+                    "display_title": (
+                        f"manual-dev-merge {shell.repository} shell {HEAD_SHA}"
+                    ),
+                }
+            ]
+        )
+        manifest = self.write_manifest(shell, docs)
+        code, stdout, stderr = self.run_cli(
+            self.base_argv(manifest) + ["--apply"]
+        )
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual(len(self.app.posts), 1)
+        self.assertEqual(
+            self.app.posts[0][1]["inputs"]["lane"], docs.repository
+        )
+        plan = json.loads(stdout)
+        self.assertEqual(plan["busy_lanes"], [shell.repository])
+        self.assertEqual(plan["selected"], ["docs"])
+
+    def test_active_run_beyond_first_page_still_blocks_its_lane(self) -> None:
+        # Регресс: окно в 10 runs не видело старый active run, и dispatch в
+        # занятую lane отменял его pending. Полная выборка видит 2-ю страницу.
+        shell = channel(
+            "shell", repository="free-autonomy-harness/fah-shell", pr=1
+        )
+        docs = channel(
+            "docs",
+            repository="free-autonomy-harness/fah-docs",
+            pr=2,
+            head_ref="manual/docs",
+        )
+        self.setup_channel(shell)
+        self.setup_channel(docs)
+        self.reader.on_get(
+            f"/repos/{MANAGE_REPO}/actions/workflows/"
+            f"{mt.MERGER_WORKFLOW_FILE}/runs",
+            runs_pages_handler(
+                {
+                    1: completed_runs(1, 100),
+                    2: [
+                        {
+                            "id": 999,
+                            "status": "in_progress",
+                            "conclusion": None,
+                            "display_title": (
+                                f"manual-dev-merge {shell.repository} "
+                                f"shell {HEAD_SHA}"
+                            ),
+                        }
+                    ],
+                },
+                total_count=101,
+            ),
+        )
+        manifest = self.write_manifest(shell, docs)
+        code, stdout, stderr = self.run_cli(
+            self.base_argv(manifest) + ["--apply", "--run-history", "0"]
+        )
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual(
+            [data["inputs"]["lane"] for _, data in self.app.posts],
+            [docs.repository],
+        )
+        plan = json.loads(stdout)
+        self.assertEqual(plan["busy_lanes"], [shell.repository])
+
+    def test_truncated_runs_listing_blocks_all_dispatch(self) -> None:
+        # Нельзя доказать, что lane свободна: хвост списка runs обрезан
+        # лимитом страниц -> консервативный block_all, ни одного POST.
+        shell = channel(
+            "shell", repository="free-autonomy-harness/fah-shell", pr=1
+        )
+        docs = channel(
+            "docs",
+            repository="free-autonomy-harness/fah-docs",
+            pr=2,
+            head_ref="manual/docs",
+        )
+        self.setup_channel(shell)
+        self.setup_channel(docs)
+        self.reader.on_get(
+            f"/repos/{MANAGE_REPO}/actions/workflows/"
+            f"{mt.MERGER_WORKFLOW_FILE}/runs",
+            runs_pages_handler({1: completed_runs(1, 100)}),
+        )
+        manifest = self.write_manifest(shell, docs)
+        with mock.patch.object(mt, "MAX_RUN_PAGES", 1):
+            code, stdout, _ = self.run_cli(
+                self.base_argv(manifest) + ["--apply", "--run-history", "0"]
+            )
+        self.assertEqual(code, 0)
+        self.assertEqual(self.app.posts, [])
+        plan = json.loads(stdout)
+        self.assertTrue(plan["lanes_blocked_all"])
+        self.assertIn("неполон", plan["reason"])
+
+    def test_legacy_active_run_without_run_name_blocks_all_lanes(self) -> None:
+        shell = channel(
+            "shell", repository="free-autonomy-harness/fah-shell", pr=1
+        )
+        docs = channel(
+            "docs",
+            repository="free-autonomy-harness/fah-docs",
+            pr=2,
+            head_ref="manual/docs",
+        )
+        self.setup_channel(shell)
+        self.setup_channel(docs)
+        self.set_runs(
+            [
+                {
+                    "id": 55,
+                    "status": "in_progress",
+                    "conclusion": None,
+                    "name": "manage / manual-dev-merge",
+                }
+            ]
+        )
+        manifest = self.write_manifest(shell, docs)
+        code, stdout, _ = self.run_cli(
+            self.base_argv(manifest) + ["--apply"]
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(self.app.posts, [])
+        plan = json.loads(stdout)
+        self.assertTrue(plan["lanes_blocked_all"])
+        self.assertIn("уже active", plan["reason"])
+        self.assertIn("консервативно", plan["reason"])
+
+    def test_no_more_than_one_dispatch_per_lane(self) -> None:
+        first = channel(
+            "first", repository="free-autonomy-harness/fah-shell", pr=1
+        )
+        second = channel(
+            "second",
+            repository="free-autonomy-harness/fah-shell",
+            pr=2,
+            head_ref="manual/second",
+        )
+        self.setup_channel(first)
+        self.setup_channel(second, sha=OTHER_SHA)
+        manifest = self.write_manifest(first, second)
+        code, stdout, stderr = self.run_cli(
+            self.base_argv(manifest) + ["--apply"]
+        )
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual(len(self.app.posts), 1)
+        plan = json.loads(stdout)
+        # Оба канала оценены и готовы, но lane одна -> выбран только первый.
+        self.assertEqual(plan["ready"], ["first", "second"])
+        self.assertEqual(plan["selected"], ["first"])
+
+    def test_wait_mode_keeps_single_merger_dispatch(self) -> None:
+        shell = channel(
+            "shell", repository="free-autonomy-harness/fah-shell", pr=1
+        )
+        docs = channel(
+            "docs",
+            repository="free-autonomy-harness/fah-docs",
+            pr=2,
+            head_ref="manual/docs",
+        )
+        self.setup_channel(shell)
+        self.setup_channel(docs)
+        manifest = self.write_manifest(shell, docs)
+        code, stdout, _ = self.run_cli(
+            self.base_argv(manifest)
+            + ["--apply", "--wait", "--wait-timeout", "0"]
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(len(self.app.posts), 1)
+        self.assertTrue(json.loads(stdout)["waited"]["timeout"])
+
+
+class DispatchPrecheckLaneTest(MergeTrainTestCase):
+    LANE = "free-autonomy-harness/fah-shell"
+
+    def decision(self) -> mt.Decision:
+        return mt.Decision(
+            channel_id="shell",
+            action="dispatch_merger",
+            reason="test",
+            repository=self.LANE,
+            pr=1,
+            head_sha=HEAD_SHA,
+            dispatch_ref="main",
+        )
+
+    def test_other_lane_activity_does_not_cancel(self) -> None:
+        self.set_runs(
+            [
+                {
+                    "id": 55,
+                    "status": "in_progress",
+                    "conclusion": None,
+                    "display_title": (
+                        "manual-dev-merge free-autonomy-harness/fah-docs "
+                        f"docs {HEAD_SHA}"
+                    ),
+                }
+            ]
+        )
+        result = mt.dispatch_merger(
+            self.app, self.reader, MANAGE_REPO, self.decision()
+        )
+        self.assertTrue(result["dispatched"])
+        self.assertEqual(len(self.app.posts), 1)
+        self.assertEqual(self.app.posts[0][1]["inputs"]["lane"], self.LANE)
+
+    def test_same_lane_activity_cancels(self) -> None:
+        self.set_runs(
+            [
+                {
+                    "id": 55,
+                    "status": "in_progress",
+                    "conclusion": None,
+                    "display_title": f"manual-dev-merge {self.LANE} shell {HEAD_SHA}",
+                }
+            ]
+        )
+        result = mt.dispatch_merger(
+            self.app, self.reader, MANAGE_REPO, self.decision()
+        )
+        self.assertFalse(result["dispatched"])
+        self.assertTrue(result["busy"])
+        self.assertEqual(self.app.posts, [])
+
+    def test_unrecognized_active_run_cancels_every_lane(self) -> None:
+        self.set_runs(
+            [
+                {
+                    "id": 55,
+                    "status": "in_progress",
+                    "conclusion": None,
+                    "name": "manage / manual-dev-merge",
+                }
+            ]
+        )
+        result = mt.dispatch_merger(
+            self.app, self.reader, MANAGE_REPO, self.decision()
+        )
+        self.assertFalse(result["dispatched"])
+        self.assertTrue(result["busy"])
+        self.assertIn("консервативно", result["reason"])
+        self.assertEqual(self.app.posts, [])
+
+    def test_truncated_runs_listing_cancels_dispatch(self) -> None:
+        # Pre-POST recheck не может доказать свободу lane при обрезанном
+        # списке runs -- dispatch отменяется консервативно.
+        self.set_runs(completed_runs(1, 100))
+        with mock.patch.object(mt, "MAX_RUN_PAGES", 1):
+            result = mt.dispatch_merger(
+                self.app, self.reader, MANAGE_REPO, self.decision()
+            )
+        self.assertFalse(result["dispatched"])
+        self.assertTrue(result["busy"])
+        self.assertIn("неполон", result["reason"])
+        self.assertEqual(self.app.posts, [])
+
+
+# -------------------------------------------------------- dispatch exit code
+class DispatchExitCodeTest(MergeTrainTestCase):
+    def two_lanes(self) -> str:
+        shell = channel(
+            "shell", repository="free-autonomy-harness/fah-shell", pr=1
+        )
+        docs = channel(
+            "docs",
+            repository="free-autonomy-harness/fah-docs",
+            pr=2,
+            head_ref="manual/docs",
+        )
+        self.setup_channel(shell)
+        self.setup_channel(docs)
+        return self.write_manifest(shell, docs)
+
+    def test_partial_dispatch_failure_is_nonzero(self) -> None:
+        # Один dispatch прошёл, другой упал: workflow не должен быть зелёным.
+        manifest = self.two_lanes()
+        results = [
+            {
+                "dispatched": True,
+                "kind": "merger",
+                "channel_id": "docs",
+                "lane": "free-autonomy-harness/fah-docs",
+            },
+            {
+                "dispatched": False,
+                "kind": "merger",
+                "channel_id": "shell",
+                "reason": "lane пуст: repository канала неизвестен",
+            },
+        ]
+        with mock.patch.object(mt, "dispatch_merger", side_effect=results):
+            code, stdout, stderr = self.run_cli(
+                self.base_argv(manifest) + ["--apply"]
+            )
+        self.assertEqual(code, 1)
+        self.assertIn("dispatch FAILED shell", stderr)
+        self.assertIn("lane пуст", stderr)
+        plan = json.loads(stdout)
+        self.assertEqual(
+            [result["dispatched"] for result in plan["dispatched"]],
+            [True, False],
+        )
+
+    def test_all_dispatches_successful_is_zero(self) -> None:
+        manifest = self.two_lanes()
+        code, stdout, stderr = self.run_cli(
+            self.base_argv(manifest) + ["--apply"]
+        )
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual(len(self.app.posts), 2)
+        plan = json.loads(stdout)
+        self.assertTrue(all(r["dispatched"] for r in plan["dispatched"]))
+
+
+# ------------------------------------------------------------------- skips
+class SkipTest(MergeTrainTestCase):
+    def test_closed_or_merged_pr_is_skipped(self) -> None:
+        policy = channel()
+        self.setup_channel(policy, state="closed", merged=True)
+        decision = self.evaluate(policy)
+        self.assertFalse(decision.dispatch)
+        self.assertIn("merged", decision.reason)
+
+    def test_draft_pr_is_skipped(self) -> None:
+        policy = channel()
+        self.setup_channel(policy, draft=True)
+        decision = self.evaluate(policy)
+        self.assertFalse(decision.dispatch)
+        self.assertIn("draft", decision.reason)
+
+    def test_files_mismatch_is_skipped(self) -> None:
+        policy = channel(allowed_paths=("src/app.py",))
+        self.setup_channel(policy, file_names=["src/other.py"])
+        decision = self.evaluate(policy)
+        self.assertFalse(decision.dispatch)
+        self.assertIn("path scope mismatch", decision.reason)
+
+    def test_native_failure_is_skipped(self) -> None:
+        policy = channel()
+        self.setup_channel(
+            policy, native_runs=[native_run(conclusion="failure")]
+        )
+        decision = self.evaluate(policy)
+        self.assertFalse(decision.dispatch)
+        self.assertIn("native checks", decision.reason)
+
+    def test_native_missing_is_skipped(self) -> None:
+        policy = channel()
+        self.setup_channel(policy, native_runs=[])
+        decision = self.evaluate(policy)
+        self.assertFalse(decision.dispatch)
+        self.assertIn("не найден", decision.reason)
+
+    def test_cached_reject_is_skipped(self) -> None:
+        policy = channel()
+        self.setup_channel(policy, review_runs=[review_run()])
+        decision = self.evaluate(policy)
+        self.assertFalse(decision.dispatch)
+        self.assertIn("cached meta-review reject", decision.reason)
+
+    def test_unavailable_allows_one_retry_then_stops(self) -> None:
+        policy = channel()
+        self.setup_channel(policy, review_runs=[unavailable_run(101)])
+        self.assertTrue(self.evaluate(policy).dispatch)
+
+        self.setup_channel(
+            policy, review_runs=[unavailable_run(101), unavailable_run(102)]
+        )
+        decision = self.evaluate(policy)
+        self.assertFalse(decision.dispatch)
+        self.assertIn("лимит", decision.reason)
+
+    def test_unattributed_history_run_is_logged(self) -> None:
+        # Run без result-artifact не связывается с expected_head_sha:
+        # идемпотентность не должна молчать об этом -- warning в stderr.
+        policy = channel()
+        self.setup_channel(policy)
+        self.set_runs(
+            [
+                {
+                    "id": 777,
+                    "status": "completed",
+                    "conclusion": "failure",
+                    "event": "workflow_dispatch",
+                }
+            ]
+        )
+        manifest = self.write_manifest(policy)
+        code, _, stderr = self.run_cli(
+            self.base_argv(manifest) + ["--dry-run"]
+        )
+        self.assertEqual(code, 0)
+        self.assertIn("WARNING runs без result-artifact", stderr)
+        self.assertIn("777", stderr)
+
+    def test_paused_harness_is_skipped(self) -> None:
+        policy = channel()
+        self.setup_channel(policy)
+        manifest = self.write_manifest(policy)
+        argv = self.base_argv(manifest)
+        argv[argv.index("--pause-value") + 1] = "true"
+        code, stdout, _ = self.run_cli(argv + ["--apply"])
+        self.assertEqual(code, 0)
+        self.assertEqual(self.app.posts, [])
+        self.assertIn("HARNESS_PAUSED=true", json.loads(stdout)["reason"])
+
+    def test_target_repo_pause_is_skipped(self) -> None:
+        policy = channel()
+        self.setup_channel(policy)
+        self.reader.on_get(
+            f"/repos/{policy.repository}/actions/variables/HARNESS_PAUSED",
+            {"value": "true"},
+        )
+        decision = self.evaluate(policy)
+        self.assertFalse(decision.dispatch)
+        self.assertIn("HARNESS_PAUSED=true", decision.reason)
+
+    def test_busy_merger_blocks_dispatch(self) -> None:
+        policy = channel()
+        self.setup_channel(policy)
+        self.set_runs([{"id": 55, "status": "in_progress", "conclusion": None}])
+        manifest = self.write_manifest(policy)
+        code, stdout, _ = self.run_cli(self.base_argv(manifest) + ["--apply"])
+        self.assertEqual(code, 0)
+        self.assertEqual(self.app.posts, [])
+        self.assertIn("уже active", json.loads(stdout)["reason"])
+
+    def test_busy_run_appearing_before_post_cancels_dispatch(self) -> None:
+        # Между оценкой и POST появляется merger run: pre-POST re-check обязан
+        # отменить dispatch. post_hook -- tripwire: любой POST = провал теста.
+        policy = channel()
+        self.setup_channel(policy)
+        calls = {"n": 0}
+
+        def runs_payload(_path: str) -> dict:
+            calls["n"] += 1
+            if calls["n"] == 1:
+                return {"workflow_runs": []}
+            return {
+                "workflow_runs": [
+                    {"id": 55, "status": "in_progress", "conclusion": None}
+                ]
+            }
+
+        self.reader.on_get(
+            f"/repos/{MANAGE_REPO}/actions/workflows/"
+            f"{mt.MERGER_WORKFLOW_FILE}/runs",
+            runs_payload,
+        )
+
+        def forbidden_post() -> None:
+            self.fail("POST не должен происходить: merger уже active")
+
+        self.app.post_hook = forbidden_post
+        manifest = self.write_manifest(policy)
+        code, stdout, _ = self.run_cli(self.base_argv(manifest) + ["--apply"])
+        self.assertEqual(code, 0)
+        self.assertEqual(self.app.posts, [])
+        dispatched = json.loads(stdout)["dispatched"][0]
+        self.assertFalse(dispatched["dispatched"])
+        self.assertTrue(dispatched["busy"])
+        self.assertIn("перед dispatch", dispatched["reason"])
+
+
+# ------------------------------------------------------------ idempotency
+class IdempotencyTest(MergeTrainTestCase):
+    def test_existing_failed_run_for_sha_blocks_retry(self) -> None:
+        policy = channel()
+        self.setup_channel(policy)
+        self.add_run(900, HEAD_SHA, conclusion="failure", merged=False)
+        decision = self.evaluate(policy, runs=self._runs_payload())
+        self.assertFalse(decision.dispatch)
+        self.assertIn("завершился failure", decision.reason)
+
+    def test_pre_review_failure_allows_single_retry(self) -> None:
+        policy = channel()
+        self.setup_channel(policy)
+        self.add_run(
+            904,
+            HEAD_SHA,
+            conclusion="failure",
+            meta_review_dispatched=False,
+        )
+        decision = self.evaluate(policy, runs=self._runs_payload())
+        self.assertTrue(decision.dispatch)
+        self.assertIn("один повтор", decision.reason)
+
+    def test_two_pre_review_failures_block(self) -> None:
+        policy = channel()
+        self.setup_channel(policy)
+        self.add_run(
+            904, HEAD_SHA, conclusion="failure", meta_review_dispatched=False
+        )
+        self.add_run(
+            905, HEAD_SHA, conclusion="failure", meta_review_dispatched=False
+        )
+        decision = self.evaluate(policy, runs=self._runs_payload())
+        self.assertFalse(decision.dispatch)
+        self.assertIn("завершился failure", decision.reason)
+
+    def test_existing_merged_run_for_sha_blocks_retry(self) -> None:
+        policy = channel()
+        self.setup_channel(policy)
+        self.add_run(901, HEAD_SHA, conclusion="success", merged=True)
+        decision = self.evaluate(policy, runs=self._runs_payload())
+        self.assertFalse(decision.dispatch)
+        self.assertIn("уже смержен", decision.reason)
+
+    def test_unavailable_run_allows_single_retry(self) -> None:
+        policy = channel()
+        self.setup_channel(policy, review_runs=[unavailable_run(101)])
+        self.add_run(902, HEAD_SHA, conclusion="failure", merged=False)
+        decision = self.evaluate(policy, runs=self._runs_payload())
+        self.assertTrue(decision.dispatch)
+        self.assertIn("повтор после", decision.reason)
+
+    def test_run_for_other_sha_does_not_block(self) -> None:
+        policy = channel()
+        self.setup_channel(policy)
+        self.add_run(903, OTHER_SHA, conclusion="failure", merged=False)
+        decision = self.evaluate(policy, runs=self._runs_payload())
+        self.assertTrue(decision.dispatch)
+
+
+# --------------------------------------------------------------- event mode
+class EventModeTest(MergeTrainTestCase):
+    def event(self, *, workflow: str = "manage / manual-dev-merge",
+              path: str = ".github/workflows/manual-dev-merge.yml",
+              status: str = "completed", conclusion: str = "success",
+              run_id: int = 900) -> str:
+        return self.write_event(
+            {
+                "workflow_run": {
+                    "id": run_id,
+                    "name": workflow,
+                    "path": path,
+                    "status": status,
+                    "conclusion": conclusion,
+                }
+            }
+        )
+
+    def test_event_mode_selects_next_ready_channel_and_excludes_trigger_sha(
+        self,
+    ) -> None:
+        first = channel("aaa", pr=1)
+        second = channel("bbb", pr=2, head_ref="manual/second")
+        self.setup_channel(first)
+        self.setup_channel(second, sha=OTHER_SHA)
+        # Только что завершившийся merger run обработал SHA первого канала.
+        self.add_run(900, HEAD_SHA, conclusion="failure", merged=False)
+        manifest = self.write_manifest(first, second)
+        event_path = self.event()
+        code, stdout, stderr = self.run_cli(
+            self.base_argv(manifest)
+            + ["--event-name", "workflow_run", "--event-path", event_path]
+        )
+        self.assertEqual(code, 0, stderr)
+        plan = json.loads(stdout)
+        self.assertEqual(plan["mode"], "apply")
+        self.assertEqual(plan["exclude_head_sha"], HEAD_SHA)
+        self.assertEqual(len(self.app.posts), 1)
+        self.assertEqual(
+            self.app.posts[0][1]["inputs"]["channel_id"], "bbb"
+        )
+
+    def test_event_from_own_workflow_is_ignored(self) -> None:
+        policy = channel()
+        self.setup_channel(policy)
+        manifest = self.write_manifest(policy)
+        event_path = self.event(
+            workflow="manage / merge-train",
+            path=".github/workflows/merge-train.yml",
+        )
+        code, stdout, _ = self.run_cli(
+            self.base_argv(manifest)
+            + ["--event-name", "workflow_run", "--event-path", event_path]
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(self.app.posts, [])
+        self.assertIn("игнорируется", json.loads(stdout)["reason"])
+
+    def test_non_terminal_event_run_is_skipped(self) -> None:
+        policy = channel()
+        self.setup_channel(policy)
+        manifest = self.write_manifest(policy)
+        event_path = self.event(status="in_progress", conclusion="")
+        code, stdout, _ = self.run_cli(
+            self.base_argv(manifest)
+            + ["--event-name", "workflow_run", "--event-path", event_path]
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(self.app.posts, [])
+        self.assertIn("не terminal", json.loads(stdout)["reason"])
+
+    def test_event_mode_defaults_to_apply_when_trigger_sha_unknown(self) -> None:
+        # Artifact недоступен: SHA не исключается, но cached reject/history
+        # остаются; train не падает и работает в apply.
+        policy = channel()
+        self.setup_channel(policy, review_runs=[review_run()])
+        manifest = self.write_manifest(policy)
+        event_path = self.event(run_id=999)
+        code, stdout, stderr = self.run_cli(
+            self.base_argv(manifest)
+            + ["--event-name", "workflow_run", "--event-path", event_path]
+        )
+        self.assertEqual(code, 0, stderr)
+        plan = json.loads(stdout)
+        self.assertEqual(plan["mode"], "apply")
+        self.assertEqual(plan["exclude_head_sha"], "")
+        self.assertEqual(self.app.posts, [])
+        self.assertIn("WARNING", stderr)
+
+    def test_operator_gate_mismatch_fails_closed_in_apply(self) -> None:
+        policy = channel()
+        self.setup_channel(policy)
+        manifest = self.write_manifest(policy)
+        argv = self.base_argv(manifest)
+        argv[argv.index("--dispatch-actor") + 1] = "other-bot[bot]"
+        code, _, stderr = self.run_cli(argv + ["--apply"])
+        self.assertEqual(code, 1)
+        self.assertEqual(self.app.posts, [])
+        self.assertIn("operator gate", stderr)
+
+    def test_operator_gate_mismatch_is_only_a_warning_in_dry_run(self) -> None:
+        policy = channel()
+        self.setup_channel(policy)
+        manifest = self.write_manifest(policy)
+        argv = self.base_argv(manifest)
+        argv[argv.index("--dispatch-actor") + 1] = "other-bot[bot]"
+        code, _, stderr = self.run_cli(argv + ["--dry-run"])
+        self.assertEqual(code, 0)
+        self.assertEqual(self.app.posts, [])
+        self.assertIn("WARNING", stderr)
+
+    def test_operator_gate_allows_trusted_merger_bot(self) -> None:
+        # Штатная конфигурация: HARNESS_OPERATOR = человек, dispatch делает
+        # trusted merger bot (#81). Прежний gate отвергал это в apply.
+        policy = channel()
+        self.setup_channel(policy)
+        manifest = self.write_manifest(policy)
+        argv = self.base_argv(manifest)
+        argv[argv.index("--merger-operator") + 1] = "beassaf01"
+        argv[argv.index("--dispatch-actor") + 1] = mt.MERGER_BOT_ACTOR
+        code, stdout, stderr = self.run_cli(argv + ["--apply"])
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual(len(self.app.posts), 1)
+        gate = json.loads(stdout)["operator_gate"]
+        self.assertTrue(gate["compatible"])
+        self.assertEqual(gate["merger_bot_actor"], mt.MERGER_BOT_ACTOR)
+
+    def test_bot_actor_compatible_even_when_operator_is_human(self) -> None:
+        # Точный кейс meta-review reject на fde89f4b: HARNESS_OPERATOR --
+        # человек, а dispatch делает App free-autonomy-harness-settings, т.е.
+        # actor = free-autonomy-harness-settings[bot]. Merger gate (#81)
+        # пропускает bot ДО проверки оператора, поэтому train обязан считать
+        # такой dispatch совместимым, а не отказываться от apply.
+        self.assertTrue(
+            mt.operator_gate_compatible("beassaf01", mt.MERGER_BOT_ACTOR)
+        )
+        # Bot-ветка не зависит от значения оператора, в т.ч. пустого.
+        self.assertTrue(mt.operator_gate_compatible("", mt.MERGER_BOT_ACTOR))
+        # Контроль: тот же оператор с чужим bot-актором не совместим.
+        self.assertFalse(
+            mt.operator_gate_compatible("beassaf01", "other-bot[bot]")
+        )
+
+    def test_operator_gate_allows_exact_operator_actor_match(self) -> None:
+        self.assertTrue(
+            mt.operator_gate_compatible("beassaf01", "beassaf01")
+        )
+        self.assertTrue(
+            mt.operator_gate_compatible(
+                "beassaf01", mt.MERGER_BOT_ACTOR
+            )
+        )
+        self.assertFalse(
+            mt.operator_gate_compatible("beassaf01", "other-bot[bot]")
+        )
+
+    def test_operator_gate_empty_operator_is_not_compatible(self) -> None:
+        policy = channel()
+        self.setup_channel(policy)
+        manifest = self.write_manifest(policy)
+        argv = self.base_argv(manifest)
+        argv[argv.index("--merger-operator") + 1] = ""
+        code, stdout, stderr = self.run_cli(argv + ["--apply"])
+        self.assertEqual(code, 1)
+        self.assertEqual(self.app.posts, [])
+        self.assertIn("operator gate", stderr)
+        self.assertFalse(json.loads(stdout)["operator_gate"]["compatible"])
+
+    def test_operator_gate_empty_dispatch_actor_is_not_compatible(self) -> None:
+        self.assertFalse(mt.operator_gate_compatible("beassaf01", ""))
+        self.assertFalse(mt.operator_gate_compatible("", ""))
+
+
+# ------------------------------------------------------------- dispatch ref
+class DispatchRefGuardTest(MergeTrainTestCase):
+    """workflow_dispatch с non-main ref не доходит до GitHub-вызовов.
+
+    Dispatch с ветки исполняет workflow И скрипт из этого ref'а с секретами
+    и App-токеном; job-guard в merge-train.yml закрывает это на уровне
+    workflow, enforce_dispatch_ref -- defense in depth в скрипте.
+    """
+
+    def test_guard_allows_default_branch_dispatch(self) -> None:
+        mt.enforce_dispatch_ref("workflow_dispatch", "refs/heads/main")
+
+    def test_guard_rejects_branch_tag_and_missing_ref(self) -> None:
+        for ref in (
+            "refs/heads/feat/merge-train-automation",
+            "refs/tags/v1",
+            "",
+        ):
+            with self.subTest(ref=ref):
+                with self.assertRaises(mt.MergeTrainError):
+                    mt.enforce_dispatch_ref("workflow_dispatch", ref)
+
+    def test_guard_is_noop_for_event_and_schedule(self) -> None:
+        # workflow_run и schedule GitHub исполняет из default branch;
+        # guard не должен ломать event-driven путь и cron-watchdog.
+        mt.enforce_dispatch_ref("workflow_run", "refs/heads/main")
+        mt.enforce_dispatch_ref("schedule", "refs/heads/main")
+        mt.enforce_dispatch_ref("workflow_run", "")
+
+    def test_branch_dispatch_fails_closed_before_any_gh_call(self) -> None:
+        policy = channel()
+        self.setup_channel(policy)
+        manifest = self.write_manifest(policy)
+        with mock.patch.dict(
+            os.environ, {"GITHUB_REF": "refs/heads/feat/merge-train-automation"}
+        ):
+            code, stdout, stderr = self.run_cli(
+                self.base_argv(manifest)
+                + ["--event-name", "workflow_dispatch", "--apply"]
+            )
+        self.assertEqual(code, 2)
+        self.assertEqual(stdout, "")
+        self.assertIn("refs/heads/main", stderr)
+        # Fail-closed до любого обращения к GitHub: ни чтений, ни dispatch'а.
+        self.assertEqual(self.reader.gets, [])
+        self.assertEqual(self.app.posts, [])
+
+    def test_apply_without_app_token_never_uses_read_token_for_post(self) -> None:
+        # Read-токен не подменяет write-токен: без APP_TOKEN apply
+        # завершается fail-closed до run_train, а не dispatch'ит
+        # GITHUB_TOKEN'ом (у него нет actions: write).
+        with mock.patch.dict(
+            os.environ, {"GH_TOKEN": "read-token", "APP_TOKEN": ""}
+        ):
+            with mock.patch.object(mt, "GitHub") as ctor:
+                code = mt.main(["--apply"], sleep=lambda _seconds: None)
+        self.assertEqual(code, 2)
+        # Единственный созданный клиент -- read-клиент из GH_TOKEN.
+        ctor.assert_called_once_with(token="read-token")
+
+    def test_main_dispatch_still_plans(self) -> None:
+        policy = channel()
+        self.setup_channel(policy)
+        manifest = self.write_manifest(policy)
+        with mock.patch.dict(os.environ, {"GITHUB_REF": "refs/heads/main"}):
+            code, stdout, stderr = self.run_cli(
+                self.base_argv(manifest)
+                + ["--event-name", "workflow_dispatch", "--dry-run"]
+            )
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual(self.app.posts, [])
+        self.assertEqual(json.loads(stdout)["mode"], "dry_run")
+
+    def test_event_and_schedule_paths_ignore_ref(self) -> None:
+        policy = channel()
+        self.setup_channel(policy)
+        manifest = self.write_manifest(policy)
+        event_path = self.write_event(
+            {
+                "workflow_run": {
+                    "id": 900,
+                    "name": "manage / manual-dev-merge",
+                    "path": ".github/workflows/manual-dev-merge.yml",
+                    "status": "completed",
+                    "conclusion": "success",
+                }
+            }
+        )
+        branch = {"GITHUB_REF": "refs/heads/feat/merge-train-automation"}
+        cases = (
+            ["--event-name", "workflow_run", "--event-path", event_path],
+            ["--event-name", "schedule"],
+        )
+        for case in cases:
+            with self.subTest(event=case[1]):
+                with mock.patch.dict(os.environ, branch):
+                    code, stdout, stderr = self.run_cli(
+                        self.base_argv(manifest) + case + ["--dry-run"]
+                    )
+                self.assertEqual(code, 0, stderr)
+                self.assertEqual(json.loads(stdout)["mode"], "dry_run")
+        self.assertEqual(self.app.posts, [])
+
+
+# ---------------------------------------------------------------- producers
+class ProducerTest(MergeTrainTestCase):
+    def core_channel(self, channel_id: str = "core-318", pr: int = 318) -> mdm.ChannelPolicy:
+        return channel(
+            channel_id,
+            repository="free-autonomy-harness/fah-core",
+            pr=pr,
+            head_ref=f"feat/core-{pr}",
+        )
+
+    def set_protection(
+        self,
+        repository: str,
+        contexts: list[str],
+        *,
+        checks: list[str] | None = None,
+    ) -> None:
+        payload: dict = {"contexts": contexts}
+        if checks is not None:
+            payload["checks"] = [
+                {"context": context, "app_id": 1} for context in checks
+            ]
+        self.reader.on_get(
+            f"/repos/{repository}/branches/main/protection/required_status_checks",
+            payload,
+        )
+
+    def set_producer_runs(
+        self, repository: str, workflow: str, runs: list[dict] | None = None
+    ) -> None:
+        self.reader.on_get(
+            f"/repos/{repository}/actions/workflows/{workflow}/runs",
+            {"workflow_runs": runs or []},
+        )
+
+    def set_statuses(
+        self, repository: str, sha: str, statuses: list[tuple[str, str]]
+    ) -> None:
+        self.reader.on_get(
+            f"/repos/{repository}/commits/{sha}/statuses",
+            [
+                {"context": context, "state": state}
+                for context, state in statuses
+            ],
+        )
+
+    def test_missing_producer_dispatches_producer_not_merger(self) -> None:
+        policy = self.core_channel()
+        self.setup_channel(policy)
+        self.set_protection(
+            policy.repository, ["test", "harness/verify", "external/verify"]
+        )
+        self.set_producer_runs(policy.repository, "verify-pr.yml")
+        self.set_statuses(policy.repository, HEAD_SHA, [])
+        manifest = self.write_manifest(policy)
+        code, stdout, stderr = self.run_cli(
+            self.base_argv(manifest) + ["--apply"]
+        )
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual(len(self.app.posts), 1)
+        path, data = self.app.posts[0]
+        self.assertEqual(
+            path,
+            f"/repos/{policy.repository}/actions/workflows/"
+            "verify-pr.yml/dispatches",
+        )
+        self.assertEqual(data["ref"], "main")
+        self.assertEqual(
+            data["inputs"], {"pr": "318", "head_sha": HEAD_SHA}
+        )
+        plan = json.loads(stdout)
+        self.assertEqual(plan["producer_ready"], ["core-318"])
+        self.assertEqual(plan["ready"], [])
+        self.assertEqual(plan["dispatched"][0]["kind"], "producer")
+        # Audit-лог dispatch'а producer'а (stderr), не merger'а.
+        self.assertIn(
+            "merge_train: dispatched producer verify-pr.yml", stderr
+        )
+
+    def test_dispatch_producer_rejects_foreign_repository(self) -> None:
+        spec = mt.PRODUCERS["free-autonomy-harness/fah-verify"]
+        self.assertIsNotNone(spec)
+        decision = mt.Decision(
+            channel_id="core-318",
+            action="dispatch_producer",
+            reason="test",
+            # Repository канала -- fah-core, а producer spec -- из fah-verify:
+            # запускать чужой workflow запрещено.
+            repository="free-autonomy-harness/fah-core",
+            pr=318,
+            head_sha=HEAD_SHA,
+            dispatch_ref="main",
+            producer=mt.ProducerState(
+                kind="missing", reason="test", spec=spec
+            ),
+        )
+        with self.assertRaises(mt.MergeTrainError):
+            mt.dispatch_producer(self.app, decision)
+        self.assertEqual(self.app.posts, [])
+
+    def test_pending_producer_skips_both(self) -> None:
+        policy = self.core_channel()
+        self.setup_channel(policy)
+        self.set_protection(policy.repository, ["harness/verify"])
+        self.set_statuses(
+            policy.repository, HEAD_SHA, [("harness/verify", "pending")]
+        )
+        manifest = self.write_manifest(policy)
+        code, stdout, _ = self.run_cli(
+            self.base_argv(manifest) + ["--apply"]
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(self.app.posts, [])
+        plan = json.loads(stdout)
+        self.assertEqual(plan["decisions"][0]["producer"]["kind"], "pending")
+
+    def test_producer_failure_skips(self) -> None:
+        policy = self.core_channel()
+        self.setup_channel(policy)
+        self.set_protection(policy.repository, ["harness/verify"])
+        self.set_statuses(
+            policy.repository, HEAD_SHA, [("harness/verify", "failure")]
+        )
+        manifest = self.write_manifest(policy)
+        code, stdout, _ = self.run_cli(
+            self.base_argv(manifest) + ["--apply"]
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(self.app.posts, [])
+        plan = json.loads(stdout)
+        self.assertEqual(plan["decisions"][0]["producer"]["kind"], "failure")
+
+    def test_producer_success_dispatches_merger(self) -> None:
+        policy = self.core_channel()
+        self.setup_channel(policy)
+        self.set_protection(
+            policy.repository, ["test", "harness/verify", "external/verify"]
+        )
+        self.set_statuses(
+            policy.repository,
+            HEAD_SHA,
+            [("harness/verify", "success"), ("external/verify", "success")],
+        )
+        manifest = self.write_manifest(policy)
+        code, _, stderr = self.run_cli(
+            self.base_argv(manifest) + ["--apply"]
+        )
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual(len(self.app.posts), 1)
+        self.assertIn("manual-dev-merge.yml/dispatches", self.app.posts[0][0])
+
+    def test_mapping_none_skips_with_reason(self) -> None:
+        policy = channel(
+            "work-1", repository="free-autonomy-harness/fah-work", pr=1
+        )
+        self.setup_channel(policy)
+        self.set_protection(policy.repository, ["test", "harness/verify"])
+        self.set_statuses(policy.repository, HEAD_SHA, [])
+        manifest = self.write_manifest(policy)
+        code, stdout, _ = self.run_cli(
+            self.base_argv(manifest) + ["--apply"]
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(self.app.posts, [])
+        plan = json.loads(stdout)
+        self.assertEqual(plan["decisions"][0]["producer"]["kind"], "no_mapping")
+        self.assertIn("producer", plan["decisions"][0]["reason"])
+        self.assertIn(
+            "неизвестен", plan["decisions"][0]["producer"]["reason"]
+        )
+
+    def test_cached_reject_blocks_producer(self) -> None:
+        policy = self.core_channel()
+        self.setup_channel(policy, review_runs=[review_run()])
+        self.set_protection(policy.repository, ["harness/verify"])
+        self.set_statuses(policy.repository, HEAD_SHA, [])
+        manifest = self.write_manifest(policy)
+        code, _, _ = self.run_cli(self.base_argv(manifest) + ["--apply"])
+        self.assertEqual(code, 0)
+        self.assertEqual(self.app.posts, [])
+
+    def test_one_producer_dispatch_per_run(self) -> None:
+        first = self.core_channel("core-318", pr=318)
+        second = self.core_channel("core-319", pr=319)
+        self.setup_channel(first)
+        self.setup_channel(second)
+        self.set_protection(
+            "free-autonomy-harness/fah-core", ["harness/verify"]
+        )
+        self.set_producer_runs("free-autonomy-harness/fah-core", "verify-pr.yml")
+        self.set_statuses("free-autonomy-harness/fah-core", HEAD_SHA, [])
+        manifest = self.write_manifest(first, second)
+        code, stdout, _ = self.run_cli(
+            self.base_argv(manifest) + ["--apply"]
+        )
+        self.assertEqual(code, 0)
+        # Обе полосы -- один repository fah-core: за цикл не больше одного
+        # dispatch в lane, поэтому второй канал только оценён, но не выбран.
+        self.assertEqual(len(self.app.posts), 1)
+        self.assertEqual(
+            self.app.posts[0][1]["inputs"]["pr"], "318"
+        )
+        plan = json.loads(stdout)
+        self.assertEqual(len(plan["decisions"]), 2)
+        self.assertEqual(plan["selected"], ["core-318"])
+
+    def test_active_producer_run_is_idempotent(self) -> None:
+        policy = self.core_channel()
+        self.setup_channel(policy)
+        self.set_protection(policy.repository, ["harness/verify"])
+        self.set_statuses(policy.repository, HEAD_SHA, [])
+        self.set_producer_runs(
+            policy.repository,
+            "verify-pr.yml",
+            [
+                {
+                    "id": 700,
+                    "status": "in_progress",
+                    "conclusion": None,
+                    "head_sha": HEAD_SHA,
+                }
+            ],
+        )
+        manifest = self.write_manifest(policy)
+        code, _, _ = self.run_cli(self.base_argv(manifest) + ["--apply"])
+        self.assertEqual(code, 0)
+        self.assertEqual(self.app.posts, [])
+
+    def test_main_ref_producer_run_is_not_bound_to_pr(self) -> None:
+        # Run producer'а на main не привязан к PR по head_sha/head_branch;
+        # перед повторным dispatch статусы перечитываются и pending блокирует.
+        policy = self.core_channel()
+        self.setup_channel(policy)
+        self.set_protection(policy.repository, ["harness/verify"])
+        calls = {"n": 0}
+
+        def statuses(_path: str) -> list[dict]:
+            calls["n"] += 1
+            if calls["n"] == 1:
+                return []
+            return [{"context": "harness/verify", "state": "pending"}]
+
+        self.reader.on_get(
+            f"/repos/{policy.repository}/commits/{HEAD_SHA}/statuses", statuses
+        )
+        self.set_producer_runs(
+            policy.repository,
+            "verify-pr.yml",
+            [
+                {
+                    "id": 701,
+                    "status": "in_progress",
+                    "conclusion": None,
+                    "head_sha": BASE_SHA,
+                    "head_branch": "main",
+                }
+            ],
+        )
+        manifest = self.write_manifest(policy)
+        code, stdout, _ = self.run_cli(self.base_argv(manifest) + ["--apply"])
+        self.assertEqual(code, 0)
+        self.assertEqual(self.app.posts, [])
+        producer = json.loads(stdout)["decisions"][0]["producer"]
+        self.assertEqual(producer["kind"], "pending")
+        self.assertIn("recheck", producer["reason"])
+
+    def test_unknown_branch_protection_without_mapping_skips(self) -> None:
+        policy = channel(
+            "work-1", repository="free-autonomy-harness/fah-work", pr=1
+        )
+        self.setup_channel(policy)
+
+        def forbidden(path: str):
+            raise GitHubError(403, "Forbidden", path)
+
+        self.reader.on_get(
+            f"/repos/{policy.repository}/branches/main/"
+            "protection/required_status_checks",
+            forbidden,
+        )
+        manifest = self.write_manifest(policy)
+        code, stdout, _ = self.run_cli(self.base_argv(manifest) + ["--apply"])
+        self.assertEqual(code, 0)
+        self.assertEqual(self.app.posts, [])
+        decision = json.loads(stdout)["decisions"][0]
+        self.assertEqual(decision["producer"]["kind"], "no_mapping")
+        self.assertIn("branch protection", decision["producer"]["reason"])
+
+    def test_unknown_status_state_blocks(self) -> None:
+        policy = self.core_channel()
+        self.setup_channel(policy)
+        self.set_protection(policy.repository, ["harness/verify"])
+        self.set_statuses(policy.repository, HEAD_SHA, [("harness/verify", "")])
+        manifest = self.write_manifest(policy)
+        code, stdout, _ = self.run_cli(self.base_argv(manifest) + ["--apply"])
+        self.assertEqual(code, 0)
+        self.assertEqual(self.app.posts, [])
+        producer = json.loads(stdout)["decisions"][0]["producer"]
+        self.assertEqual(producer["kind"], "pending")
+        self.assertIn("unknown", producer["reason"])
+
+    def test_producer_runs_api_error_is_fail_closed(self) -> None:
+        policy = self.core_channel()
+        self.setup_channel(policy)
+        self.set_protection(policy.repository, ["harness/verify"])
+        self.set_statuses(policy.repository, HEAD_SHA, [])
+
+        def broken(path: str):
+            raise GitHubError(500, "Server Error", path)
+
+        self.reader.on_get(
+            f"/repos/{policy.repository}/actions/workflows/verify-pr.yml/runs",
+            broken,
+        )
+        manifest = self.write_manifest(policy)
+        code, stdout, _ = self.run_cli(self.base_argv(manifest) + ["--apply"])
+        self.assertEqual(code, 0)
+        self.assertEqual(self.app.posts, [])
+        producer = json.loads(stdout)["decisions"][0]["producer"]
+        self.assertEqual(producer["kind"], "unknown")
+        self.assertIn("producer runs", producer["reason"])
+
+    def test_required_contexts_include_checks_field(self) -> None:
+        policy = self.core_channel()
+        self.set_protection(
+            policy.repository, [], checks=["harness/verify", "test"]
+        )
+        contexts = mt.required_status_contexts(self.reader, policy, {})
+        self.assertEqual(contexts, ("harness/verify", "test"))
+
+    def test_fah_verify_mapping_is_honest(self) -> None:
+        spec = mt.PRODUCERS["free-autonomy-harness/fah-verify"]
+        self.assertIsNotNone(spec)
+        self.assertEqual(spec.workflow, "verify.yml")
+        self.assertEqual(spec.produced_statuses, ("external/verify",))
+        self.assertEqual(
+            spec.inputs(19, HEAD_SHA),
+            {
+                "mode": "ref",
+                "target": "core",
+                "target_repo": "free-autonomy-harness/fah-verify",
+                "head_sha": HEAD_SHA,
+            },
+        )
+
+    def test_core_mapping_inputs(self) -> None:
+        spec = mt.PRODUCERS["free-autonomy-harness/fah-core"]
+        self.assertIsNotNone(spec)
+        self.assertEqual(spec.workflow, "verify-pr.yml")
+        self.assertEqual(
+            spec.inputs(318, HEAD_SHA), {"pr": "318", "head_sha": HEAD_SHA}
+        )
+
+    def test_producers_are_only_trusted_verify_workflows(self) -> None:
+        # Единственная дополнительная мутация train'а -- dispatch producer'а;
+        # маппинг обязан указывать только trusted verify-workflow'ы (никаких
+        # merge- или admin-workflow'ов в других репозиториях).
+        allowed = {"verify-pr.yml", "verify.yml"}
+        self.assertTrue(mt.PRODUCERS)
+        for repo, spec in mt.PRODUCERS.items():
+            if spec is None:
+                continue
+            self.assertIn(spec.workflow, allowed, msg=repo)
+            self.assertTrue(spec.produced_statuses, msg=repo)
+            self.assertTrue(
+                all(
+                    status in ("harness/verify", "external/verify")
+                    for status in spec.produced_statuses
+                ),
+                msg=repo,
+            )
+
+
+# --------------------------------------------------- raw artifact download
+class RawArtifactDownloadTest(unittest.TestCase):
+    URL = (
+        "https://api.github.com/repos/free-autonomy-harness/fah-manage-settings"
+        "/actions/artifacts/1/zip"
+    )
+    STORAGE = "https://objects.githubusercontent.com/signed/artifact.zip"
+
+    class _Response(io.BytesIO):
+        def __enter__(self):  # noqa: ANN001
+            return self
+
+        def __exit__(self, *exc):  # noqa: ANN002
+            return False
+
+    def raw_gh(self) -> types.SimpleNamespace:
+        # Без download-хука: используется raw-HTTP ветка.
+        return types.SimpleNamespace(token="secret-token")
+
+    def test_redirect_downloads_from_storage_without_authorization(self) -> None:
+        captured: list[urllib.request.Request] = []
+
+        def fake_urlopen(request, timeout=0):  # noqa: ANN001
+            captured.append(request)
+            return self._Response(b"zip-data")
+
+        opener = mock.Mock()
+        opener.open.side_effect = urllib.error.HTTPError(
+            self.URL, 302, "Found", {"Location": self.STORAGE}, None
+        )
+        with mock.patch.object(
+            mt.urllib.request, "build_opener", return_value=opener
+        ), mock.patch.object(
+            mt.urllib.request, "urlopen", side_effect=fake_urlopen
+        ):
+            data = mt._download_artifact_bytes(self.raw_gh(), self.URL)
+        self.assertEqual(data, b"zip-data")
+        initial = opener.open.call_args[0][0]
+        self.assertEqual(
+            initial.get_header("Authorization"), "Bearer secret-token"
+        )
+        self.assertEqual(len(captured), 1)
+        self.assertEqual(captured[0].full_url, self.STORAGE)
+        self.assertIsNone(captured[0].get_header("Authorization"))
+
+    def test_redirect_without_location_is_refused(self) -> None:
+        opener = mock.Mock()
+        opener.open.side_effect = urllib.error.HTTPError(
+            self.URL, 302, "Found", {}, None
+        )
+        with mock.patch.object(
+            mt.urllib.request, "build_opener", return_value=opener
+        ):
+            with self.assertRaises(urllib.error.HTTPError):
+                mt._download_artifact_bytes(self.raw_gh(), self.URL)
+
+    def test_non_redirect_http_error_propagates(self) -> None:
+        opener = mock.Mock()
+        opener.open.side_effect = urllib.error.HTTPError(
+            self.URL, 500, "Server Error", {}, None
+        )
+        with mock.patch.object(
+            mt.urllib.request, "build_opener", return_value=opener
+        ):
+            with self.assertRaises(urllib.error.HTTPError) as caught:
+                mt._download_artifact_bytes(self.raw_gh(), self.URL)
+        self.assertEqual(caught.exception.code, 500)
+
+
+# -------------------------------------------------------------------- wait
+class WaitTest(MergeTrainTestCase):
+    def test_wait_returns_terminal_run(self) -> None:
+        self.set_runs(
+            [
+                {
+                    "id": 1001,
+                    "status": "completed",
+                    "conclusion": "success",
+                    "html_url": "https://example.test/run/1001",
+                }
+            ]
+        )
+        result = mt.wait_for_merger_run(
+            self.reader,
+            MANAGE_REPO,
+            previous_run_ids={1000},
+            timeout=5,
+            poll=0.01,
+            sleep=lambda _seconds: None,
+            clock=lambda: 0.0,
+        )
+        self.assertEqual(result["run_id"], 1001)
+        self.assertEqual(result["conclusion"], "success")
+
+    def test_wait_times_out_without_new_run(self) -> None:
+        ticks = iter([0.0, 0.0, 10.0])
+
+        def clock() -> float:
+            return next(ticks, 10.0)
+
+        result = mt.wait_for_merger_run(
+            self.reader,
+            MANAGE_REPO,
+            previous_run_ids=set(),
+            timeout=5,
+            poll=0.01,
+            sleep=lambda _seconds: None,
+            clock=clock,
+        )
+        self.assertTrue(result.get("timeout"))
+
+
+# -------------------------------------------------------------------- yaml
+class WorkflowTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.doc = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8")) or {}
+        self.on = self.doc.get(True, self.doc.get("on")) or {}
+
+    def test_triggers(self) -> None:
+        event = self.on.get("workflow_run") or {}
+        self.assertEqual(event.get("workflows"), ["manage / manual-dev-merge"])
+        self.assertEqual(event.get("types"), ["completed"])
+        dispatch = self.on.get("workflow_dispatch") or {}
+        dry_run = (dispatch.get("inputs") or {}).get("dry_run") or {}
+        self.assertEqual(dry_run.get("default"), "true")
+        self.assertEqual(dry_run.get("type"), "choice")
+        self.assertEqual(dry_run.get("options"), ["true", "false"])
+        self.assertIn("schedule", self.on)
+        self.assertEqual(self.on["schedule"][0]["cron"], "*/15 * * * *")
+
+    def test_concurrency_and_permissions(self) -> None:
+        self.assertEqual(self.doc["concurrency"]["group"], "manage-merge-train")
+        self.assertTrue(self.doc["concurrency"]["cancel-in-progress"])
+        # Точный контракт: GITHUB_TOKEN читает ровно то, что нужно train'у,
+        # и ничего не пишет; administration (branch protection) не запрошена.
+        self.assertEqual(
+            self.doc["permissions"],
+            {
+                "contents": "read",
+                "pull-requests": "read",
+                "checks": "read",
+                "statuses": "read",
+                "actions": "read",
+            },
+        )
+        job = self.doc["jobs"]["train"]
+        self.assertEqual(job["timeout-minutes"], 30)
+
+    def test_event_and_schedule_apply_manual_defaults_to_dry_run(self) -> None:
+        script = "\n".join(
+            str(step.get("run") or "")
+            for step in self.doc["jobs"]["train"]["steps"]
+        )
+        self.assertIn("workflow_run|schedule)", script)
+        self.assertIn("args+=(--apply)", script)
+        self.assertIn('DRY_RUN_INPUT:-true}', script)
+        self.assertIn("args+=(--dry-run)", script)
+
+    def test_workflow_run_does_not_watch_itself(self) -> None:
+        workflows = (self.on.get("workflow_run") or {}).get("workflows") or []
+        self.assertNotIn("manage / merge-train", workflows)
+
+    def test_workflow_dispatch_pinned_to_default_branch(self) -> None:
+        job = self.doc["jobs"]["train"]
+        # Guard job-level (не шаговый): на dispatch с ветки job не стартует
+        # вообще, поэтому ни секреты, ни App-токен не выдаются. Для
+        # workflow_run/schedule левая часть `!=` истинна -- event-driven
+        # путь и cron не ограничены.
+        self.assertEqual(
+            job.get("if"),
+            "github.event_name != 'workflow_dispatch' "
+            "|| github.ref == 'refs/heads/main'",
+        )
+        # Жёсткая граница помимо guard'а: environment с branch policy
+        # «только main» (настраивается владельцем); без неё ветка могла бы
+        # убрать guard и получить App-ключ.
+        self.assertEqual(job.get("environment"), "merge-train")
+        steps = [str(step.get("name") or "") for step in job["steps"]]
+        self.assertIn("Admin App token", steps)
+        self.assertIn("Run merge train", steps)
+        self.assertLess(steps.index("Admin App token"), steps.index("Run merge train"))
+
+    def test_app_token_is_write_only(self) -> None:
+        # App-токен -- только POST dispatch'ей. Без permission-* он получал
+        # ВСЕ права установки; permission-* на чтение не запрашиваются, потому
+        # что checks/statuses установке не выданы (live permission-зонд), а
+        # чтения обслуживает GITHUB_TOKEN.
+        steps = {
+            str(step.get("name") or ""): step
+            for step in self.doc["jobs"]["train"]["steps"]
+        }
+        with_ = steps["Admin App token"]["with"]
+        self.assertEqual(
+            set(with_),
+            {
+                "app-id", "private-key", "owner", "repositories",
+                "permission-actions",
+            },
+        )
+        self.assertEqual(with_["permission-actions"], "write")
+
+    def test_run_step_gets_read_and_write_tokens_separately(self) -> None:
+        # GH_TOKEN -- read-клиент (workflow token), APP_TOKEN -- write-клиент
+        # (App). Один токен на всё невозможен: App не имеет checks/statuses,
+        # а GITHUB_TOKEN не имеет actions: write.
+        steps = {
+            str(step.get("name") or ""): step
+            for step in self.doc["jobs"]["train"]["steps"]
+        }
+        env = steps["Run merge train"]["env"]
+        self.assertEqual(env["GH_TOKEN"], "${{ secrets.GITHUB_TOKEN }}")
+        self.assertEqual(env["APP_TOKEN"], "${{ steps.app.outputs.token }}")
+
+    def test_dispatch_actor_is_runtime_app_slug_bot(self) -> None:
+        # Actor dispatch'а должен быть login'ом App'а из токена, а не
+        # github.actor и не статичной строкой: иначе operator gate merger'а
+        # получит не того actor'а.
+        steps = {
+            str(step.get("name") or ""): step
+            for step in self.doc["jobs"]["train"]["steps"]
+        }
+        step = steps["Run merge train"]
+        self.assertEqual(
+            step["env"]["APP_SLUG"], "${{ steps.app.outputs.app-slug }}"
+        )
+        self.assertIn('dispatch_actor="${APP_SLUG}[bot]"', step["run"])
+        self.assertNotIn("${{ github.actor }}", step["run"])
+
+
+class MergerWorkflowTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.doc = yaml.safe_load(MERGER_WORKFLOW.read_text(encoding="utf-8")) or {}
+
+    def test_run_name_exposes_lane_channel_and_sha(self) -> None:
+        # Lane в run-name -- источник карты занятости полос для merge-train
+        # (runs API без artifact). Формат парсится merge_train.parse_run_lane.
+        self.assertEqual(
+            self.doc.get("run-name"),
+            "manual-dev-merge ${{ inputs.lane }} ${{ inputs.channel_id }} "
+            "${{ inputs.expected_head_sha }}",
+        )
+
+    def test_run_name_format_round_trips_through_parser(self) -> None:
+        lane = "free-autonomy-harness/fah-shell"
+        title = f"manual-dev-merge {lane} fah-shell-1 {HEAD_SHA}"
+        self.assertEqual(mt.parse_run_lane({"display_title": title}), lane)
+        self.assertTrue(
+            mt.lane_occupancy(
+                [{"id": 1, "status": "in_progress", "display_title": title}]
+            ).is_busy(lane)
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

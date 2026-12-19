@@ -41,9 +41,36 @@
    review перечитываются; base SHA также должен остаться тем же.  На этом
    TOCTOU-снимке ``blocked`` уже не принимается: mergeable_state обязан быть
    ``clean`` или ``unstable``.  Merge API получает exact ``sha`` head SHA.
+   Для ``policy_ref != main`` git/ref перечитывается ещё раз прямо перед
+   merge и обязан по-прежнему указывать на head PR.
 
 Процесс не поддерживает FORCE, rebase, issue labels/close/delete и произвольный
 repository.  Неизвестный или disabled канал всегда отклоняется.
+
+``policy_ref`` (workflow input) отделяет КОД от ДАННЫХ: workflow и скрипт
+всегда исполняются из ``main``, а ``manual-dev-channels.yml`` может быть
+прочитан с указанной ветки через git/contents API.  Ветка сначала резолвится
+в exact commit SHA, и файл читается строго по этому SHA (а SHA пишется в
+результат для аудита); имя ref не может быть вложенным ``refs/`` после
+``refs/heads/``.  Этот SHA обязан совпадать с head PR, который мержится:
+policy читается с коммита, а merge идёт по head, поэтому force-push ветки
+между чтением policy и проверкой PR иначе позволил бы смержить PR под policy
+другого коммита (TOCTOU).  Для self-канала ``policy_ref`` -- это ``head_ref``
+PR, так что SHA ветки обязан быть ровно head.  Чтение разрешено только для
+self-канала (manage-репо, allowed_paths содержит policy-файл), запись канала
+с ветки обязана совпадать с main либо быть НОВЫМ channel_id.  Новый канал
+допускается только в ровно одной форме: repository ``fah-manage-settings``,
+base_ref ``main``, ``head_ref == policy_ref``, enabled, native_checks ровно
+``test``, allowed_paths ровно ``manual-dev-channels.yml`` +
+``tests/test_manual_dev_merge.py``, а ``pr`` -- номер единственного
+открытого PR этого репо на exact head SHA ветки (pulls API; чужой/форк/
+несуществующий PR отклоняется).  Любое расхождение существующей записи
+(allowed_paths/native/head_ref/pr/enabled) или недопустимая форма нового
+канала отклоняются до мутаций.  Дополнительные новые каналы в ``policy_ref``
+допустимы только как часть диффа самого мерджащегося PR: ``policy_ref``
+указывает ровно на его head и PR меняет policy-файл (Files API) -- тогда
+после merge весь документ станет обычной main-политикой; иначе лишний новый
+канал отклоняется.  Для обычных каналов ``policy_ref`` обязан быть ``main``.
 """
 from __future__ import annotations
 
@@ -66,11 +93,28 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
 from gh import GitHub, GitHubError  # noqa: E402
+from review_stream_dispatch import (  # noqa: E402
+    select_review_stream,
+    stream_payload_fields,
+)
 
 OWNER = "free-autonomy-harness"
 VERIFY_REPO = "free-autonomy-harness/fah-verify"
+MANAGE_REPO = "free-autonomy-harness/fah-manage-settings"
 REVIEW_CHECK_NAME = "meta-review"
 PAUSE_VARIABLE = "HARNESS_PAUSED"
+POLICY_FILE = "manual-dev-channels.yml"
+# Новый self-канал (channel_id отсутствует в main) допускается только в
+# ровно этой форме: иначе запись на ветке -- данные, полностью контролируемые
+# автором PR, -- могла бы авторизовать merge в другую базу, с широкими путями
+# или чужими native checks.
+NEW_SELF_CHANNEL_BASE_REF = "main"
+NEW_SELF_CHANNEL_NATIVE_CHECKS = ("test",)
+NEW_SELF_CHANNEL_ALLOWED_PATHS = (
+    POLICY_FILE,
+    "tests/test_manual_dev_merge.py",
+)
+DEFAULT_POLICY_REF = "main"
 DEFAULT_MANIFEST = ROOT / "manual-dev-channels.yml"
 DEFAULT_REVIEW_WAIT_SECONDS = 1500.0
 DEFAULT_POLL_SECONDS = 10.0
@@ -85,6 +129,13 @@ CHANNEL_ID_RE = re.compile(r"^[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?$")
 REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 REF_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$")
+# Lane merger'а уходит в concurrency group workflow, поэтому разрешены только
+# безопасные символы; значение обязано быть ровно каноническим repository
+# канала (alias-формы не должны создавать отдельную полосу).
+LANE_RE = re.compile(r"^[A-Za-z0-9._/-]+$")
+# policy_ref -- только имя ветки (после нормализации refs/heads/...):
+# тот же безопасный charset, что у веток канала.
+POLICY_REF_RE = REF_RE
 CHECK_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}$")
 
 IMMUNE_PATH_EXACT = frozenset({"manage-settings", "verify"})
@@ -127,6 +178,19 @@ CHANNEL_KEYS = frozenset(
 
 class ManualDevMergeError(RuntimeError):
     """Fail-closed отказ: merge не должен выполняться."""
+
+
+class PauseUnknownError(ManualDevMergeError):
+    """Target pause variable unreadable (HTTP status) -- неизвестно, не false.
+
+    Отдельный подкласс нужен train'у: только 403/404 на чтении target-переменной
+    можно считать advisory (merger всё равно перепроверит pause fail-closed),
+    а сетевые/5xx ошибки должны оставаться фатальными.
+    """
+
+    def __init__(self, message: str, status: int) -> None:
+        super().__init__(message)
+        self.status = status
 
 
 @dataclass(frozen=True)
@@ -179,6 +243,45 @@ def _validate_repo(raw: Any, *, field: str) -> str:
             f"{field}: repository должен принадлежать {OWNER}, got {value!r}"
         )
     return value
+
+
+def validate_lane(raw: Any, policy: ChannelPolicy) -> str:
+    """Fail-closed проверка lane: ровно канонический ``<owner>/<repo>``.
+
+    Один repository = одна последовательная полоса merger'а, а concurrency
+    group workflow строится из сырого ``inputs.lane``.  Поэтому lane не
+    нормализуется ни по регистру, ни по слэшам: ``Owner/Repo`` -- это уже
+    другая строка и, значит, другая полоса.  Принимается только точное
+    совпадение с ``policy.repository``; alias-формы (``owner//repo/``,
+    ``owner/repo/``, ``/owner/repo``) и любой отличающийся регистр
+    отклоняются.  Возвращается канонический ``policy.repository``.
+    """
+    if not isinstance(raw, str):
+        raise ManualDevMergeError(f"lane: ожидается строка owner/repo, got {raw!r}")
+    lane = raw
+    if not lane:
+        raise ManualDevMergeError(
+            "lane обязателен: передай канонический owner/repo канала "
+            "(пустой lane дал бы отдельную полосу 'default')"
+        )
+    if lane != lane.strip() or not LANE_RE.fullmatch(lane):
+        raise ManualDevMergeError(
+            f"lane {raw!r}: допустим только канонический owner/repo "
+            "без пробелов и посторонних символов"
+        )
+    parts = lane.split("/")
+    if len(parts) != 2 or not all(parts):
+        raise ManualDevMergeError(
+            f"lane {lane!r}: нужен ровно один слэш и непустые owner/repo "
+            "(alias-формы не создают отдельную полосу)"
+        )
+    if lane != policy.repository:
+        raise ManualDevMergeError(
+            f"lane {lane!r} не совпадает с repository канала "
+            f"{policy.repository!r}: нужно точное совпадение owner/repo "
+            "без нормализации регистра (одна полоса = один repository)"
+        )
+    return policy.repository
 
 
 def _validate_channel(channel_id: str, raw: Any) -> ChannelPolicy:
@@ -297,6 +400,22 @@ def load_policy(path: Path) -> dict[str, ChannelPolicy]:
         raw = yaml.safe_load(path.read_text(encoding="utf-8"))
     except (OSError, yaml.YAMLError) as exc:
         raise ManualDevMergeError(f"cannot read channel policy {path}: {exc}") from exc
+    return parse_policy_document(raw)
+
+
+def load_policy_text(text: str, *, source: str) -> dict[str, ChannelPolicy]:
+    """Распарсить policy из текста (contents API) тем же strict валидатором."""
+    try:
+        raw = yaml.safe_load(text)
+    except yaml.YAMLError as exc:
+        raise ManualDevMergeError(
+            f"cannot parse channel policy {source}: {exc}"
+        ) from exc
+    return parse_policy_document(raw)
+
+
+def parse_policy_document(raw: Any) -> dict[str, ChannelPolicy]:
+    """Строгая схема policy-документа; форма одинакова для файла и API."""
     if not isinstance(raw, dict):
         raise ManualDevMergeError("channel policy должен быть YAML mapping")
     unknown = sorted(set(raw) - TOP_LEVEL_KEYS)
@@ -345,6 +464,484 @@ def get_channel(
             f"channel {channel_id!r} disabled — merge запрещён до включения bridge"
         )
     return policy
+
+
+# --------------------------------------------------------------- policy_ref
+def is_self_channel(policy: ChannelPolicy) -> bool:
+    """Self-канал: policy-PR этого же manage-репо, меняющий policy-файл."""
+    return (
+        policy.repository.casefold() == MANAGE_REPO.casefold()
+        and policy.allowed_paths is not None
+        and POLICY_FILE in policy.allowed_paths
+    )
+
+
+def normalize_policy_ref(raw: Any) -> str:
+    """Нормализовать policy_ref в имя ветки (``refs/heads/x`` -> ``x``).
+
+    Принимаются только branch-refs: tag/прочие ``refs/*`` отклоняются, а
+    пустое значение означает default ``main``.  Значение используется как
+    ref для git/contents API (данные), но не как shell/expression input.
+    После снятия ``refs/heads/`` остаток не может сам начинаться с ``refs/``:
+    иначе ``refs/heads/refs/pull/86/head`` превратился бы в ``refs/pull/...``
+    и обошёл branch-only allowlist.
+    """
+    if raw is None:
+        return DEFAULT_POLICY_REF
+    if not isinstance(raw, str):
+        raise ManualDevMergeError(f"policy_ref: ожидается строка, got {raw!r}")
+    value = raw.strip()
+    if not value:
+        return DEFAULT_POLICY_REF
+    if value.startswith("refs/heads/"):
+        value = value[len("refs/heads/") :]
+    elif value.startswith("refs/"):
+        raise ManualDevMergeError(
+            f"policy_ref {raw!r}: разрешены только branch refs "
+            "(refs/heads/...) или имя ветки"
+        )
+    if value.startswith("refs/"):
+        raise ManualDevMergeError(
+            f"policy_ref {raw!r}: вложенный refs/ после refs/heads/ запрещён "
+            "(только имя branch)"
+        )
+    if not POLICY_REF_RE.fullmatch(value):
+        raise ManualDevMergeError(
+            f"policy_ref {raw!r}: небезопасное имя ref "
+            "(разрешены только [A-Za-z0-9._/-])"
+        )
+    if value.endswith("/") or "//" in value or ".." in value or "@{" in value:
+        raise ManualDevMergeError(f"policy_ref {raw!r}: небезопасное имя ref")
+    if value.endswith(".lock"):
+        raise ManualDevMergeError(f"policy_ref {raw!r}: небезопасное имя ref")
+    return value
+
+
+_POLICY_COMPARED_FIELDS = (
+    "enabled",
+    "repository",
+    "base_ref",
+    "head_ref",
+    "pr",
+    "native_checks",
+    "issue",
+    "issue_repo",
+    "allowed_paths",
+)
+
+
+def _policy_field_diffs(
+    main_policy: ChannelPolicy, ref_policy: ChannelPolicy
+) -> list[str]:
+    return [
+        f"{name}: main={getattr(main_policy, name)!r}, "
+        f"policy_ref={getattr(ref_policy, name)!r}"
+        for name in _POLICY_COMPARED_FIELDS
+        if getattr(main_policy, name) != getattr(ref_policy, name)
+    ]
+
+
+def resolve_policy_ref_sha(
+    gh: Any,
+    policy_ref: str,
+    *,
+    repository: str = MANAGE_REPO,
+) -> str:
+    """Резолвить branch ``policy_ref`` в exact commit SHA через git/refs API.
+
+    Contents API по имени ветки читал бы ПОДВИЖНЫЙ ref: между проверкой и
+    чтением содержимое ветки может измениться.  Поэтому policy читается по
+    exact SHA, а SHA фиксируется в результате для аудита.  Несуществующий
+    ref или неожиданный payload -- явная fail-closed ошибка.
+    """
+    quoted_ref = urllib.parse.quote(policy_ref, safe="/")
+    url = f"/repos/{repository}/git/ref/heads/{quoted_ref}"
+    try:
+        data = gh.get(url)
+    except GitHubError as exc:
+        raise ManualDevMergeError(
+            f"policy_ref {policy_ref!r}: branch ref не найден "
+            f"(GitHub {exc.status}) — merge запрещён"
+        ) from exc
+    except Exception as exc:  # noqa: BLE001 — transport error fail-closed
+        raise ManualDevMergeError(
+            f"policy_ref {policy_ref!r}: ref не резолвится "
+            f"({type(exc).__name__}) — merge запрещён"
+        ) from exc
+    if not isinstance(data, dict):
+        raise ManualDevMergeError(
+            f"policy_ref {policy_ref!r}: GitHub вернул неожиданный payload ref"
+        )
+    returned_ref = str(data.get("ref") or "")
+    if returned_ref != f"refs/heads/{policy_ref}":
+        raise ManualDevMergeError(
+            f"policy_ref {policy_ref!r}: API вернул другой ref "
+            f"{returned_ref or 'missing'!r} — merge запрещён"
+        )
+    obj = data.get("object")
+    sha = str((obj or {}).get("sha") or "") if isinstance(obj, dict) else ""
+    obj_type = str((obj or {}).get("type") or "") if isinstance(obj, dict) else ""
+    if obj_type and obj_type != "commit":
+        raise ManualDevMergeError(
+            f"policy_ref {policy_ref!r}: ref указывает не на commit "
+            f"(type={obj_type!r}) — merge запрещён"
+        )
+    if not SHA_RE.fullmatch(sha):
+        raise ManualDevMergeError(
+            f"policy_ref {policy_ref!r}: нет exact commit SHA в ref payload "
+            f"(got {sha or 'missing'!r}) — merge запрещён"
+        )
+    return sha
+
+
+def load_policy_at_ref(
+    gh: Any,
+    policy_ref: str,
+    *,
+    repository: str = MANAGE_REPO,
+    policy_ref_sha: str | None = None,
+) -> tuple[dict[str, ChannelPolicy], str]:
+    """Прочитать policy-файл на exact SHA ветки ``policy_ref``.
+
+    Сначала ref резолвится в commit SHA, затем contents API читается строго по
+    этому SHA (не по подвижному имени ветки).  ``policy_ref_sha`` -- уже
+    резолвленный SHA (main() фиксирует его в результате до policy-валидации,
+    чтобы SHA был в отчёте даже при отказе); если не задан, ref резолвится
+    здесь.  Файл только парсится strict-валидатором и никогда не исполняется:
+    ветка даёт данные для выбора канала, а код merger'а всегда из main.
+    Возвращает ``(policies, sha)``.
+    """
+    if policy_ref_sha is None:
+        sha = resolve_policy_ref_sha(gh, policy_ref, repository=repository)
+    else:
+        sha = str(policy_ref_sha)
+        if not SHA_RE.fullmatch(sha):
+            raise ManualDevMergeError(
+                f"policy_ref {policy_ref!r}: некорректный pre-resolved SHA "
+                f"{sha!r} — merge запрещён"
+            )
+    quoted_path = urllib.parse.quote(POLICY_FILE, safe="/")
+    quoted_sha = urllib.parse.quote(sha, safe="")
+    url = f"/repos/{repository}/contents/{quoted_path}?ref={quoted_sha}"
+    try:
+        data = gh.get(url)
+    except GitHubError as exc:
+        raise ManualDevMergeError(
+            f"policy_ref {policy_ref!r}@{sha}: {POLICY_FILE} не читается "
+            f"(GitHub {exc.status}) — merge запрещён"
+        ) from exc
+    except Exception as exc:  # noqa: BLE001 — transport error fail-closed
+        raise ManualDevMergeError(
+            f"policy_ref {policy_ref!r}@{sha}: {POLICY_FILE} не читается "
+            f"({type(exc).__name__}) — merge запрещён"
+        ) from exc
+    raw = _validate_text_blob_contents(data, name=POLICY_FILE)
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError as exc:  # pragma: no cover — validator уже проверил
+        raise ManualDevMergeError(
+            f"policy_ref {policy_ref!r}@{sha}: {POLICY_FILE} не UTF-8"
+        ) from exc
+    return (
+        load_policy_text(text, source=f"{repository}@{policy_ref}@{sha}"),
+        sha,
+    )
+
+
+def _new_self_channel_shape_problems(
+    policy: ChannelPolicy, policy_ref: str
+) -> list[str]:
+    """Отклонения НОВОГО self-канала от единственной разрешённой формы.
+
+    Запись нового channel_id целиком приходит с ветки PR, поэтому её форма
+    фиксирована: manage-репо, база ``main``, ветка -- сам ``policy_ref``,
+    enabled, native checks ровно ``test`` и paths ровно policy-файл + этот
+    тест.  allowed_paths сравнивается как множество (порядок нормализуется).
+    """
+    problems: list[str] = []
+    if policy.repository.casefold() != MANAGE_REPO.casefold():
+        problems.append(
+            f"repository: ожидается {MANAGE_REPO!r}, got {policy.repository!r}"
+        )
+    if policy.base_ref != NEW_SELF_CHANNEL_BASE_REF:
+        problems.append(
+            f"base_ref: ожидается {NEW_SELF_CHANNEL_BASE_REF!r}, "
+            f"got {policy.base_ref!r}"
+        )
+    if policy.head_ref != policy_ref:
+        problems.append(
+            f"head_ref: ожидается policy_ref {policy_ref!r}, got {policy.head_ref!r}"
+        )
+    if not policy.enabled:
+        problems.append("enabled: новый self-канал обязан быть enabled")
+    if policy.native_checks != NEW_SELF_CHANNEL_NATIVE_CHECKS:
+        problems.append(
+            f"native_checks: ожидается ровно "
+            f"{list(NEW_SELF_CHANNEL_NATIVE_CHECKS)!r}, "
+            f"got {list(policy.native_checks)!r}"
+        )
+    expected_paths = tuple(sorted(NEW_SELF_CHANNEL_ALLOWED_PATHS))
+    actual_paths = (
+        None if policy.allowed_paths is None else tuple(sorted(policy.allowed_paths))
+    )
+    if actual_paths != expected_paths:
+        problems.append(
+            f"allowed_paths: ожидается ровно {list(expected_paths)!r}, "
+            f"got {None if actual_paths is None else list(actual_paths)!r}"
+        )
+    return problems
+
+
+def resolve_open_pr_number(
+    gh: Any, policy: ChannelPolicy, head_sha: str
+) -> int:
+    """Номер единственного открытого PR на exact head SHA ветки канала.
+
+    Запись нового self-канала ссылается на PR по номеру, но номер -- это
+    просто число в YAML с ветки: без сверки с API запись могла бы указать на
+    другой (уже доверенный) PR.  Ищем открытые PR по ``head={owner}:{head_ref}``
+    и требуем ровно один, у которого совпадают head SHA, head/base repo и
+    base ref.  Несуществующий, закрытый, форк или неоднозначный PR -- отказ.
+    """
+    owner = policy.repository.split("/", 1)[0]
+    query = urllib.parse.urlencode(
+        {
+            "head": f"{owner}:{policy.head_ref}",
+            "state": "open",
+            "per_page": "100",
+        }
+    )
+    url = f"/repos/{policy.repository}/pulls?{query}"
+    try:
+        data = gh.get(url)
+    except GitHubError as exc:
+        raise ManualDevMergeError(
+            f"new self-канал {policy.channel_id!r}: pulls API недоступен "
+            f"(GitHub {exc.status}) — merge запрещён"
+        ) from exc
+    except Exception as exc:  # noqa: BLE001 — transport error fail-closed
+        raise ManualDevMergeError(
+            f"new self-канал {policy.channel_id!r}: pulls API не читается "
+            f"({type(exc).__name__}) — merge запрещён"
+        ) from exc
+    if not isinstance(data, list):
+        raise ManualDevMergeError(
+            f"new self-канал {policy.channel_id!r}: GitHub вернул неожиданный "
+            "payload списка PR — merge запрещён"
+        )
+    numbers: set[int] = set()
+    for item in data:
+        if not isinstance(item, dict):
+            continue
+        if str(item.get("state") or "") != "open":
+            continue
+        head = item.get("head") or {}
+        base = item.get("base") or {}
+        if str(head.get("ref") or "") != policy.head_ref:
+            continue
+        if str(head.get("sha") or "") != head_sha:
+            continue
+        if (
+            str((head.get("repo") or {}).get("full_name") or "").casefold()
+            != policy.repository.casefold()
+        ):
+            continue
+        if (
+            str((base.get("repo") or {}).get("full_name") or "").casefold()
+            != policy.repository.casefold()
+        ):
+            continue
+        if str(base.get("ref") or "") != policy.base_ref:
+            continue
+        number = item.get("number")
+        if isinstance(number, bool) or not isinstance(number, int) or number <= 0:
+            continue
+        numbers.add(number)
+    if not numbers:
+        raise ManualDevMergeError(
+            f"new self-канал {policy.channel_id!r}: открытый PR "
+            f"{policy.repository}#? для {policy.head_ref!r}@{head_sha} "
+            "не найден или чужой (fork/другая база) — merge запрещён"
+        )
+    if len(numbers) != 1:
+        raise ManualDevMergeError(
+            f"new self-канал {policy.channel_id!r}: неоднозначный head "
+            f"{policy.head_ref!r}@{head_sha} — открытые PR "
+            f"{sorted(numbers)}; merge запрещён"
+        )
+    return numbers.pop()
+
+
+def _validate_new_self_channel(
+    gh: Any,
+    policy: ChannelPolicy,
+    policy_ref: str,
+    policy_ref_sha: str,
+) -> None:
+    """Новый self-канал: строгая форма записи + PR, привязанный к head SHA.
+
+    Вызывается только для channel_id, отсутствующего в main: main-запись --
+    доверенный периметр, а новая -- недоверенные данные с ветки PR.
+    """
+    problems = _new_self_channel_shape_problems(policy, policy_ref)
+    if problems:
+        raise ManualDevMergeError(
+            f"new self-канал {policy.channel_id!r}: недопустимая форма записи "
+            f"({'; '.join(problems)}) — merge запрещён"
+        )
+    actual_pr = resolve_open_pr_number(gh, policy, policy_ref_sha)
+    if actual_pr != policy.pr:
+        raise ManualDevMergeError(
+            f"new self-канал {policy.channel_id!r}: pr={policy.pr} не совпадает "
+            f"с открытым PR #{actual_pr} для {policy.head_ref!r}"
+            f"@{policy_ref_sha} — merge запрещён"
+        )
+
+
+def _extra_new_channel_problems(
+    gh: Any,
+    policy: ChannelPolicy,
+    policy_ref: str,
+    policy_ref_sha: str,
+    extra_new: list[str],
+) -> list[str]:
+    """Extra-каналы легитимны только как часть диффа самого мерджащегося PR.
+
+    Policy-волна добавляет несколько каналов одним PR: ``policy_ref`` -- ветка
+    этого PR, и документ на её head содержит dispatched self-канал и остальные
+    новые записи.  После merge весь документ попадёт в main, поэтому каждый
+    extra-канал пройдёт обычный main-периметр (CI + независимый review), а не
+    обойдёт его.  Разрешение поэтому условное: ``policy_ref`` обязан указывать
+    ровно на head PR (тот же пин, что :func:`validate_policy_ref_pin`) и PR
+    обязан реально менять :data:`POLICY_FILE` (Files API).  Иначе ``policy_ref``
+    -- чужая ветка, и её данные не могут авторизовать каналы.
+    """
+    names = ", ".join(extra_new)
+    try:
+        pr = get_pr(gh, policy)
+    except Exception as exc:  # noqa: BLE001 -- transport/API error fail-closed
+        return [
+            f"extra-каналы {names}: PR {policy.repository}#{policy.pr} "
+            f"не читается ({type(exc).__name__})"
+        ]
+    head = pr.get("head") or {}
+    head_sha = str(head.get("sha") or "") if isinstance(head, dict) else ""
+    if head_sha != policy_ref_sha:
+        return [
+            f"extra-каналы {names}: policy_ref {policy_ref!r}@{policy_ref_sha} "
+            f"не совпадает с head PR {head_sha or 'missing'} -- "
+            "extra-каналы не из диффа этого PR"
+        ]
+    try:
+        entries = get_pr_files(gh, policy, pr)
+    except Exception as exc:  # noqa: BLE001 -- transport/API error fail-closed
+        return [
+            f"extra-каналы {names}: файлы PR {policy.pr} "
+            f"не читаются ({type(exc).__name__})"
+        ]
+    changed = {str(entry.get("filename") or "") for entry in entries}
+    if POLICY_FILE not in changed:
+        return [
+            f"extra-каналы {names}: PR {policy.pr} не меняет {POLICY_FILE} -- "
+            "policy_ref не может авторизовать extra-каналы"
+        ]
+    return []
+
+
+def resolve_channel_policy(
+    gh: Any,
+    main_policies: dict[str, ChannelPolicy],
+    channel_id: str,
+    policy_ref: Any,
+    *,
+    policy_ref_sha: str | None = None,
+) -> tuple[ChannelPolicy, str | None]:
+    """Выбрать канал из policy_ref с fail-closed сверкой против main.
+
+    ``policy_ref == main`` -- обычный путь: локальный checkout main является
+    доверенной policy, SHA не резолвится.  Иначе policy читается с exact SHA
+    ветки ТОЛЬКО как данные и разрешена лишь для self-канала: любая
+    существующая main-запись должна совпадать, а новый channel_id допускается
+    только в ровно зафиксированной форме (manage-репо, base ``main``,
+    ``head_ref == policy_ref``, ``pr`` -- открытый PR на exact head SHA,
+    native checks ровно ``test``, paths ровно policy-файл + этот тест,
+    enabled).  Дополнительные новые каналы разрешены только когда policy_ref
+    указывает ровно на head мерджащегося PR и этот PR меняет policy-файл
+    (см. :func:`_extra_new_channel_problems`); иначе -- отказ.
+    ``policy_ref_sha`` может быть уже резолвленным SHA ветки (один git/ref GET
+    на запуск; вызов без него резолвит ref сам).  Возвращает
+    ``(policy, policy_ref_sha)``; SHA -- для аудита результата.
+    """
+    ref = normalize_policy_ref(policy_ref)
+    if ref == DEFAULT_POLICY_REF:
+        return get_channel(main_policies, channel_id), None
+    ref_policies, ref_sha = load_policy_at_ref(
+        gh, ref, policy_ref_sha=policy_ref_sha
+    )
+    policy = get_channel(ref_policies, channel_id)
+    if not is_self_channel(policy):
+        raise ManualDevMergeError(
+            f"policy_ref {ref!r} разрешён только для self-канала "
+            f"(repository={MANAGE_REPO!r} и allowed_paths содержит "
+            f"{POLICY_FILE!r}); канал {channel_id!r} обычный"
+        )
+    if channel_id not in main_policies:
+        # Новая запись -- данные с ветки PR: форма фиксирована, а номер PR
+        # сверяется с pulls API по exact head SHA (см. _validate_new_self_channel).
+        _validate_new_self_channel(gh, policy, ref, ref_sha)
+    problems: list[str] = []
+    for known_id, main_policy in main_policies.items():
+        ref_policy = ref_policies.get(known_id)
+        if ref_policy is None:
+            problems.append(f"{known_id}: отсутствует в policy_ref {ref!r}")
+            continue
+        diffs = _policy_field_diffs(main_policy, ref_policy)
+        if diffs:
+            problems.append(f"{known_id}: " + "; ".join(diffs))
+    extra_new = sorted(set(ref_policies) - set(main_policies) - {channel_id})
+    if extra_new:
+        problems.extend(
+            _extra_new_channel_problems(gh, policy, ref, ref_sha, extra_new)
+        )
+    if problems:
+        raise ManualDevMergeError(
+            f"policy_ref {ref!r}@{ref_sha} расходится с main — merge запрещён: "
+            + "; ".join(problems)
+        )
+    return policy, ref_sha
+
+
+def validate_policy_ref_pin(
+    policy_ref: str,
+    policy_ref_sha: str | None,
+    head_sha: str,
+    *,
+    context: str,
+) -> None:
+    """policy_ref обязан указывать ровно на head PR, который мержится.
+
+    Policy читается с exact SHA ветки, а merge выполняется по head PR.  Если
+    SHA ветки не равен head, policy могла быть прочитана с другого коммита
+    (force-push между чтением policy и проверкой PR) -- merge под policy
+    другого коммита запрещён (TOCTOU).  Для ``policy_ref == main`` проверка не
+    нужна: main -- база PR, а не его head.
+
+    Вызывается дважды: на первом снимке PR (до dispatch meta-review) и
+    повторно по свежему git/ref непосредственно перед merge.
+    """
+    ref = normalize_policy_ref(policy_ref)
+    if ref == DEFAULT_POLICY_REF:
+        return
+    sha = str(policy_ref_sha or "")
+    if not SHA_RE.fullmatch(sha):
+        raise ManualDevMergeError(
+            f"{context}: policy_ref {ref!r} без exact commit SHA — merge запрещён"
+        )
+    if sha != head_sha:
+        raise ManualDevMergeError(
+            f"{context}: policy_ref {ref!r}@{sha} не совпадает с head PR "
+            f"{head_sha} (force-push ветки policy?) — merge запрещён"
+        )
 
 
 # ----------------------------------------------------------------------- API
@@ -646,8 +1243,10 @@ def get_pr_files(
 
 def _validate_text_blob_contents(
     data: Any, *, name: str
-) -> None:
+) -> bytes:
     """Contents payload обязан быть именно текстовым file blob на этом пути.
+
+    Возвращает декодированные байты после всех проверок.
 
     Любая неожиданность (не dict, не file, submodule, не base64, ``size``
     не совпал с декодированным содержимым, пустой/слишком большой blob,
@@ -723,6 +1322,7 @@ def _validate_text_blob_contents(
         raise ManualDevMergeError(
             f"file {name!r}: contents blob не является строгим UTF-8 — merge запрещён"
         ) from exc
+    return raw
 
 
 def _fetch_text_blob_at_head_sha(
@@ -856,8 +1456,16 @@ def pause_state(
     policy: ChannelPolicy,
     *,
     explicit_value: str | None,
+    fallback_gh: Any | None = None,
 ) -> tuple[bool, str]:
-    """Trusted manage value + target variable; unknown/missing = fail-closed."""
+    """Trusted manage value + target variable; unknown/missing = fail-closed.
+
+    ``fallback_gh`` -- необязательный второй клиент (App) для чтения
+    target-переменной, когда основной токен (GITHUB_TOKEN workflow'а)
+    привязан к другому repository и получает 403/404. Используется ТОЛЬКО
+    для GET variables: variables относятся к actions-разрешению, которое
+    есть у App, но не у GITHUB_TOKEN за пределами своего репо.
+    """
     if explicit_value is None or not str(explicit_value).strip():
         raise ManualDevMergeError(
             f"pause state {PAUSE_VARIABLE}: trusted manage-repo value отсутствует"
@@ -865,20 +1473,39 @@ def pause_state(
     manage_paused = _parse_pause_value(
         explicit_value, source="manage-repo workflow variable"
     )
+    variable_path = f"/repos/{policy.repository}/actions/variables/{PAUSE_VARIABLE}"
     try:
-        data = gh.get(
-            f"/repos/{policy.repository}/actions/variables/{PAUSE_VARIABLE}"
-        ) or {}
+        data = gh.get(variable_path) or {}
     except GitHubError as exc:
-        if manage_paused and exc.status in (403, 404):
+        if fallback_gh is not None and exc.status in (403, 404):
+            try:
+                data = fallback_gh.get(variable_path) or {}
+            except GitHubError as fallback_exc:
+                if manage_paused and fallback_exc.status in (403, 404):
+                    return True, (
+                        f"manage-repo={explicit_value!r}; target-repo variable "
+                        f"unavailable ({fallback_exc.status})"
+                    )
+                message = (
+                    f"pause state {PAUSE_VARIABLE} в {policy.repository} неизвестен "
+                    f"(GitHub {fallback_exc.status}) — merge запрещён"
+                )
+                if fallback_exc.status in (403, 404):
+                    raise PauseUnknownError(message, fallback_exc.status) from fallback_exc
+                raise ManualDevMergeError(message) from fallback_exc
+        elif manage_paused and exc.status in (403, 404):
             return True, (
                 f"manage-repo={explicit_value!r}; target-repo variable unavailable "
                 f"({exc.status})"
             )
-        raise ManualDevMergeError(
-            f"pause state {PAUSE_VARIABLE} в {policy.repository} неизвестен "
-            f"(GitHub {exc.status}) — merge запрещён"
-        ) from exc
+        else:
+            message = (
+                f"pause state {PAUSE_VARIABLE} в {policy.repository} неизвестен "
+                f"(GitHub {exc.status}) — merge запрещён"
+            )
+            if exc.status in (403, 404):
+                raise PauseUnknownError(message, exc.status) from exc
+            raise ManualDevMergeError(message) from exc
     if not isinstance(data, dict):
         raise ManualDevMergeError(
             f"pause state {PAUSE_VARIABLE} в {policy.repository}: неожиданный payload"
@@ -1032,8 +1659,18 @@ def dispatch_meta_review(
     gh: Any,
     policy: ChannelPolicy,
     head_sha: str,
+    *,
+    stream: int | None = None,
+    assumed_busy: list[int] | None = None,
+    fallback_streams: str | None = None,
 ) -> None:
-    """Отправить manual-channel payload в fah-verify с issue-контекстом."""
+    """Отправить manual-channel payload в fah-verify с issue-контекстом.
+
+    ``stream``/``assumed_busy``/``fallback_streams`` — опциональная
+    metadata параллельных потоков ревью (схема владельца 2026-12-17):
+    выбор свободного потока делает вызывающий код; при ``stream=None``
+    payload остаётся совместимым со старым ревьюером (полей нет).
+    """
     client_payload: dict[str, Any] = {
         "repo": policy.repository,
         "pr": policy.pr,
@@ -1047,6 +1684,9 @@ def dispatch_meta_review(
     if policy.issue is not None and policy.issue_repo is not None:
         client_payload["issue_repo"] = policy.issue_repo
         client_payload["issue_number"] = policy.issue
+    client_payload.update(
+        stream_payload_fields(stream, assumed_busy, fallback_streams)
+    )
     payload = {
         "event_type": REVIEW_CHECK_NAME,
         "client_payload": client_payload,
@@ -1092,6 +1732,27 @@ def wait_for_fresh_review(
         time.sleep(max(0.01, poll))
 
 
+def _record_review_stream(
+    result: dict[str, Any],
+    stream: int | None,
+    busy: list[int] | None,
+    fallbacks: str | None,
+) -> None:
+    """Записать в result выбранный поток и его audit-metadata.
+
+    При ``stream is None`` (исчерпание/ошибка API) поля предыдущего выбора
+    обязательно удаляются: иначе на повторном dispatch в result остались бы
+    stale ``review_stream_assumed_busy``/``review_stream_fallbacks``.
+    """
+    result["review_stream"] = stream
+    if stream is not None:
+        result["review_stream_assumed_busy"] = busy
+        result["review_stream_fallbacks"] = fallbacks
+    else:
+        result.pop("review_stream_assumed_busy", None)
+        result.pop("review_stream_fallbacks", None)
+
+
 # --------------------------------------------------------------------- merge
 def merge_manual_dev_pr(
     gh: Any,
@@ -1103,8 +1764,21 @@ def merge_manual_dev_pr(
     pause_value: str | None,
     review_wait_seconds: float = DEFAULT_REVIEW_WAIT_SECONDS,
     poll_interval: float = DEFAULT_POLL_SECONDS,
+    lane: str = "",
+    policy_ref: str = DEFAULT_POLICY_REF,
+    policy_ref_sha: str | None = None,
 ) -> dict[str, Any]:
-    """Выполнить полный fail-closed manual-channel merge."""
+    """Выполнить полный fail-closed manual-channel merge.
+
+    ``policy_ref``/``policy_ref_sha``: policy уже разрешена по exact SHA и
+    сверена с main в :func:`resolve_channel_policy` до вызова.  Для
+    ``policy_ref != main`` SHA обязан совпадать с head PR -- и на первом
+    снимке, и повторно по свежему git/ref перед merge: policy, прочитанная с
+    другого коммита, не может авторизовать merge (TOCTOU).
+    """
+    # Lane проверяется ДО любых GitHub-вызовов и мутаций: чужая полоса
+    # означала бы параллельный merge того же repository.
+    lane = validate_lane(lane, policy)
     if not policy.enabled:
         raise ManualDevMergeError(
             f"channel {policy.channel_id!r} disabled — merge запрещён"
@@ -1123,6 +1797,9 @@ def merge_manual_dev_pr(
         "channel_id": policy.channel_id,
         "repo": policy.repository,
         "pr": policy.pr,
+        "lane": lane,
+        "policy_ref": normalize_policy_ref(policy_ref),
+        "policy_ref_sha": policy_ref_sha,
         "expected_head_sha": expected_head_sha,
         "merged": False,
         "paused": False,
@@ -1133,6 +1810,12 @@ def merge_manual_dev_pr(
     pr = get_pr(gh, policy)
     head_sha, base_sha = validate_pr(
         pr, policy, expected_head_sha, allow_blocked=True
+    )
+    # policy_ref прочитан по exact SHA ветки: если он не равен head PR, policy
+    # относится к другому коммиту (force-push между чтением policy и проверкой
+    # PR) -- merge под чужой policy запрещён до dispatch/review.
+    validate_policy_ref_pin(
+        policy_ref, policy_ref_sha, head_sha, context="первый снимок PR"
     )
     validate_pr_context(pr, policy)
     result["head_sha"] = head_sha
@@ -1194,7 +1877,23 @@ def merge_manual_dev_pr(
             result["review_run_id"] = _run_id(cached_latest)
             raise ManualDevMergeError(cached_reason)
 
-    dispatch_meta_review(gh, policy, head_sha)
+    # Выбор потока ревью (схема владельца 2026-12-17): свободный поток с
+    # наименьшим номером по live active meta-review runs. Сбой API —
+    # dispatch без stream-полей (ревьюер выберет поток сам); на cached
+    # reject/unavailable семантику и последовательность dispatch'es это
+    # не влияет.
+    stream, busy_streams, fallback_streams = select_review_stream(
+        gh, VERIFY_REPO
+    )
+    _record_review_stream(result, stream, busy_streams, fallback_streams)
+    dispatch_meta_review(
+        gh,
+        policy,
+        head_sha,
+        stream=stream,
+        assumed_busy=busy_streams,
+        fallback_streams=fallback_streams,
+    )
     result["meta_review_dispatched"] = True
     result["meta_review_dispatch_count"] = 1
 
@@ -1216,7 +1915,23 @@ def merge_manual_dev_pr(
         result["review_unavailable_run_id"] = _run_id(first_unavailable)
         baseline_ids = set(baseline_ids)
         baseline_ids.add(_run_id(first_unavailable))
-        dispatch_meta_review(gh, policy, head_sha)
+        # Повторный dispatch — с тем же правилом выбора потока: свободный
+        # с наименьшим номером по свежему списку (к моменту unavailable
+        # занятость потоков могла измениться).
+        retry_stream, retry_busy, retry_fallbacks = select_review_stream(
+            gh, VERIFY_REPO
+        )
+        _record_review_stream(
+            result, retry_stream, retry_busy, retry_fallbacks
+        )
+        dispatch_meta_review(
+            gh,
+            policy,
+            head_sha,
+            stream=retry_stream,
+            assumed_busy=retry_busy,
+            fallback_streams=retry_fallbacks,
+        )
         result["meta_review_dispatch_count"] = 2
         ok, reason, review_run = wait_for_fresh_review(
             gh,
@@ -1288,6 +2003,17 @@ def merge_manual_dev_pr(
         )
     result["review_run_id"] = _run_id(final_review or {})
 
+    # TOCTOU: policy-ветка читалась по exact SHA, но могла сдвинуться после
+    # этого чтения.  Непосредственно перед merge перечитываем git/ref и
+    # требуем, чтобы он всё ещё указывал на head PR, который будет смержен.
+    policy_ref_name = normalize_policy_ref(policy_ref)
+    if policy_ref_name != DEFAULT_POLICY_REF:
+        recheck_sha = resolve_policy_ref_sha(gh, policy_ref_name)
+        result["policy_ref_sha_recheck"] = recheck_sha
+        validate_policy_ref_pin(
+            policy_ref_name, recheck_sha, head_sha, context="перед merge"
+        )
+
     payload = {
         "sha": expected_head_sha,
         "merge_method": "squash",
@@ -1351,6 +2077,14 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--manifest", default=str(DEFAULT_MANIFEST))
     parser.add_argument(
+        "--policy-ref",
+        default=DEFAULT_POLICY_REF,
+        help=(
+            "branch ref, откуда ЧИТАЕТСЯ manual-dev-channels.yml как данные "
+            f"(default {DEFAULT_POLICY_REF}); workflow всегда исполняется из main"
+        ),
+    )
+    parser.add_argument(
         "--reviewer-app-id", default="", help="числовой ID App независимого reviewer"
     )
     parser.add_argument(
@@ -1367,19 +2101,46 @@ def main(argv: list[str] | None = None) -> int:
         default=DEFAULT_REVIEW_WAIT_SECONDS,
     )
     parser.add_argument("--poll-interval", type=float, default=DEFAULT_POLL_SECONDS)
+    parser.add_argument(
+        "--lane",
+        default="",
+        help="полоса merger'а: канонический owner/repo канала (обязателен)",
+    )
     parser.add_argument("--out", default="", help="JSON result path")
     args = parser.parse_args(argv)
 
     result: dict[str, Any] = {
         "mode": "manual-dev-merge",
         "channel_id": args.channel_id,
+        "lane": args.lane,
         "expected_head_sha": args.expected_head_sha,
         "merged": False,
         "paused": False,
     }
     try:
+        policy_ref = normalize_policy_ref(args.policy_ref)
+        result["policy_ref"] = policy_ref
+        token = os.environ.get("GH_TOKEN", "").strip()
+        if not token:
+            raise ManualDevMergeError("GH_TOKEN не задан")
+        gh = GitHub(token=token)
+        # Локальный checkout -- всегда main (workflow диспатчится ref=main).
+        # Ветка policy_ref читается только как данные и сверяется с main.
         policies = load_policy(Path(args.manifest))
-        policy = get_channel(policies, args.channel_id)
+        # policy_ref резолвится в exact SHA ДО policy-валидации: SHA фиксируется
+        # в структурированном результате (аудит), даже если сверка policy затем
+        # отклонит запуск.  Один git/ref GET на запуск.
+        resolved_policy_sha: str | None = None
+        if policy_ref != DEFAULT_POLICY_REF:
+            resolved_policy_sha = resolve_policy_ref_sha(gh, policy_ref)
+            result["policy_ref_sha"] = resolved_policy_sha
+        policy, policy_ref_sha = resolve_channel_policy(
+            gh,
+            policies,
+            args.channel_id,
+            policy_ref,
+            policy_ref_sha=resolved_policy_sha,
+        )
         result.update(
             {
                 "repo": policy.repository,
@@ -1397,10 +2158,6 @@ def main(argv: list[str] | None = None) -> int:
             raise ManualDevMergeError(
                 "--reviewer-app-id совпадает с --manage-app-id"
             )
-        token = os.environ.get("GH_TOKEN", "").strip()
-        if not token:
-            raise ManualDevMergeError("GH_TOKEN не задан")
-        gh = GitHub(token=token)
         result = merge_manual_dev_pr(
             gh,
             policy,
@@ -1410,6 +2167,9 @@ def main(argv: list[str] | None = None) -> int:
             pause_value=args.pause_value,
             review_wait_seconds=args.review_wait_seconds,
             poll_interval=args.poll_interval,
+            lane=args.lane,
+            policy_ref=policy_ref,
+            policy_ref_sha=policy_ref_sha,
         )
     except ManualDevMergeError as exc:
         result["merged"] = False

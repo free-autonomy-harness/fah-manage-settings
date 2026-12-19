@@ -20,7 +20,9 @@
 | `settings.yml` | источник истины для `manage / settings`: защита веток, discovery, targets, Pages |
 | `harness.yml` | декларативный конфиг GitHub Actions Variables инфра-репо (единственный владелец variables-слоя) |
 | `harness.lock.yml` | managed index Variables (scope + per-copy repo/hash): авторизует `repo -> repo` и absent-удаление, value-free; пишет только PR-цикл |
+| `fah.config.yml` | декларативные провайдеры ключей: имена, диапазоны суффиксов и `limit` на ключ (без значений) |
 | `scripts/harness_config.py` | строгий YAML-loader + валидатор + CLI для `harness.yml` (без сети) |
+| `scripts/key_inventory.py` | динамический inventory имён ключей и числа слотов из окружения + `fah.config.yml` (значения не печатает) |
 | `scripts/reconcile.py` | reconcile GitHub Actions Variables из `harness.yml` (plan/apply/verify) + drift-отчёт одним комментарием |
 | `bootstrap/app-manifest.yml` | **единственный файл-источник прав** Admin App `free-autonomy-harness-settings` |
 | `bootstrap/manifest_url.py` | печатает одноразовую ссылку создания App по манифесту |
@@ -163,6 +165,21 @@ python3 scripts/reconcile.py --config harness.yml --owner <owner> \
 нужно **после** apply изменения `harness.yml` на main: во время перехода lock
 обязан ещё указывать старый репо, иначе источник не будет удалён. В форке
 значения резолвятся от owner форка, поэтому lock там перегенерируется.
+
+Inventory имён ключей и число слотов считает `scripts/key_inventory.py`:
+он перечисляет фактически настроенные имена
+(`NVIDIA_API_KEY` + `_1.._16`, `SUBQ_API_KEY` + `_2.._16`) и суммирует
+декларативные `providers.<name>.limit` из `fah.config.yml`. Значения ключей
+не читаются в вывод и не печатаются. Это отчётный инструмент: в GitHub
+variables он ничего не публикует, поэтому `HARNESS_KEY_SLOTS` остаётся
+управляемой переменной в `harness.yml` (её читает dispatch в fah-core),
+пока fah-core#329 не переведёт dispatch на динамический inventory. Пустой
+набор ключей сохраняет прежний коридор `HARNESS_KEY_SLOTS` (иначе 1).
+
+```bash
+python3 scripts/key_inventory.py          # имена ключей и слоты
+python3 scripts/key_inventory.py --json   # value-free JSON
+```
 
 ## Что делает `manage / settings`
 
@@ -403,8 +420,23 @@ core (`vars` publish workflow). Если dispatch невозможен (нет
 замороженных dev-PR в leaf/work/core-репозиториях существует отдельный узкий
 контур. Он **не** является общим admin-merge и **не** обходом `kernel-merge`:
 
-- workflow имеет только `workflow_dispatch`; входы — ровно `channel_id` и
-  `expected_head_sha`;
+- workflow имеет только `workflow_dispatch`; входы — `channel_id`,
+  `expected_head_sha` и обязательный `lane` (полоса merger'а, `required: true`);
+- concurrency: один repository = одна последовательная полоса
+  (`manage-manual-dev-merge-<lane>`), разные repository идут параллельно.
+  `lane` обязан быть точным каноническим `owner/repo` канала: регистр важен
+  (`Owner/Repo` — другая строка и, значит, другая полоса), а пустой `lane` и
+  alias-формы отклоняются fail-closed до любых мутаций; fallback-группы
+  `default` нет. Полосы делят installation rate limit App'а и review streams
+  (lease'ы разрешают гонку), SubQ-ключ один — ёмкость полос не хардкодится;
+- dispatch всегда выполняется с `ref=main`: исполняются доверенные workflow и
+  скрипт из main. `policy_ref` (опциональный input, default `main`) задаёт ref,
+  откуда `manual-dev-channels.yml` читается через contents API **как данные**
+  (файл парсится, не исполняется). Non-main `policy_ref` разрешён только для
+  self-канала (manage-репо, `allowed_paths` содержит policy-файл) и только
+  если запись канала совпадает с main-записью либо это новый `channel_id`;
+  любое расхождение существующей записи отклоняется до мутаций. Для обычных
+  каналов `policy_ref` обязан быть `main`;
 - запускать может только actor из `vars.HARNESS_OPERATOR`;
 - repository, base ref, head ref, номер PR, native checks, issue-контекст и
   path-policy берутся только из `manual-dev-channels.yml`; неизвестное поле,
@@ -476,7 +508,7 @@ duplicate-quarantine marker, а не владелец задачи. Exact path-s
    каждом target-repo нужна `HARNESS_PAUSED` со значением `false` (или `true`
    для явной остановки); отсутствие считается unknown и запрещает merge.
 4. Admin App должен быть установлен на репозитории каналов: `fah-core`,
-   `fah-work`, `fah-console`, `fah-shell`, `fah-docs`, `fah-verify`, `oauth-worker-tool`
+   `fah-work`, `fah-console`, `fah-shell`, `fah-docs`, `fah-verify`, `dev-oauth`
    и `fah-manage-settings` (ровно этот список в `repositories:` workflow) и
    иметь фактические права на merge/dispatch/read checks/statuses/variables.
    Token workflow ограничен этими репозиториями.
