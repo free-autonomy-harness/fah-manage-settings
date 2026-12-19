@@ -590,6 +590,11 @@ class ManifestTest(unittest.TestCase):
         # P31 добавляет 3 канала волны 31 (fah-core-362, fah-connection-11)
         # + self-112 → ровно 86 enabled (fah-core-358/360/361 отложены
         # в отдельную policy-волну после meta-review reject).
+        # P32 (стек на P31) добавляет 8 каналов волны 32 (fah-core-365/366/
+        # 358/360/361, fah-work-61, fah-manage-settings-113, fah-docs-32)
+        # + self-115 → ровно 95 enabled. Суффикс-дубли fah-work-55b,
+        # fah-verify-30b/31b и fah-manage-settings-111b убраны: без W-DUP
+        # ослабления они дают E-DUP по repo+PR/head.
         self.assertEqual(
             {cid for cid, p in POLICIES.items() if p.enabled},
             {
@@ -731,12 +736,23 @@ class ManifestTest(unittest.TestCase):
                 "fah-connection-11",
                 # self-112: this policy PR's self channel
                 "fah-manage-settings-112",
+                # P32 wave 32 (stacked on wave 31)
+                "fah-core-365",
+                "fah-core-366",
+                "fah-work-61",
+                "fah-manage-settings-113",
+                "fah-core-358",
+                "fah-core-360",
+                "fah-core-361",
+                "fah-docs-32",
+                # self-115: this policy PR's self channel
+                "fah-manage-settings-115",
             },
         )
 
     def test_required_channels_and_frozen_policy_are_exact(self) -> None:
-        self.assertEqual(len(POLICIES), 360)
-        self.assertEqual(sum(1 for policy in POLICIES.values() if policy.enabled), 86)
+        self.assertEqual(len(POLICIES), 369)
+        self.assertEqual(sum(1 for policy in POLICIES.values() if policy.enabled), 95)
         self.assertEqual(
             set(POLICIES),
             {
@@ -1141,6 +1157,17 @@ class ManifestTest(unittest.TestCase):
                 "fah-connection-11",
                 # self-112: this policy PR's self channel
                 "fah-manage-settings-112",
+                # P32 wave 32 (stacked on wave 31)
+                "fah-core-365",
+                "fah-core-366",
+                "fah-work-61",
+                "fah-manage-settings-113",
+                "fah-core-358",
+                "fah-core-360",
+                "fah-core-361",
+                "fah-docs-32",
+                # self-115: this policy PR's self channel
+                "fah-manage-settings-115",
             },
         )
         # P4 cleanup: merged-enabled channels are audit records now.
