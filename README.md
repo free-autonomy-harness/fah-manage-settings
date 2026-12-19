@@ -412,7 +412,7 @@ duplicate-quarantine marker, а не владелец задачи. Exact path-s
    каждом target-repo нужна `HARNESS_PAUSED` со значением `false` (или `true`
    для явной остановки); отсутствие считается unknown и запрещает merge.
 4. Admin App должен быть установлен на репозитории каналов: `fah-core`,
-   `fah-work`, `fah-console`, `fah-shell`, `fah-docs`, `fah-verify`, `oauth-worker-tool`
+   `fah-work`, `fah-console`, `fah-shell`, `fah-docs`, `fah-verify`, `dev-oauth`
    и `fah-manage-settings` (ровно этот список в `repositories:` workflow) и
    иметь фактические права на merge/dispatch/read checks/statuses/variables.
    Token workflow ограничен этими репозиториями.

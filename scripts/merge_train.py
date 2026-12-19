@@ -391,7 +391,7 @@ def _fah_verify_producer_inputs(pr: int, head_sha: str) -> dict[str, str]:
 #                     external/verify; workflow'а, который ставит
 #                     harness/verify, в fah-verify нет;
 #   * fah-work/fah-shell/fah-console/fah-connection/fah-manage-settings/
-#     fah-docs/oauth-worker-tool -- workflow_dispatch workflow'а, который
+#     fah-docs/dev-oauth -- workflow_dispatch workflow'а, который
 #     постит harness/verify, не найдено: mapping None, train это логирует
 #     и не выдумывает producer.
 PRODUCERS: dict[str, ProducerSpec | None] = {
@@ -417,7 +417,7 @@ PRODUCERS: dict[str, ProducerSpec | None] = {
     "free-autonomy-harness/fah-connection": None,
     "free-autonomy-harness/fah-manage-settings": None,
     "free-autonomy-harness/fah-docs": None,
-    "free-autonomy-harness/oauth-worker-tool": None,
+    "free-autonomy-harness/dev-oauth": None,
 }
 
 

@@ -80,7 +80,7 @@ INFRA_REPOS = frozenset(
         "fah-manage-settings",
         "fah-docs",
         "fah-shell",
-        "oauth-worker-tool",
+        "dev-oauth",
         # Контент-инфраструктура (хроника) тоже инфра-репо харнеса.
         "fah-chronicle",
     }
