@@ -753,7 +753,7 @@ class ManifestTest(unittest.TestCase):
                 "fah-manage-settings-111b",
                 # self-116: this policy PR's self channel
                 "fah-manage-settings-116",
-                # wave 36: 11 channels (fah-core-313 suffix deferred: E-DUP, see PR body)
+                # wave 36: 11 channels + self-120 (fah-core-313 suffix deferred: E-DUP)
                 "fah-core-320",
                 "fah-core-369",
                 "fah-core-370",
@@ -765,12 +765,14 @@ class ManifestTest(unittest.TestCase):
                 "fah-verify-32",
                 "fah-verify-34",
                 "fah-connection-12",
+                # self-120: this policy PR's self channel
+                "fah-manage-settings-120",
             },
         )
 
     def test_required_channels_and_frozen_policy_are_exact(self) -> None:
-        self.assertEqual(len(POLICIES), 382)
-        self.assertEqual(sum(1 for policy in POLICIES.values() if policy.enabled), 108)
+        self.assertEqual(len(POLICIES), 383)
+        self.assertEqual(sum(1 for policy in POLICIES.values() if policy.enabled), 109)
         self.assertEqual(
             set(POLICIES),
             {
@@ -1190,7 +1192,7 @@ class ManifestTest(unittest.TestCase):
                 "fah-manage-settings-111b",
                 # self-116: this policy PR's self channel
                 "fah-manage-settings-116",
-                # wave 36: 11 channels (fah-core-313 suffix deferred: E-DUP, see PR body)
+                # wave 36: 11 channels + self-120 (fah-core-313 suffix deferred: E-DUP)
                 "fah-core-320",
                 "fah-core-369",
                 "fah-core-370",
@@ -1202,6 +1204,8 @@ class ManifestTest(unittest.TestCase):
                 "fah-verify-32",
                 "fah-verify-34",
                 "fah-connection-12",
+                # self-120: this policy PR's self channel
+                "fah-manage-settings-120",
             },
         )
         # P4 cleanup: merged-enabled channels are audit records now.
