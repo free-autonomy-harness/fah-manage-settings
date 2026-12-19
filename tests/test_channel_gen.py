@@ -541,6 +541,35 @@ class CheckStaticTest(ChannelGenCase):
         self.assertIn("E-DUP-PR", codes)
         self.assertNotIn("W-DUP-PR", codes)
 
+    def test_superseded_duplicate_warning_keeps_merger_exact_match(self) -> None:
+        # W-DUP ничего не расширяет: merger сверяет allowed_paths точным
+        # множеством (check_path_policy: actual != expected -> отказ), а
+        # dispatch несёт exact expected_head_sha. Для конкретного file-set PR
+        # подходит максимум одна из двух записей.
+        old = mdm.ChannelPolicy(
+            channel_id="core-1",
+            enabled=True,
+            repository=CORE,
+            base_ref="main",
+            head_ref="feat/one",
+            pr=7,
+            native_checks=("test",),
+            issue=None,
+            issue_repo=None,
+            allowed_paths=("a.py",),
+        )
+        new = dataclasses.replace(
+            old, channel_id="core-1b", allowed_paths=("a.py", "b.py")
+        )
+        pr_files = ["a.py", "b.py"]
+        mdm.check_path_policy(pr_files, new)  # exact match -> проходит
+        with self.assertRaises(mdm.ManualDevMergeError):
+            mdm.check_path_policy(pr_files, old)  # вторая запись не матчится
+        # Обратный file-set: проходит только старая запись.
+        mdm.check_path_policy(["a.py"], old)
+        with self.assertRaises(mdm.ManualDevMergeError):
+            mdm.check_path_policy(["a.py"], new)
+
     def test_check_reports_guard_mismatch(self) -> None:
         manifest = manifest_text(
             channel_yaml("core-1", pr=1),

@@ -839,9 +839,14 @@ def _duplicate_finding(
 
     ``policy_ref`` не может править существующие main-каналы, поэтому дрейф
     файлового набора PR оставляет старую запись и требует новой. Merger
-    сравнивает ``allowed_paths`` с файлами PR точно: при разных наборах путей
-    одновременно сматчиться может максимум одна запись, это не двусмысленность
-    dispatch, а исторический дубль -- предупреждаем, а не блокируем CI.
+    сравнивает ``allowed_paths`` с файлами PR точно (``check_path_policy``:
+    ``set(names) != set(allowed_paths)`` -> отказ), а dispatch несёт exact
+    ``expected_head_sha``: при попарно различных наборах путей для одного PR
+    на одном head сматчиться может максимум одна запись. Это не
+    двусмысленность dispatch, а исторический дубль -- предупреждаем, а не
+    блокируем CI; W ничего не разрешает сверх той единственной записи.
+    Совпадающие наборы и ``null``/битые ``allowed_paths`` остаются ``E-DUP``:
+    там записи для merger'а действительно неразличимы.
     """
     path_sets: set[frozenset[str] | None] = set()
     for channel_id in ids:
@@ -866,7 +871,9 @@ def duplicate_findings(manifest: PolicyManifest) -> list[Finding]:
 
     ``E-DUP-ID``: повтор ключа (PyYAML молча оставляет последний).
     ``E-DUP-PR``/``E-DUP-HEAD``: разные каналы на один repository+pr/head_ref;
-    при разных ``allowed_paths`` это исторический superseded-дубль -- W-DUP.
+    при попарно различных ``allowed_paths`` это исторический superseded-дубль
+    -- W-DUP (только предупреждение, exit 0): exact-match merger всё равно
+    не даст сматчиться больше одной записи, права не расширяются.
     """
     findings: list[Finding] = []
     for channel_id, count in sorted(Counter(manifest.raw_ids()).items()):
