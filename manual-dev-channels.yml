@@ -5737,3 +5737,64 @@ channels:
     allowed_paths:
       - manual-dev-channels.yml
       - tests/test_manual_dev_merge.py
+
+  # Policy wave 20: live open PR queue. Every entry below was re-read from
+  # the live pulls API, pulls/N/files and check-runs on the exact head SHA at
+  # policy time (2026-12-19): PR is open, base is main,
+  # repository+PR and repository+head_ref are unique against all channels
+  # above, the native check-runs on the head SHA are success, and
+  # allowed_paths is the exact pulls/N/files set (alphabetical).
+  fah-work-57:
+    # Verified head 15bc74df088227befcf270e8cbc0696ea25e3047; native test=success; live files == allowed_paths (2 paths).
+    enabled: true
+    repository: free-autonomy-harness/fah-work
+    base_ref: main
+    head_ref: fix/test-user-live-review-models
+    pr: 57
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - scripts/test_user.py
+      - tests/test_test_user.py
+
+  fah-work-58:
+    # Verified head c0bd0383ead5a709a151ed55b12b9fc57b9c1281; native test=success; live files == allowed_paths (2 paths).
+    enabled: true
+    repository: free-autonomy-harness/fah-work
+    base_ref: main
+    head_ref: fix/a29-hermes-logs-diagnostics
+    pr: 58
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - scripts/run_chain.py
+      - tests/test_chain.py
+
+  fah-core-338:
+    # Verified head 60f4f5176755634da173b67a7a7176960ca22ed5; native test=success; live files == allowed_paths (2 paths).
+    enabled: true
+    repository: free-autonomy-harness/fah-core
+    base_ref: main
+    head_ref: fix/premerge-skipped-jobs
+    pr: 338
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - scripts/premerge_gate.py
+      - tests/test_premerge_hardening_integration.py
+
+  fah-core-339:
+    # Verified head c0b9eec9199bcc6ac6a8a20204a181f8a7f33c9a; native test=success; live files == allowed_paths (1 path).
+    enabled: true
+    repository: free-autonomy-harness/fah-core
+    base_ref: main
+    head_ref: fix/runbook-links-after-docs-cutover
+    pr: 339
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - docs/operator-runbook.md
