@@ -145,6 +145,9 @@ jobs:
       # покрывает все репо организации, а хардкод-список ломал merger при
       # ренейме репо (инцидент 2026-12-19 12:22-12:30Z: oauth-worker-tool ->
       # dev-oauth). Frozen-периметр каналов остаётся в manual-dev-channels.yml.
+      # owner-approved 2026-12-19: installation -- граница безопасности;
+      # permission-набор не меняется; input `repositories` намеренно не передаётся
+      # ради rename-proof.
       - name: Admin App token
         id: app
         uses: actions/create-github-app-token@v2

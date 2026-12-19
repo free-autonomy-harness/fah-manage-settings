@@ -120,6 +120,9 @@ jobs:
       # репо ломал контур при ренейме (инцидент 2026-12-19 12:22-12:30Z).
       # Если установке App не хватает доступа на fah-verify, dispatch вернёт
       # 403/404 и мерджер отклонит PR (fail-closed) с комментарием.
+      # owner-approved 2026-12-19: installation -- граница безопасности;
+      # permission-набор не меняется; input `repositories` намеренно не передаётся
+      # ради rename-proof.
       - name: Admin App token
         id: app
         uses: actions/create-github-app-token@v2

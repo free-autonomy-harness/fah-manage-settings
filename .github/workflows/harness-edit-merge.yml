@@ -94,6 +94,9 @@ jobs:
       # Только owner, без `repositories`: хардкод-список репо ломал контур при
       # ренейме (инцидент 2026-12-19 12:22-12:30Z). Целевой репо по-прежнему
       # зафиксирован кодом: MERGE_REPO ниже и ALLOWED_REPOS в скрипте merger.
+      # owner-approved 2026-12-19: installation -- граница безопасности;
+      # permission-набор не меняется; input `repositories` намеренно не передаётся
+      # ради rename-proof.
       - name: Admin App token
         id: app
         uses: actions/create-github-app-token@v2
