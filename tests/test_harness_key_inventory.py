@@ -1,0 +1,313 @@
+"""A-37: динамический inventory ключей и слотов.
+
+Контракт:
+- inventory имён строится из фактически настроенных имён окружения
+  (``NVIDIA_API_KEY`` + ``_1.._16``, ``SUBQ_API_KEY`` + ``_2.._16``);
+- число слотов = сумма декларативных ``providers.<name>.limit`` из
+  ``fah.config.yml`` по живым ключам (не константа в коде);
+- значения ключей никогда не попадают в отчёт/вывод/ошибку;
+- пустой набор ключей сохраняет прежний коридор ``HARNESS_KEY_SLOTS``.
+"""
+from __future__ import annotations
+
+import contextlib
+import io
+import json
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import yaml
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+
+import harness_config as hc  # noqa: E402
+import key_inventory as ki  # noqa: E402
+
+CANONICAL = ROOT / "fah.config.yml"
+HARNESS = ROOT / "harness.yml"
+MARKER = "LEAKMARK-do-not-print"
+
+CONFIG_HEAD = "version: 1\nproviders:\n"
+
+
+def write_config(root: Path, body: str) -> Path:
+    path = root / "fah.config.yml"
+    path.write_text(body, encoding="utf-8")
+    return path
+
+
+class ConfigLoadTest(unittest.TestCase):
+    def test_canonical_config_declares_allowlist_and_limits(self) -> None:
+        data = yaml.safe_load(CANONICAL.read_text(encoding="utf-8"))
+        providers = data["providers"]
+        self.assertEqual(set(providers), {"nvidia", "subq"})
+        self.assertEqual(providers["nvidia"]["secret"], "NVIDIA_API_KEY")
+        self.assertEqual(providers["nvidia"]["numbered"], {"from": 1, "to": 16})
+        self.assertEqual(providers["nvidia"]["limit"], 1)
+        self.assertEqual(providers["subq"]["secret"], "SUBQ_API_KEY")
+        self.assertEqual(providers["subq"]["numbered"], {"from": 2, "to": 16})
+        self.assertEqual(providers["subq"]["limit"], 5)
+        # В конфиге только имена/числа: полей со значениями секретов нет.
+        text = json.dumps(data).lower()
+        for forbidden in ("token", "value", "password"):
+            self.assertNotIn(forbidden, text)
+
+    def test_canonical_providers_load(self) -> None:
+        providers = {provider.name: provider for provider in ki.load_providers(CANONICAL)}
+        self.assertEqual(providers["nvidia"].candidates()[0], "NVIDIA_API_KEY")
+        self.assertEqual(providers["nvidia"].candidates()[-1], "NVIDIA_API_KEY_16")
+        self.assertEqual(providers["subq"].candidates()[0], "SUBQ_API_KEY")
+        self.assertNotIn("SUBQ_API_KEY_1", providers["subq"].candidates())
+        self.assertEqual(providers["subq"].candidates()[-1], "SUBQ_API_KEY_16")
+
+    def test_harness_yml_parses(self) -> None:
+        data = yaml.safe_load(HARNESS.read_text(encoding="utf-8"))
+        self.assertEqual(data["version"], "1")
+        self.assertIn("repos", data)
+
+    def test_harness_yml_keeps_key_slots_until_dispatch_is_dynamic(self) -> None:
+        # fah-core#329 ещё не смержена: dispatch читает vars.HARNESS_KEY_SLOTS,
+        # поэтому переменная остаётся управляемой, пока inventory не подключён.
+        data = yaml.safe_load(HARNESS.read_text(encoding="utf-8"))
+        entry = (data.get("variables") or {})["HARNESS_KEY_SLOTS"]
+        self.assertEqual(
+            entry, {"value": "1", "scope": "repo", "repos": ["work"]}
+        )
+
+    def test_harness_yml_does_not_duplicate_numbered_inventory(self) -> None:
+        data = yaml.safe_load(HARNESS.read_text(encoding="utf-8"))
+        secrets = (data.get("impure") or {}).get("secrets") or []
+        numbered = {f"NVIDIA_API_KEY_{n}" for n in range(2, 17)}
+        self.assertEqual(
+            [
+                name
+                for name in secrets
+                if name.startswith("SUBQ_API_KEY") or name in numbered
+            ],
+            [],
+        )
+
+    def test_harness_yml_still_valid(self) -> None:
+        loaded = hc.load_strict(HARNESS.read_bytes())
+        config = hc.validate_config(
+            loaded.data, runtime_owner="free-autonomy-harness", marks=loaded.marks
+        )
+        self.assertIn("HARNESS_MANAGE_REPO", config.variables)
+        self.assertTrue(config.impure.manual_actions)
+
+
+class ConfigErrorTest(unittest.TestCase):
+    def assert_error(self, body: str, *needles: str, marker: str = "") -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = write_config(Path(tmp), body)
+            with self.assertRaises(ki.KeyInventoryError) as ctx:
+                ki.load_providers(path)
+        message = str(ctx.exception)
+        for needle in needles:
+            self.assertIn(needle, message)
+        if marker:
+            self.assertNotIn(marker, message)
+
+    def test_missing_limit(self) -> None:
+        self.assert_error(
+            CONFIG_HEAD
+            + "  nvidia:\n    secret: NVIDIA_API_KEY\n"
+            "    numbered: {from: 1, to: 16}\n",
+            "providers.nvidia.limit",
+        )
+
+    def test_limit_zero(self) -> None:
+        self.assert_error(
+            CONFIG_HEAD
+            + "  nvidia:\n    secret: NVIDIA_API_KEY\n"
+            "    numbered: {from: 1, to: 1}\n    limit: 0\n",
+            "providers.nvidia.limit",
+        )
+
+    def test_limit_value_is_never_echoed(self) -> None:
+        self.assert_error(
+            CONFIG_HEAD
+            + f"  nvidia:\n    secret: NVIDIA_API_KEY\n"
+            f"    numbered: {{from: 1, to: 1}}\n    limit: {MARKER}\n",
+            "providers.nvidia.limit",
+            marker=MARKER,
+        )
+
+    def test_reversed_range(self) -> None:
+        self.assert_error(
+            CONFIG_HEAD
+            + "  nvidia:\n    secret: NVIDIA_API_KEY\n"
+            "    numbered: {from: 3, to: 2}\n    limit: 1\n",
+            "from must be <= to",
+        )
+
+    def test_bad_secret_name(self) -> None:
+        self.assert_error(
+            CONFIG_HEAD
+            + "  nvidia:\n    secret: nvidia_api_key\n"
+            "    numbered: {from: 1, to: 1}\n    limit: 1\n",
+            "providers.nvidia.secret",
+        )
+
+    def test_duplicate_base_name(self) -> None:
+        self.assert_error(
+            CONFIG_HEAD
+            + "  a:\n    secret: NVIDIA_API_KEY\n    numbered: {from: 1, to: 1}\n    limit: 1\n"
+            "  b:\n    secret: NVIDIA_API_KEY\n    numbered: {from: 2, to: 2}\n    limit: 1\n",
+            "duplicate base name",
+        )
+
+    def test_unknown_provider_key(self) -> None:
+        self.assert_error(
+            CONFIG_HEAD
+            + "  nvidia:\n    secret: NVIDIA_API_KEY\n"
+            "    numbered: {from: 1, to: 1}\n    limit: 1\n    queue: issue\n",
+            "unknown key",
+        )
+
+    def test_unknown_top_level_key(self) -> None:
+        self.assert_error("version: 1\nproviders: {}\nkeys: []\n", "unknown top-level key")
+
+
+class InventoryTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.providers = ki.load_providers(CANONICAL)
+
+    @staticmethod
+    def provider(inventory: ki.KeyInventory, name: str) -> ki.ProviderInventory:
+        return next(item for item in inventory.providers if item.name == name)
+
+    def test_sees_base_and_numbered_keys(self) -> None:
+        inventory = ki.discover(
+            self.providers,
+            {
+                "NVIDIA_API_KEY": "v-base",
+                "NVIDIA_API_KEY_2": "v2",
+                "NVIDIA_API_KEY_3": "v3",
+            },
+        )
+        self.assertEqual(
+            self.provider(inventory, "nvidia").keys,
+            ("NVIDIA_API_KEY", "NVIDIA_API_KEY_2", "NVIDIA_API_KEY_3"),
+        )
+        self.assertEqual(
+            inventory.keys,
+            ("NVIDIA_API_KEY", "NVIDIA_API_KEY_2", "NVIDIA_API_KEY_3"),
+        )
+        self.assertEqual(inventory.slots, 3)
+        self.assertEqual(inventory.source, "inventory")
+
+    def test_limits_come_from_config(self) -> None:
+        inventory = ki.discover(
+            self.providers, {"NVIDIA_API_KEY": "n", "SUBQ_API_KEY": "s"}
+        )
+        self.assertEqual(self.provider(inventory, "nvidia").slots, 1)
+        self.assertEqual(self.provider(inventory, "subq").slots, 5)
+        self.assertEqual(inventory.slots, 6)
+
+    def test_custom_limit_is_not_hardcoded(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = write_config(
+                Path(tmp),
+                CONFIG_HEAD
+                + "  nvidia:\n    secret: NVIDIA_API_KEY\n"
+                "    numbered: {from: 1, to: 2}\n    limit: 7\n",
+            )
+            providers = ki.load_providers(path)
+        inventory = ki.discover(
+            providers, {"NVIDIA_API_KEY": "a", "NVIDIA_API_KEY_2": "b"}
+        )
+        self.assertEqual(inventory.slots, 14)
+
+    def test_subq_numbering_starts_at_two(self) -> None:
+        inventory = ki.discover(
+            self.providers,
+            {
+                "SUBQ_API_KEY": "s",
+                "SUBQ_API_KEY_1": "outside-allowlist",
+                "SUBQ_API_KEY_2": "s2",
+            },
+        )
+        self.assertEqual(
+            self.provider(inventory, "subq").keys,
+            ("SUBQ_API_KEY", "SUBQ_API_KEY_2"),
+        )
+        self.assertEqual(inventory.slots, 10)
+
+    def test_garbage_and_out_of_range_names_ignored(self) -> None:
+        inventory = ki.discover(
+            self.providers,
+            {
+                "NVIDIA_API_KEY_0": "x",
+                "NVIDIA_API_KEY_17": "x",
+                "NVIDIA_API_KEY_01": "x",
+                "NVIDIA_API_KEY_X": "x",
+                "nvidia_api_key_2": "x",
+            },
+        )
+        self.assertEqual(inventory.keys, ())
+        self.assertEqual(inventory.source, "legacy")
+
+    def test_blank_values_are_not_keys(self) -> None:
+        inventory = ki.discover(
+            self.providers, {"NVIDIA_API_KEY": "   ", "SUBQ_API_KEY": ""}
+        )
+        self.assertEqual(inventory.keys, ())
+        self.assertEqual(inventory.slots, 1)
+
+    def test_empty_set_keeps_previous_corridor(self) -> None:
+        self.assertEqual(ki.discover(self.providers, {}).slots, 1)
+        self.assertEqual(
+            ki.discover(self.providers, {"HARNESS_KEY_SLOTS": "4"}).slots, 4
+        )
+        self.assertEqual(
+            ki.discover(self.providers, {"HARNESS_KEY_SLOTS": "0"}).slots, 1
+        )
+        self.assertEqual(
+            ki.discover(self.providers, {"HARNESS_KEY_SLOTS": "junk"}).slots, 1
+        )
+        self.assertEqual(ki.discover(self.providers, {}).source, "legacy")
+
+    def test_missing_key_is_not_replaced_by_another(self) -> None:
+        inventory = ki.discover(self.providers, {"SUBQ_API_KEY_2": "s"})
+        self.assertEqual(self.provider(inventory, "nvidia").keys, ())
+        self.assertEqual(inventory.keys, ("SUBQ_API_KEY_2",))
+
+    def test_no_values_in_report_or_human_output(self) -> None:
+        inventory = ki.discover(
+            self.providers,
+            {"NVIDIA_API_KEY": MARKER + "-nvidia", "SUBQ_API_KEY_2": MARKER + "-subq"},
+        )
+        text = json.dumps(ki.report(inventory)) + ki.format_human(inventory)
+        self.assertNotIn(MARKER, text)
+        self.assertIn("NVIDIA_API_KEY", text)
+        self.assertIn("SUBQ_API_KEY_2", text)
+
+    def test_cli_json_is_value_free(self) -> None:
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, {"NVIDIA_API_KEY": MARKER}, clear=False):
+            with contextlib.redirect_stdout(out):
+                code = ki.main(["--config", str(CANONICAL), "--json"])
+        self.assertEqual(code, 0)
+        rendered = out.getvalue()
+        self.assertNotIn(MARKER, rendered)
+        payload = json.loads(rendered)
+        self.assertIn("NVIDIA_API_KEY", payload["keys"])
+        self.assertEqual(payload["source"], "inventory")
+        self.assertGreaterEqual(payload["slots"], 1)
+
+    def test_cli_missing_config_fails_cleanly(self) -> None:
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            code = ki.main(["--config", "/nonexistent/fah.config.yml"])
+        self.assertEqual(code, 1)
+        self.assertIn("fah.config.yml", err.getvalue())
+
+
+if __name__ == "__main__":
+    unittest.main()

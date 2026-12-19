@@ -21,6 +21,8 @@ import urllib.parse
 from pathlib import Path
 from unittest import mock
 
+import yaml
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
@@ -1363,6 +1365,90 @@ class DriftReportTest(unittest.TestCase):
         ] = lambda api: (_ for _ in ()).throw(GitHubError(403, "forbidden", "comments"))
         self.assertFalse(
             reconcile.publish_report(fake, self.DEST, self._payload())
+        )
+
+
+# ---------------------------------------------------------------------------
+# Интеграция canonical harness.yml: dynamic key inventory
+# ---------------------------------------------------------------------------
+
+CANONICAL_HARNESS = ROOT / "harness.yml"
+CANONICAL_REPOS = ("fah-core", "fah-work", "fah-verify", "fah-manage-settings")
+
+
+class CanonicalHarnessInventoryTest(unittest.TestCase):
+    """HARNESS_KEY_SLOTS управляется, impure.secrets не удаляются молча.
+
+    fah-core#329 ещё не смержена: dispatch читает vars.HARNESS_KEY_SLOTS,
+    поэтому canonical harness.yml держит переменную. Fixture без неё
+    фиксирует прежнее поведение reconcile: UNMANAGED noop, без DELETE.
+    Reconcile никогда не читает secrets API, поэтому удаление записи из
+    impure.secrets не может ничего удалить.
+    """
+
+    def setUp(self) -> None:
+        self.fake = FakeGitHub(owner=OWNER)
+        for repo in CANONICAL_REPOS:
+            self.fake.add_repo(repo)
+        self.text = CANONICAL_HARNESS.read_text(encoding="utf-8")
+
+    def without(self, section: str, name: str) -> str:
+        data = yaml.safe_load(self.text)
+        if section == "variables":
+            del data["variables"][name]
+        else:
+            data[section].pop(name, None)
+        return yaml.safe_dump(data, sort_keys=False)
+
+    def secrets_calls(self) -> list[tuple[str, str, object]]:
+        return [call for call in self.fake.calls if "/secrets" in call[1]]
+
+    def test_key_slots_is_managed_and_published(self) -> None:
+        _rec, plan = run_reconcile(self.text, self.fake, "plan")
+        self.assertEqual(_klass(plan, "HARNESS_KEY_SLOTS"), ["DRIFT"])
+        _rec, result = run_reconcile(self.text, self.fake, "apply")
+        self.assertEqual(
+            self.fake.repos["fah-work"]["variables"]["HARNESS_KEY_SLOTS"]["value"],
+            "1",
+        )
+        self.assertEqual(_klass(result, "HARNESS_KEY_SLOTS"), ["SKIP"])
+        self.assertEqual(self.secrets_calls(), [])
+
+    def test_removed_key_slots_is_unmanaged_noop_not_deleted(self) -> None:
+        self.fake.set_repo_variable("fah-work", "HARNESS_KEY_SLOTS", "4")
+        text = self.without("variables", "HARNESS_KEY_SLOTS")
+        _rec, result = run_reconcile(text, self.fake, "apply")
+        self.assertEqual(_klass(result, "HARNESS_KEY_SLOTS"), ["UNMANAGED"])
+        self.assertEqual(
+            self.fake.repos["fah-work"]["variables"]["HARNESS_KEY_SLOTS"]["value"],
+            "4",
+        )
+        self.assertEqual(
+            [
+                call
+                for call in self.fake.write_calls()
+                if "HARNESS_KEY_SLOTS" in str(call)
+            ],
+            [],
+        )
+
+    def test_impure_secrets_removal_never_touches_secrets(self) -> None:
+        self.fake.set_repo_variable("fah-work", "NVIDIA_API_KEY_1", "kept")
+        text = self.without("impure", "secrets")
+        _rec, result = run_reconcile(text, self.fake, "apply")
+        self.assertEqual(_klass(result, "NVIDIA_API_KEY_1"), ["UNMANAGED"])
+        self.assertEqual(
+            self.fake.repos["fah-work"]["variables"]["NVIDIA_API_KEY_1"]["value"],
+            "kept",
+        )
+        self.assertEqual(self.secrets_calls(), [])
+        self.assertEqual(
+            [
+                call
+                for call in self.fake.write_calls()
+                if "NVIDIA_API_KEY_1" in str(call)
+            ],
+            [],
         )
 
 
