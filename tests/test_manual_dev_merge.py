@@ -493,6 +493,7 @@ class ManifestTest(unittest.TestCase):
         # P28 обновляет fah-verify-12 (head dd6fac0e, 6 путей:
         # +tests/test_workflow_dispatch_ref_guards.py) + self-108
         # → ровно 76 enabled.
+        # P29 добавляет 2 канала волны 29 (fah-core-270/357) → ровно 78 enabled.
         self.assertEqual(
             {cid for cid, p in POLICIES.items() if p.enabled},
             {
@@ -616,12 +617,15 @@ class ManifestTest(unittest.TestCase):
                 "fah-manage-settings-106",
                 # self-108: this policy PR's self channel
                 "fah-manage-settings-108",
+                # P29 wave 29
+                "fah-core-270",
+                "fah-core-357",
             },
         )
 
     def test_required_channels_and_frozen_policy_are_exact(self) -> None:
-        self.assertEqual(len(POLICIES), 350)
-        self.assertEqual(sum(1 for policy in POLICIES.values() if policy.enabled), 76)
+        self.assertEqual(len(POLICIES), 352)
+        self.assertEqual(sum(1 for policy in POLICIES.values() if policy.enabled), 78)
         self.assertEqual(
             set(POLICIES),
             {
@@ -1008,6 +1012,9 @@ class ManifestTest(unittest.TestCase):
                 "fah-manage-settings-106",
                 # self-108: this policy PR's self channel
                 "fah-manage-settings-108",
+                # P29 wave 29
+                "fah-core-270",
+                "fah-core-357",
             },
         )
         # P4 cleanup: merged-enabled channels are audit records now.

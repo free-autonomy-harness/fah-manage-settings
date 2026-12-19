@@ -6218,3 +6218,45 @@ channels:
     allowed_paths:
       - manual-dev-channels.yml
       - tests/test_manual_dev_merge.py
+
+  # Policy wave 29: live open PR queue. Every entry below was re-read from
+  # the live pulls API, pulls/N/files and check-runs on the exact head SHA at
+  # policy time (2026-12-19): PR is open, base is main, repository+PR and
+  # repository+head_ref are unique against all channels above, the native
+  # check-runs on the head SHA are success, and allowed_paths is the exact
+  # pulls/N/files set (alphabetical).
+  # fah-shell#39 is not repeated here: its fah-shell-39 channel already exists
+  # above (same head_ref fix/dispatch-ref-guards, same 3 allowed paths,
+  # native [unit, parity]) and was re-verified at head
+  # 2bd9dfb4c247d53ff87da14e019c374e15fc1793.
+  # nyad#1 is excluded: free-autonomy-harness/nyad has no
+  # .github/workflows (404 on main and on the PR head), so it has no CI check
+  # name and native_checks [] is rejected by the loader.
+  fah-core-270:
+    # Verified head 1ae7e59bcadc4ec6ae8b1818dac8171fbc19b5dc; native test=success; live files == allowed_paths (1 path).
+    enabled: true
+    repository: free-autonomy-harness/fah-core
+    base_ref: main
+    head_ref: feat/giveup-labels
+    pr: 270
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - tests/test_safe_exit.py
+
+  fah-core-357:
+    # Verified head e7ece5cf9361d1c600fe59fea3e1289a29bfe344; native test=success; live files == allowed_paths (4 paths).
+    enabled: true
+    repository: free-autonomy-harness/fah-core
+    base_ref: main
+    head_ref: fix/dev-oauth-target-refs
+    pr: 357
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - docs/CAPABILITIES.md
+      - targets/oauth-worker-tool.yml
+      - tests/test_common.py
+      - tests/test_targets.py
