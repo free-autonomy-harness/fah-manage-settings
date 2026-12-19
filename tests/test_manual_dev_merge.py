@@ -467,6 +467,10 @@ class ManifestTest(unittest.TestCase):
         # fah-core-318/193/271/309/297, fah-manage-settings-78/81/83,
         # fah-shell-33 closed) и добавляет 12 каналов волны 16 + self-89
         # → ровно 56 enabled.
+        # P17 выключает 5 merged-каналов (fah-verify-21, fah-work-52,
+        # fah-manage-settings-84/87/89) и добавляет 3 канала волны 17
+        # (fah-core-335, fah-work-56, fah-shell-38); + self-91 из main
+        # + self-90 → ровно 56 enabled.
         self.assertEqual(
             {cid for cid, p in POLICIES.items() if p.enabled},
             {
@@ -499,9 +503,9 @@ class ManifestTest(unittest.TestCase):
                 "fah-verify-24",
                 "fah-manage-settings-77",
                 # self-79 выключен P14 (merged)
-                # 25 каналов P14 wave 14 (78/81/33/271/309 merged → P16)
+                # 25 каналов P14 wave 14 (78/81/33/271/309 merged → P16;
+                # fah-verify-21/fah-work-52 merged → P17)
                 "fah-verify-26",
-                "fah-verify-21",
                 "fah-verify-22",
                 "fah-work-43",
                 "fah-work-44",
@@ -509,7 +513,6 @@ class ManifestTest(unittest.TestCase):
                 "fah-work-47",
                 "fah-work-48",
                 "fah-work-51",
-                "fah-work-52",
                 "fah-manage-settings-58",
                 "fah-console-38",
                 "fah-console-41",
@@ -530,7 +533,7 @@ class ManifestTest(unittest.TestCase):
                 "fah-core-329",
                 "fah-shell-37",
                 "fah-verify-28",
-                # 12 каналов P16 wave 16
+                # 12 каналов P16 wave 16 (84/87/89 merged → P17 cleanup)
                 "fah-core-331",
                 "fah-work-55",
                 "fah-verify-29",
@@ -538,22 +541,25 @@ class ManifestTest(unittest.TestCase):
                 "fah-shell-39",
                 "fah-console-42",
                 "fah-core-334",
-                "fah-manage-settings-84",
                 "fah-manage-settings-86",
-                "fah-manage-settings-87",
                 "fah-manage-settings-88",
                 "fah-core-336",
                 # self-83 merged → P16 cleanup
-                # self-89: this policy PR's self channel
-                "fah-manage-settings-89",
+                # self-89: wave 16 self channel (disabled in P17), kept for audit
                 # self-91: this policy PR's self channel
                 "fah-manage-settings-91",
+                # 3 канала P17 wave 17
+                "fah-core-335",
+                "fah-work-56",
+                "fah-shell-38",
+                # self-90: this policy PR's self channel
+                "fah-manage-settings-90",
             },
         )
 
     def test_required_channels_and_frozen_policy_are_exact(self) -> None:
-        self.assertEqual(len(POLICIES), 311)
-        self.assertEqual(sum(1 for policy in POLICIES.values() if policy.enabled), 57)
+        self.assertEqual(len(POLICIES), 315)
+        self.assertEqual(sum(1 for policy in POLICIES.values() if policy.enabled), 56)
         self.assertEqual(
             set(POLICIES),
             {
@@ -879,10 +885,14 @@ class ManifestTest(unittest.TestCase):
                 "fah-manage-settings-88",
                 "fah-core-336",
                 "fah-manage-settings-91",
-                # self-89: this policy PR's self channel
+                # self-89: wave 16 self channel (disabled in P17), kept for audit
                 "fah-manage-settings-89",
-                # self-91: this policy PR's self channel
-                "fah-manage-settings-91",
+                # P17 wave 17
+                "fah-core-335",
+                "fah-work-56",
+                "fah-shell-38",
+                # self-90: this policy PR's self channel
+                "fah-manage-settings-90",
             },
         )
         # P4 cleanup: merged-enabled channels are audit records now.
