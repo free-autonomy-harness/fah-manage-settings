@@ -99,7 +99,6 @@ jobs:
       # artifacts; contents: read -- policy/PR files; pull-requests: read --
       # PR metadata; checks: read -- check-runs (meta-review); statuses:
       # read -- commit statuses (harness/verify, external/verify);
-      # administration: read -- branch protection (required contexts).
       # Без permission-* токен получал ВСЕ права установки на 9 репозиториев.
       - name: Admin App token
         id: app
@@ -114,7 +113,6 @@ jobs:
           permission-pull-requests: read
           permission-checks: read
           permission-statuses: read
-          permission-administration: read
 
       - name: Run merge train
         env:

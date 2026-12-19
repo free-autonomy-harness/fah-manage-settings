@@ -1767,7 +1767,7 @@ class WorkflowTest(unittest.TestCase):
                 "app-id", "private-key", "owner", "repositories",
                 "permission-actions", "permission-contents",
                 "permission-pull-requests", "permission-checks",
-                "permission-statuses", "permission-administration",
+                "permission-statuses",
             },
         )
         self.assertEqual(with_["permission-actions"], "write")
@@ -1776,7 +1776,6 @@ class WorkflowTest(unittest.TestCase):
             "permission-pull-requests",
             "permission-checks",
             "permission-statuses",
-            "permission-administration",
         ):
             self.assertEqual(with_[key], "read")
 
