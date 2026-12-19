@@ -66,7 +66,7 @@ NATIVE_CHECKS: dict[str, tuple[str, ...]] = {
     f"{OWNER}/fah-shell": ("unit", "parity"),
     f"{OWNER}/fah-docs": ("docs",),
     f"{OWNER}/fah-verify": ("test", "verify"),
-    f"{OWNER}/oauth-worker-tool": ("test",),
+    f"{OWNER}/dev-oauth": ("test",),
 }
 DEFAULT_REPOS: tuple[str, ...] = tuple(NATIVE_CHECKS)
 

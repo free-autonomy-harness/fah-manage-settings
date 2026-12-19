@@ -239,7 +239,7 @@ channels:
   oauth-worker-tool-1:
     # Disabled: PR merged/closed 1; kept for audit.
     enabled: false
-    repository: free-autonomy-harness/oauth-worker-tool
+    repository: free-autonomy-harness/dev-oauth
     base_ref: main
     head_ref: feat/server-oauth-worker
     pr: 1
@@ -258,7 +258,7 @@ channels:
   oauth-worker-tool-2:
     # Disabled: PR merged/closed 3; kept for audit.
     enabled: false
-    repository: free-autonomy-harness/oauth-worker-tool
+    repository: free-autonomy-harness/dev-oauth
     base_ref: main
     head_ref: feat/deploy-hardening-rebased
     pr: 3
@@ -1418,7 +1418,7 @@ channels:
 
   oauth-worker-tool-4:
     enabled: false
-    repository: free-autonomy-harness/oauth-worker-tool
+    repository: free-autonomy-harness/dev-oauth
     base_ref: main
     head_ref: chore/rename-fah-refs
     pr: 4
@@ -2116,7 +2116,7 @@ channels:
 
   oauth-worker-tool-5:
     enabled: false
-    repository: free-autonomy-harness/oauth-worker-tool
+    repository: free-autonomy-harness/dev-oauth
     base_ref: main
     head_ref: fix/allowed-origin-production
     pr: 5
@@ -2198,7 +2198,7 @@ channels:
   # the PR files set.
   oauth-worker-tool-6:
     enabled: false
-    repository: free-autonomy-harness/oauth-worker-tool
+    repository: free-autonomy-harness/dev-oauth
     base_ref: main
     head_ref: fix/exchange-input-hardening
     pr: 6
@@ -2541,7 +2541,7 @@ channels:
     # владелец обязан заменить проверенным перед деплоем (merge не блокирует,
     # deploy блокирует до замены).
     enabled: true
-    repository: free-autonomy-harness/oauth-worker-tool
+    repository: free-autonomy-harness/dev-oauth
     base_ref: main
     head_ref: feat/exchange-rate-limit
     pr: 7

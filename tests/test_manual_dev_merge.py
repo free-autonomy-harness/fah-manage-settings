@@ -1157,7 +1157,7 @@ class ManifestTest(unittest.TestCase):
         oauth = POLICIES["oauth-worker-tool-1"]
         self.assertFalse(oauth.enabled)
         self.assertEqual(
-            oauth.repository, "free-autonomy-harness/oauth-worker-tool"
+            oauth.repository, "free-autonomy-harness/dev-oauth"
         )
         self.assertEqual(oauth.base_ref, "main")
         self.assertEqual(oauth.head_ref, "feat/server-oauth-worker")
@@ -1180,7 +1180,7 @@ class ManifestTest(unittest.TestCase):
         oauth2 = POLICIES["oauth-worker-tool-2"]
         self.assertFalse(oauth2.enabled)
         self.assertEqual(
-            oauth2.repository, "free-autonomy-harness/oauth-worker-tool"
+            oauth2.repository, "free-autonomy-harness/dev-oauth"
         )
         self.assertEqual(oauth2.base_ref, "main")
         self.assertEqual(oauth2.head_ref, "feat/deploy-hardening-rebased")
@@ -2445,7 +2445,7 @@ class ManifestTest(unittest.TestCase):
         oauth4 = POLICIES["oauth-worker-tool-4"]
         self.assertFalse(oauth4.enabled)
         self.assertEqual(
-            oauth4.repository, "free-autonomy-harness/oauth-worker-tool"
+            oauth4.repository, "free-autonomy-harness/dev-oauth"
         )
         self.assertEqual(oauth4.base_ref, "main")
         self.assertEqual(oauth4.head_ref, "chore/rename-fah-refs")
@@ -3238,7 +3238,7 @@ class ManifestTest(unittest.TestCase):
 
         oauth5 = POLICIES["oauth-worker-tool-5"]
         self.assertFalse(oauth5.enabled)
-        self.assertEqual(oauth5.repository, "free-autonomy-harness/oauth-worker-tool")
+        self.assertEqual(oauth5.repository, "free-autonomy-harness/dev-oauth")
         self.assertEqual(oauth5.base_ref, "main")
         self.assertEqual(oauth5.head_ref, "fix/allowed-origin-production")
         self.assertEqual(oauth5.pr, 5)
@@ -3274,7 +3274,7 @@ class ManifestTest(unittest.TestCase):
 
         oauth6 = POLICIES["oauth-worker-tool-6"]
         self.assertFalse(oauth6.enabled)
-        self.assertEqual(oauth6.repository, "free-autonomy-harness/oauth-worker-tool")
+        self.assertEqual(oauth6.repository, "free-autonomy-harness/dev-oauth")
         self.assertEqual(oauth6.base_ref, "main")
         self.assertEqual(oauth6.head_ref, "fix/exchange-input-hardening")
         self.assertEqual(oauth6.pr, 6)
@@ -3683,7 +3683,7 @@ class ManifestTest(unittest.TestCase):
 
         oauth7 = POLICIES["oauth-worker-tool-7"]
         self.assertTrue(oauth7.enabled)
-        self.assertEqual(oauth7.repository, "free-autonomy-harness/oauth-worker-tool")
+        self.assertEqual(oauth7.repository, "free-autonomy-harness/dev-oauth")
         self.assertEqual(oauth7.base_ref, "main")
         self.assertEqual(oauth7.head_ref, "feat/exchange-rate-limit")
         self.assertEqual(oauth7.pr, 7)
@@ -6596,7 +6596,7 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(
             token["with"]["repositories"],
             "fah-core,fah-work,fah-console,fah-connection,fah-shell,fah-docs,"
-            "fah-verify,oauth-worker-tool,fah-manage-settings",
+            "fah-verify,dev-oauth,fah-manage-settings",
         )
         self.assertFalse(
             [

@@ -116,7 +116,7 @@ jobs:
           app-id: ${{ secrets.MANAGE_APP_ID }}
           private-key: ${{ secrets.MANAGE_APP_PRIVATE_KEY }}
           owner: ${{ github.repository_owner }}
-          repositories: fah-core,fah-work,fah-console,fah-connection,fah-shell,fah-docs,fah-verify,oauth-worker-tool,fah-manage-settings
+          repositories: fah-core,fah-work,fah-console,fah-connection,fah-shell,fah-docs,fah-verify,dev-oauth,fah-manage-settings
           permission-actions: write
 
       - name: Run merge train

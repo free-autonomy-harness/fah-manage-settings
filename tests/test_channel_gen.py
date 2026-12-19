@@ -25,7 +25,7 @@ from gh import GitHubError  # noqa: E402
 
 CORE = "free-autonomy-harness/fah-core"
 WORK = "free-autonomy-harness/fah-work"
-OAUTH = "free-autonomy-harness/oauth-worker-tool"
+OAUTH = "free-autonomy-harness/dev-oauth"
 
 
 class Paginated:
@@ -253,7 +253,7 @@ class ChannelIdTest(unittest.TestCase):
     def test_channel_id_from_repo_and_pr(self) -> None:
         self.assertEqual(cg.channel_id_for(CORE, 309), "core-309")
         self.assertEqual(cg.channel_id_for(WORK, 28), "fah-work-28")
-        self.assertEqual(cg.channel_id_for(OAUTH, 7), "oauth-worker-tool-7")
+        self.assertEqual(cg.channel_id_for(OAUTH, 7), "dev-oauth-7")
         # Свой же (repo, pr) не коллизия.
         self.assertEqual(
             cg.channel_id_for(CORE, 309, existing={"core-309": (CORE, 309)}),
