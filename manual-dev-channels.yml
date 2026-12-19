@@ -5098,8 +5098,8 @@ channels:
       - tests/test_subagent_monitor_subq.py
 
   fah-verify-12:
-    # Verified head 6ce266f3d6b0e5762d127e14f2b94dc7828ce194; native test+verify=success;
-    # live pulls/12/files == allowed_paths (18 paths).
+    # Verified head b520a66fb265913e9acbc492e99a2e8ebc75668a; native test+verify=success;
+    # live pulls/12/files == allowed_paths (19 paths).
     enabled: true
     repository: free-autonomy-harness/fah-verify
     base_ref: main
@@ -5124,13 +5124,14 @@ channels:
       - tests/test_immunity.py
       - tests/test_meta_review.py
       - tests/test_meta_review_workflow.py
+      - tests/test_nvidia_key.py
       - tests/test_profiles.py
       - tests/test_verify.py
       - tests/test_verify_workflow.py
 
   fah-core-269:
-    # Verified head e9bb044b626023d73866c75f750488c08e7c0058; native test=success;
-    # live pulls/269/files == allowed_paths (8 paths).
+    # Verified head a61e231526b38e409be67c1131b3fa6373f44f48; native test=success;
+    # live pulls/269/files == allowed_paths (9 paths).
     # Core rebase queue: re-check head/files before dispatch.
     enabled: true
     repository: free-autonomy-harness/fah-core
@@ -5149,6 +5150,7 @@ channels:
       - tests/test_flow.py
       - tests/test_idle_watchdog.py
       - tests/test_publish.py
+      - tests/test_safe_exit.py
 
   fah-core-271:
     # Verified head e12a5236a59d5801e180d671ab469406f178a67e; native test=success;
@@ -5204,8 +5206,8 @@ channels:
       - tests/test_manual_dev_merge.py
 
   fah-core-329:
-    # Verified head 4aaf5ec301575cc68f326ad35fef7271bad6a233; native test=success;
-    # live pulls/329/files == allowed_paths (3 paths).
+    # Verified head 001ec255b46c34e1e675c76e0ca83c23e6d441e9; native test=success;
+    # live pulls/329/files == allowed_paths (4 paths).
     enabled: true
     repository: free-autonomy-harness/fah-core
     base_ref: main
@@ -5216,6 +5218,7 @@ channels:
     issue_repo: null
     allowed_paths:
       - .github/workflows/dispatch.yml
+      - fah.config.yml
       - scripts/dispatch.py
       - tests/test_dispatch_slots.py
 
@@ -5471,7 +5474,7 @@ channels:
       - tests/test_manual_dev_merge.py
 
   fah-manage-settings-88:
-    # Verified head 008b57cf345342bd95f0a8911a346391da34a9c6; native test=success; live files == allowed_paths (5 paths).
+    # Verified head 56565f39583d6d56de73626a8ebc3bfd485066a0; native test=success; live files == allowed_paths (7 paths).
     enabled: true
     repository: free-autonomy-harness/fah-manage-settings
     base_ref: main
@@ -5485,7 +5488,9 @@ channels:
       - fah.config.yml
       - harness.yml
       - scripts/key_inventory.py
+      - tests/test_harness_config.py
       - tests/test_harness_key_inventory.py
+      - tests/test_reconcile.py
 
   fah-core-336:
     # Verified head f6fd44411405a8c1aafc47fd69afb5621b6c81fa; native test=success; live files == allowed_paths (2 paths).
