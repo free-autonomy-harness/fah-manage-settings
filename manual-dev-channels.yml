@@ -4707,7 +4707,8 @@ channels:
   fah-verify-21:
     # Verified head 6de5eb82177d2216c7470648503ed55bf10c2db6; native test+verify=success;
     # live pulls/21/files == allowed_paths (2 paths).
-    enabled: true
+    # Disabled: PR merged; kept for audit (wave 17 cleanup).
+    enabled: false
     repository: free-autonomy-harness/fah-verify
     base_ref: main
     head_ref: feat/t76-meta-capacity-budgets
@@ -4836,7 +4837,8 @@ channels:
   fah-work-52:
     # Verified head 91cb97e7c4086ed37bccdde46527b5c82311d4ef; native test=success;
     # live pulls/52/files == allowed_paths (3 paths).
-    enabled: true
+    # Disabled: PR merged; kept for audit (wave 17 cleanup).
+    enabled: false
     repository: free-autonomy-harness/fah-work
     base_ref: main
     head_ref: fix/testuser-no-tojson-secrets
@@ -5415,7 +5417,8 @@ channels:
 
   fah-manage-settings-84:
     # Verified head b0308cc28883cd5d3e23893c683d30a9dd948164; native test=success; live files == allowed_paths (5 paths).
-    enabled: true
+    # Disabled: PR merged; kept for audit (wave 17 cleanup).
+    enabled: false
     repository: free-autonomy-harness/fah-manage-settings
     base_ref: main
     head_ref: feat/per-repo-merger-lanes
@@ -5451,7 +5454,8 @@ channels:
 
   fah-manage-settings-87:
     # Verified head 98f95ebbf4be8849112ccae6718576cc8d0c6bd3; native test=success; live files == allowed_paths (5 paths).
-    enabled: true
+    # Disabled: PR merged; kept for audit (wave 17 cleanup).
+    enabled: false
     repository: free-autonomy-harness/fah-manage-settings
     base_ref: main
     head_ref: fix/reviewer-app-id-fail-closed
@@ -5499,7 +5503,8 @@ channels:
 
   fah-manage-settings-89:
     # Self-channel for PR #89 (wave 16); head advances with each push; re-GET before dispatch.
-    enabled: true
+    # Disabled: PR merged; kept for audit (wave 17 cleanup).
+    enabled: false
     repository: free-autonomy-harness/fah-manage-settings
     base_ref: main
     head_ref: chore/policy-wave16
@@ -5526,3 +5531,55 @@ channels:
       - manual-dev-channels.yml
       - tests/test_manual_dev_merge.py
       - tests/test_merge_train.py
+
+  # Policy wave 17: live open PR queue. Every entry below was re-read from
+  # the live pulls API, pulls/N/files and check-runs on the exact head SHA at
+  # policy time (2026-12-19): PR is open, base is main,
+  # repository+PR and repository+head_ref are unique against all channels
+  # above, the native check-runs on the head SHA are success, and
+  # allowed_paths is the exact pulls/N/files set (alphabetical).
+  # Excluded: fah-core#332 (stacked on open fah-core#329: include only after
+  # #329 merges and #332 is rebased/clean; its head still carries #329 files).
+  fah-core-335:
+    # Verified head 7fdd16f0dbf50be92423a5e9c95592c4da9248ba; native test=success; live files == allowed_paths (3 paths).
+    enabled: true
+    repository: free-autonomy-harness/fah-core
+    base_ref: main
+    head_ref: feat/subq-snap-decision-client
+    pr: 335
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - fah.config.yml
+      - scripts/decision_model.py
+      - tests/test_decision_model.py
+
+  fah-work-56:
+    # Verified head 61d3d7b3362c191dfb358e4b4c0cb88f3fdcd175; native test=success; live files == allowed_paths (2 paths).
+    enabled: true
+    repository: free-autonomy-harness/fah-work
+    base_ref: main
+    head_ref: feat/t111-key-selector-validation
+    pr: 56
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - scripts/key_slots.py
+      - tests/test_key_slots.py
+
+  fah-shell-38:
+    # Verified head 7fe98276906005b6ffc38aa1f9638127cfeab1dd; native unit=success, parity=success; live files == allowed_paths (3 paths).
+    enabled: true
+    repository: free-autonomy-harness/fah-shell
+    base_ref: main
+    head_ref: feat/ab-quality-deltas
+    pr: 38
+    native_checks: [unit, parity]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - scripts/ab_quality.py
+      - scripts/ab_report.py
+      - tests/test_ab_quality.py
