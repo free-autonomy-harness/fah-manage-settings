@@ -85,6 +85,10 @@ CHANNEL_ID_RE = re.compile(r"^[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?$")
 REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 REF_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$")
+# Lane merger'а уходит в concurrency group workflow, поэтому разрешены только
+# безопасные символы; значение обязано быть ровно каноническим repository
+# канала (alias-формы не должны создавать отдельную полосу).
+LANE_RE = re.compile(r"^[A-Za-z0-9._/-]+$")
 CHECK_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}$")
 
 IMMUNE_PATH_EXACT = frozenset({"manage-settings", "verify"})
@@ -179,6 +183,45 @@ def _validate_repo(raw: Any, *, field: str) -> str:
             f"{field}: repository должен принадлежать {OWNER}, got {value!r}"
         )
     return value
+
+
+def validate_lane(raw: Any, policy: ChannelPolicy) -> str:
+    """Fail-closed проверка lane: ровно канонический ``<owner>/<repo>``.
+
+    Один repository = одна последовательная полоса merger'а, а concurrency
+    group workflow строится из сырого ``inputs.lane``.  Поэтому lane не
+    нормализуется ни по регистру, ни по слэшам: ``Owner/Repo`` -- это уже
+    другая строка и, значит, другая полоса.  Принимается только точное
+    совпадение с ``policy.repository``; alias-формы (``owner//repo/``,
+    ``owner/repo/``, ``/owner/repo``) и любой отличающийся регистр
+    отклоняются.  Возвращается канонический ``policy.repository``.
+    """
+    if not isinstance(raw, str):
+        raise ManualDevMergeError(f"lane: ожидается строка owner/repo, got {raw!r}")
+    lane = raw
+    if not lane:
+        raise ManualDevMergeError(
+            "lane обязателен: передай канонический owner/repo канала "
+            "(пустой lane дал бы отдельную полосу 'default')"
+        )
+    if lane != lane.strip() or not LANE_RE.fullmatch(lane):
+        raise ManualDevMergeError(
+            f"lane {raw!r}: допустим только канонический owner/repo "
+            "без пробелов и посторонних символов"
+        )
+    parts = lane.split("/")
+    if len(parts) != 2 or not all(parts):
+        raise ManualDevMergeError(
+            f"lane {lane!r}: нужен ровно один слэш и непустые owner/repo "
+            "(alias-формы не создают отдельную полосу)"
+        )
+    if lane != policy.repository:
+        raise ManualDevMergeError(
+            f"lane {lane!r} не совпадает с repository канала "
+            f"{policy.repository!r}: нужно точное совпадение owner/repo "
+            "без нормализации регистра (одна полоса = один repository)"
+        )
+    return policy.repository
 
 
 def _validate_channel(channel_id: str, raw: Any) -> ChannelPolicy:
@@ -1103,8 +1146,12 @@ def merge_manual_dev_pr(
     pause_value: str | None,
     review_wait_seconds: float = DEFAULT_REVIEW_WAIT_SECONDS,
     poll_interval: float = DEFAULT_POLL_SECONDS,
+    lane: str = "",
 ) -> dict[str, Any]:
     """Выполнить полный fail-closed manual-channel merge."""
+    # Lane проверяется ДО любых GitHub-вызовов и мутаций: чужая полоса
+    # означала бы параллельный merge того же repository.
+    lane = validate_lane(lane, policy)
     if not policy.enabled:
         raise ManualDevMergeError(
             f"channel {policy.channel_id!r} disabled — merge запрещён"
@@ -1123,6 +1170,7 @@ def merge_manual_dev_pr(
         "channel_id": policy.channel_id,
         "repo": policy.repository,
         "pr": policy.pr,
+        "lane": lane,
         "expected_head_sha": expected_head_sha,
         "merged": False,
         "paused": False,
@@ -1367,12 +1415,18 @@ def main(argv: list[str] | None = None) -> int:
         default=DEFAULT_REVIEW_WAIT_SECONDS,
     )
     parser.add_argument("--poll-interval", type=float, default=DEFAULT_POLL_SECONDS)
+    parser.add_argument(
+        "--lane",
+        default="",
+        help="полоса merger'а: канонический owner/repo канала (обязателен)",
+    )
     parser.add_argument("--out", default="", help="JSON result path")
     args = parser.parse_args(argv)
 
     result: dict[str, Any] = {
         "mode": "manual-dev-merge",
         "channel_id": args.channel_id,
+        "lane": args.lane,
         "expected_head_sha": args.expected_head_sha,
         "merged": False,
         "paused": False,
@@ -1410,6 +1464,7 @@ def main(argv: list[str] | None = None) -> int:
             pause_value=args.pause_value,
             review_wait_seconds=args.review_wait_seconds,
             poll_interval=args.poll_interval,
+            lane=args.lane,
         )
     except ManualDevMergeError as exc:
         result["merged"] = False

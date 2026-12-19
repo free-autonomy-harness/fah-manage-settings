@@ -382,15 +382,17 @@ def merge(
     pause_value: str | None = "false",
     review_wait_seconds: float = 0.0,
 ) -> dict:
+    policy = policy or gh.policy
     return mdm.merge_manual_dev_pr(
         gh,
-        policy or gh.policy,
+        policy,
         expected_head_sha,
         reviewer_app_id=REVIEWER_APP_ID,
         manage_app_id=MANAGE_APP_ID,
         pause_value=pause_value,
         review_wait_seconds=review_wait_seconds,
         poll_interval=0.001,
+        lane=policy.repository,
     )
 
 
@@ -6088,6 +6090,97 @@ class ToctouTest(unittest.TestCase):
         self.assertEqual(gh.merge_calls, [])
 
 
+class LaneTest(unittest.TestCase):
+    """Один repository = одна полоса merger'а; чужая полоса -- fail-closed."""
+
+    def setUp(self) -> None:
+        self.policy = TEST_POLICY
+
+    def test_empty_lane_is_rejected(self) -> None:
+        # YAML-контракт workflow делает lane required, а merger дополнительно
+        # отклоняет пустой lane: иначе он попал бы в отдельную 'default'-полосу.
+        for lane in ("", "   "):
+            with self.subTest(lane=lane):
+                with self.assertRaises(mdm.ManualDevMergeError) as ctx:
+                    mdm.validate_lane(lane, self.policy)
+                self.assertIn("lane", str(ctx.exception))
+
+    def test_own_repository_lane_is_accepted(self) -> None:
+        self.assertEqual(
+            mdm.validate_lane(self.policy.repository, self.policy),
+            self.policy.repository,
+        )
+
+    def test_lane_returns_canonical_policy_repository(self) -> None:
+        # Concurrency group workflow строится из сырого inputs.lane, поэтому
+        # merger не нормализует регистр: канонический repository проходит
+        # как есть, а 'Owner/Repo' -- уже другая полоса и отклоняется.
+        self.assertEqual(
+            mdm.validate_lane(self.policy.repository, self.policy),
+            self.policy.repository,
+        )
+        with self.assertRaises(mdm.ManualDevMergeError):
+            mdm.validate_lane(self.policy.repository.upper(), self.policy)
+
+    def test_case_variant_lane_is_rejected(self) -> None:
+        owner, repo = self.policy.repository.split("/")
+        for lane in (
+            f"{owner.upper()}/{repo}",
+            f"{owner}/{repo.upper()}",
+            f"{owner.capitalize()}/{repo.capitalize()}",
+        ):
+            with self.subTest(lane=lane):
+                with self.assertRaises(mdm.ManualDevMergeError) as ctx:
+                    mdm.validate_lane(lane, self.policy)
+                self.assertIn("lane", str(ctx.exception))
+
+    def test_alias_forms_are_rejected(self) -> None:
+        owner, repo = self.policy.repository.split("/")
+        for lane in (
+            f"{owner}//{repo}/",
+            f"{owner}/{repo}/",
+            f"/{owner}/{repo}",
+            f"{owner}//{repo}",
+            f"{owner}/{repo}//",
+            f" {owner}/{repo}",
+        ):
+            with self.subTest(lane=lane):
+                with self.assertRaises(mdm.ManualDevMergeError) as ctx:
+                    mdm.validate_lane(lane, self.policy)
+                self.assertIn("lane", str(ctx.exception))
+
+    def test_foreign_repository_lane_is_rejected(self) -> None:
+        with self.assertRaises(mdm.ManualDevMergeError) as ctx:
+            mdm.validate_lane("free-autonomy-harness/fah-core", self.policy)
+        self.assertIn("не совпадает с repository", str(ctx.exception))
+
+    def test_special_characters_are_rejected(self) -> None:
+        for lane in (
+            "free-autonomy-harness/fah-shell lane",
+            "free-autonomy-harness/fah-shell;echo",
+            "free-autonomy-harness/fah-shell${{x}}",
+            "free-autonomy-harness/fah\nshell",
+        ):
+            with self.subTest(lane=lane):
+                with self.assertRaises(mdm.ManualDevMergeError):
+                    mdm.validate_lane(lane, self.policy)
+
+    def test_merge_rejects_foreign_lane_before_any_github_call(self) -> None:
+        gh = FakeGH(policy=self.policy)
+        with self.assertRaises(mdm.ManualDevMergeError):
+            mdm.merge_manual_dev_pr(
+                gh,
+                self.policy,
+                HEAD_SHA,
+                reviewer_app_id=REVIEWER_APP_ID,
+                manage_app_id=MANAGE_APP_ID,
+                pause_value="false",
+                lane="free-autonomy-harness/fah-core",
+            )
+        self.assertEqual(gh.dispatches, [])
+        self.assertEqual(gh.merge_calls, [])
+
+
 class MainTest(unittest.TestCase):
     def _single_channel_manifest(self, tmp: str, policy: mdm.ChannelPolicy) -> str:
         """Enabled one-channel manifest so main() wiring tests don't depend on
@@ -6154,10 +6247,63 @@ class MainTest(unittest.TestCase):
                     "--reviewer-app-id", str(REVIEWER_APP_ID),
                     "--manage-app-id", str(MANAGE_APP_ID),
                     "--pause-value", "false",
+                    "--lane", policy.repository,
                 ],
             )
         self.assertEqual(rc, 0)
         self.assertTrue(data and data["merged"])
+        self.assertEqual(data["lane"], policy.repository)
+
+    def test_main_missing_lane_is_rejected_before_mutations(self) -> None:
+        policy = _enabled_fixture(POLICIES["core-233"])
+        gh = FakeGH(
+            policy=policy,
+            files=list(policy.allowed_paths or ()),
+            native_runs=[native_run("test")],
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            rc, data = self._run(
+                gh,
+                [
+                    "--channel-id", "core-233",
+                    "--manifest", self._single_channel_manifest(tmp, policy),
+                    "--expected-head-sha", HEAD_SHA,
+                    "--reviewer-app-id", str(REVIEWER_APP_ID),
+                    "--manage-app-id", str(MANAGE_APP_ID),
+                    "--pause-value", "false",
+                ],
+            )
+        self.assertEqual(rc, 1)
+        self.assertFalse(data and data["merged"])
+        self.assertIn("lane", data["reason"])
+        self.assertEqual(gh.dispatches, [])
+        self.assertEqual(gh.merge_calls, [])
+
+    def test_main_foreign_lane_is_rejected_before_mutations(self) -> None:
+        policy = _enabled_fixture(POLICIES["core-233"])
+        gh = FakeGH(
+            policy=policy,
+            files=list(policy.allowed_paths or ()),
+            native_runs=[native_run("test")],
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            rc, data = self._run(
+                gh,
+                [
+                    "--channel-id", "core-233",
+                    "--manifest", self._single_channel_manifest(tmp, policy),
+                    "--expected-head-sha", HEAD_SHA,
+                    "--reviewer-app-id", str(REVIEWER_APP_ID),
+                    "--manage-app-id", str(MANAGE_APP_ID),
+                    "--pause-value", "false",
+                    "--lane", "free-autonomy-harness/fah-shell",
+                ],
+            )
+        self.assertEqual(rc, 1)
+        self.assertFalse(data and data["merged"])
+        self.assertIn("lane", data["reason"])
+        self.assertEqual(gh.dispatches, [])
+        self.assertEqual(gh.merge_calls, [])
 
     def test_main_rejects_non_exact_sha_with_whitespace(self) -> None:
         policy = _enabled_fixture(POLICIES["core-233"])
@@ -6175,6 +6321,7 @@ class MainTest(unittest.TestCase):
                     "--reviewer-app-id", str(REVIEWER_APP_ID),
                     "--manage-app-id", str(MANAGE_APP_ID),
                     "--pause-value", "false",
+                    "--lane", policy.repository,
                 ],
             )
         self.assertEqual(rc, 1)
@@ -6233,14 +6380,28 @@ class WorkflowTest(unittest.TestCase):
         steps = (doc.get("jobs") or {}).get("merge", {}).get("steps") or []
         return next(step for step in steps if step.get("name") == name)
 
-    def test_workflow_has_only_workflow_dispatch_and_two_inputs(self) -> None:
+    def test_workflow_has_only_workflow_dispatch_and_inputs(self) -> None:
         doc = self._doc()
         triggers = doc.get("on", doc.get(True))
         self.assertEqual(set(triggers), {"workflow_dispatch"})
         inputs = triggers["workflow_dispatch"]["inputs"]
-        self.assertEqual(set(inputs), {"channel_id", "expected_head_sha"})
+        self.assertEqual(set(inputs), {"channel_id", "expected_head_sha", "lane"})
         self.assertTrue(inputs["channel_id"]["required"])
         self.assertTrue(inputs["expected_head_sha"]["required"])
+        # Пустой lane невозможен на уровне GitHub: input required.
+        self.assertTrue(inputs["lane"]["required"])
+        self.assertEqual(inputs["lane"]["type"], "string")
+
+    def test_concurrency_is_one_group_per_repo_lane(self) -> None:
+        doc = self._doc()
+        # Один repository = одна полоса; разные repository параллельны.
+        # lane обязателен, fallback-группы 'default' нет.
+        self.assertEqual(
+            doc["concurrency"]["group"],
+            "manage-manual-dev-merge-${{ inputs.lane }}",
+        )
+        self.assertNotIn("default", doc["concurrency"]["group"])
+        self.assertIs(doc["concurrency"]["cancel-in-progress"], False)
 
     def test_merge_job_timeout_covers_review_retry_budget(self) -> None:
         doc = self._doc()
@@ -6374,8 +6535,10 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(
             step["env"]["EXPECTED_HEAD_SHA"], "${{ inputs.expected_head_sha }}"
         )
+        self.assertEqual(step["env"]["LANE"], "${{ inputs.lane }}")
         self.assertIn('--channel-id "$CHANNEL_ID"', step["run"])
         self.assertIn('--expected-head-sha "$EXPECTED_HEAD_SHA"', step["run"])
+        self.assertIn('--lane "$LANE"', step["run"])
         self.assertNotIn("${{ inputs.", step["run"])
 
     def test_workflow_has_no_force_or_automatic_trigger(self) -> None:

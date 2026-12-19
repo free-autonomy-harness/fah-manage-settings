@@ -6,6 +6,12 @@ name: manage / manual-dev-merge
 # policy лежит в manual-dev-channels.yml.
 #
 # Контур:
+#   0) lane: полоса merger'а, обязательна (input required: true).  Один
+#      repository = одна последовательная лента (concurrency group), разные
+#      repository идут параллельно.  lane обязан быть ровно каноническим
+#      owner/repo канала, регистр важен: 'Owner/Repo' -- другая строка и
+#      другая полоса.  alias-формы и пустой lane отклоняются merger'ом
+#      fail-closed, отдельной 'default' полосы нет;
 #   1) actor gate: запускать может только HARNESS_OPERATOR (человек) или
 #      trusted merger bot merge-train'а (App free-autonomy-harness-settings,
 #      actor "free-autonomy-harness-settings[bot]"); любой другой actor,
@@ -29,13 +35,25 @@ on:
         description: "exact 40-символьный head SHA PR"
         required: true
         type: string
+      lane:
+        description: "полоса merger'а: канонический owner/repo канала"
+        required: true
+        type: string
 
 permissions:
   contents: read
 
-# Никаких raw inputs в group: один merge за раз, без cancellation.
+# Полосы merger'а: один repository = одна последовательная лента, разные
+# repository идут параллельно.  lane обязателен и передаётся merge-train'ом
+# (= repository канала) или оператором; merger принимает только точный
+# канонический owner/repo (регистр важен) и отклоняет alias-формы и пустой
+# lane fail-closed, поэтому одна полоса = один repository и fallback-группы
+# 'default' нет.
+# Параллельные полосы делят installation rate limit App'а и review streams
+# (lease'ы разрешают гонку), а SubQ-ключ у всех один — ёмкость полос не
+# хардкодим, её задаёт внешняя конфигурация.
 concurrency:
-  group: manage-manual-dev-merge
+  group: manage-manual-dev-merge-${{ inputs.lane }}
   cancel-in-progress: false
 
 jobs:
@@ -114,6 +132,7 @@ jobs:
           GH_TOKEN: ${{ steps.app.outputs.token }}
           CHANNEL_ID: ${{ inputs.channel_id }}
           EXPECTED_HEAD_SHA: ${{ inputs.expected_head_sha }}
+          LANE: ${{ inputs.lane }}
           REVIEWER_APP_ID: ${{ secrets.REVIEWER_APP_ID }}
           MANAGE_APP_ID: ${{ secrets.MANAGE_APP_ID }}
           # Trusted pause source. Пустое значение не означает false: merger
@@ -124,6 +143,7 @@ jobs:
           python3 scripts/manual_dev_merge.py \
             --channel-id "$CHANNEL_ID" \
             --expected-head-sha "$EXPECTED_HEAD_SHA" \
+            --lane "$LANE" \
             --reviewer-app-id "$REVIEWER_APP_ID" \
             --manage-app-id "$MANAGE_APP_ID" \
             --pause-value "$PAUSE_VALUE" \
@@ -143,6 +163,7 @@ jobs:
           import sys
           r = json.load(open(sys.argv[1], encoding="utf-8"))
           print(f"- Channel: `{r.get('channel_id')}`")
+          print(f"- Lane: `{r.get('lane')}`")
           print(f"- PR: `{r.get('repo')}#{r.get('pr')}`")
           print(f"- Head SHA: `{r.get('head_sha') or r.get('expected_head_sha')}`")
           print(f"- merged: `{r.get('merged')}`")

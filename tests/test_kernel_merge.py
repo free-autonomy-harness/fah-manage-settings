@@ -1223,6 +1223,17 @@ class KernelMergeWorkflowTest(unittest.TestCase):
             token["with"]["private-key"], "${{ secrets.MANAGE_APP_PRIVATE_KEY }}"
         )
 
+    def test_kernel_merge_never_dispatches_manual_dev_merger(self) -> None:
+        # kernel-merge делает только repository_dispatch meta-review в
+        # fah-verify; merger manual-dev-merge он не запускает, поэтому lane
+        # здесь не передаётся и не нужен.
+        source = (ROOT / "scripts" / "kernel_merge.py").read_text(encoding="utf-8")
+        self.assertNotIn("manual-dev-merge", source)
+        self.assertNotIn("manual_dev_merge", source)
+        self.assertNotIn(
+            "manual-dev-merge", KERNEL_WORKFLOW.read_text(encoding="utf-8")
+        )
+
 
 class MiscTest(unittest.TestCase):
     def test_already_merged_short_circuits(self) -> None:
