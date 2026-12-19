@@ -53,8 +53,11 @@ pending. Параллельные dispatch'и одного repository бессм
     (``HARNESS_OPERATOR`` или trusted bot ``MERGER_BOT_ACTOR``), иначе apply
     отказывается до dispatch'а;
 11. непосредственно перед POST PR перечитывается: head SHA обязан совпасть с
-    решением, а для self-канала policy-запись ветки -- с frozen main-записью
-    (merger на ветке читал бы другую policy); расхождение -> skip.
+    решением; для self-канала policy-запись ветки на exact head SHA сверяется
+    с frozen main-записью по всем полям, а channel_id обязан уже существовать
+    в main -- merger всегда диспатчится из main, поэтому новый self-канал
+    (есть только в ветке) пропускается до trusted-merger policy_ref-механизма
+    (fah-manage-settings#86); расхождение -> skip.
 
 Никаких direct merge/force/самодельных check-run'ов: мутирующие операции --
 ``POST .../manual-dev-merge.yml/dispatches`` и (только когда required
@@ -126,10 +129,13 @@ DEFAULT_RUN_HISTORY = 30
 DEFAULT_WAIT_TIMEOUT = 1800.0
 DEFAULT_POLL_INTERVAL = 15.0
 
-# Default branch ref, с которого разрешён ручной workflow_dispatch. Dispatch с
-# любой другой ветки/tag исполняет workflow и скрипт из этого ref'а с секретами
-# и App-токеном, поэтому такой запуск запрещён (см. enforce_dispatch_ref).
-DEFAULT_BRANCH_REF = "refs/heads/main"
+# Default branch: единственный ref, с которого разрешён ручной
+# workflow_dispatch train'а, и единственный ref для dispatch'а merger'а.
+# Dispatch с любой другой ветки/tag исполняет workflow и скрипт из этого ref'а
+# с секретами и App-токеном, поэтому такой запуск запрещён
+# (см. enforce_dispatch_ref и dispatch_ref).
+DEFAULT_BRANCH = "main"
+DEFAULT_BRANCH_REF = f"refs/heads/{DEFAULT_BRANCH}"
 
 
 class MergeTrainError(RuntimeError):
@@ -153,15 +159,19 @@ def is_self_channel(policy: mdm.ChannelPolicy) -> bool:
 
 
 def dispatch_ref(policy: mdm.ChannelPolicy) -> str:
-    """Ref для workflow_dispatch.
+    """Ref для workflow_dispatch merger'а: ВСЕГДА default branch (main).
 
-    Обычный канал: workflow и policy читаются из base-ветки (main). Self-канал
-    policy-PR: новый канал существует только в ветке самого PR, поэтому
-    dispatch идёт в ``head_ref`` -- иначе merger не увидит channel_id.
+    Dispatch с ветки PR исполнял бы workflow-файл и checkout этой ветки с
+    секретами и App-токеном: ветка могла подменить шаги и забрать приватный
+    ключ App'а или выполнить произвольную мутацию. Поэтому branch-ref не
+    используется ни для одного канала, включая self-канал policy-PR.
+
+    Merger читает policy из main. Self-канал, которого в main ещё нет, не
+    диспатчится вовсе (см. ``self_channel_policy_drift``): провести его
+    запись в trusted merger сможет только policy_ref-механизм
+    (fah-manage-settings#86).
     """
-    if is_self_channel(policy):
-        return policy.head_ref
-    return policy.base_ref
+    return DEFAULT_BRANCH
 
 
 def operator_gate_compatible(operator: str, dispatch_actor: str) -> bool:
@@ -189,16 +199,16 @@ def operator_gate_compatible(operator: str, dispatch_actor: str) -> bool:
 
 
 # ---------------------------------------------------------------- TOCTOU
-def _branch_policy_entry(
-    gh: Any, policy: mdm.ChannelPolicy, head_sha: str
-) -> mdm.ChannelPolicy:
-    """Policy-запись канала из ветки PR на exact head SHA.
+def _policy_entry(
+    gh: Any, policy: mdm.ChannelPolicy, ref: str
+) -> mdm.ChannelPolicy | None:
+    """Policy-запись канала из документа по ``ref``; None = канала там нет.
 
-    Merger для self-канала запускается из ``head_ref`` и читает policy (и
-    scripts) именно оттуда, поэтому перед dispatch надо убедиться, что запись
-    не отличается от frozen main-записи.
+    ``ref`` -- exact commit SHA или имя ветки: для ветки PR читается exact head
+    SHA (не подвижный head_ref), для main -- сам main. Документ -- только
+    данные: YAML парсится strict-валидатором канала и никогда не исполняется.
     """
-    quoted = urllib.parse.quote(head_sha, safe="")
+    quoted = urllib.parse.quote(ref, safe="")
     data = gh.get(
         f"/repos/{policy.repository}/contents/{POLICY_FILE}?ref={quoted}"
     )
@@ -221,14 +231,12 @@ def _branch_policy_entry(
     try:
         doc = yaml.safe_load(raw)
     except yaml.YAMLError as exc:
-        raise MergeTrainError(f"policy ветки не YAML: {exc}") from exc
+        raise MergeTrainError(f"policy не YAML: {exc}") from exc
     if not isinstance(doc, dict) or not isinstance(doc.get("channels"), dict):
-        raise MergeTrainError("policy ветки не содержит channels mapping")
+        raise MergeTrainError("policy не содержит channels mapping")
     entry = doc["channels"].get(policy.channel_id)
     if entry is None:
-        raise MergeTrainError(
-            f"канал {policy.channel_id!r} отсутствует в policy ветки"
-        )
+        return None
     return mdm._validate_channel(policy.channel_id, entry)
 
 
@@ -248,16 +256,34 @@ _POLICY_COMPARED_FIELDS = (
 def self_channel_policy_drift(
     gh: Any, policy: mdm.ChannelPolicy, head_sha: str
 ) -> str:
-    """Сверить policy-запись ветки с main-записью; пустая строка = совпало.
+    """Проверить self-канал перед dispatch'ем; пустая строка = можно.
 
-    Расхождение (в т.ч. расширенный allowed_paths, ослабленные native checks
-    или другой PR/head_ref) означает, что merger на ветке работал бы по другой
-    policy, чем frozen main-запись -- такой PR автоматически не мержим.
+    Merger всегда диспатчится из main (``dispatch_ref``), поэтому self-канал
+    безопасен только если его ``channel_id`` уже существует в policy main:
+    запись ветки на exact head SHA обязана совпасть с frozen main-записью по
+    всем полям (расширенный allowed_paths, ослабленные native checks, другой
+    PR/head_ref -- отказ). НОВЫЙ self-канал (есть только в ветке) не
+    диспатчится: merger из main его не увидит, а branch-ref попытка запрещена;
+    его проведёт trusted-merger policy_ref-механизм (fah-manage-settings#86).
     """
     try:
-        branch = _branch_policy_entry(gh, policy, head_sha)
+        branch = _policy_entry(gh, policy, head_sha)
     except (GitHubError, MergeTrainError, mdm.ManualDevMergeError) as exc:
         return f"self-channel: policy ветки не читается -- dispatch отменён: {exc}"
+    if branch is None:
+        return (
+            f"self-channel: канал {policy.channel_id!r} отсутствует в policy "
+            "ветки -- dispatch отменён"
+        )
+    try:
+        main_entry = _policy_entry(gh, policy, DEFAULT_BRANCH)
+    except (GitHubError, MergeTrainError, mdm.ManualDevMergeError) as exc:
+        return f"self-channel: policy main не читается -- dispatch отменён: {exc}"
+    if main_entry is None:
+        return (
+            "self-channel not in main yet; needs trusted-merger policy_ref "
+            "(fah-manage-settings#86)"
+        )
     problems = []
     for name in _POLICY_COMPARED_FIELDS:
         main_value = getattr(policy, name)
@@ -266,8 +292,8 @@ def self_channel_policy_drift(
             problems.append(f"{name} main={main_value!r} branch={branch_value!r}")
     if problems:
         return (
-            "self-channel policy drift: merger читал бы policy ветки, "
-            "отличную от main-записи -- dispatch отменён: " + "; ".join(problems)
+            "self-channel policy drift: merger читал бы policy, отличную от "
+            "main-записи -- dispatch отменён: " + "; ".join(problems)
         )
     return ""
 

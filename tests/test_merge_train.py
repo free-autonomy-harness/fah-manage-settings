@@ -543,7 +543,7 @@ class DispatchTest(MergeTrainTestCase):
         with self.assertRaises(mt.MergeTrainError):
             mt.resolve_mode(event_name="schedule", dry_run=True, apply=True)
 
-    def test_self_channel_dispatches_to_pr_branch(self) -> None:
+    def test_self_channel_dispatches_from_main(self) -> None:
         policy = channel(
             "manage-self",
             repository=MANAGE_REPO,
@@ -563,18 +563,48 @@ class DispatchTest(MergeTrainTestCase):
         code, _, stderr = self.run_cli(self.base_argv(manifest) + ["--apply"])
         self.assertEqual(code, 0, stderr)
         self.assertEqual(len(self.gh.posts), 1)
-        self.assertEqual(self.gh.posts[0][1]["ref"], "feat/policy-wave")
-        # Полоса = repository канала, а не head_ref: self-канал читает policy
-        # с ветки PR, но merger всё равно сериализуется по repository.
+        # Merger никогда не диспатчится с ветки PR: workflow исполнялся бы из
+        # ветки с секретами и App-токеном.
+        self.assertEqual(self.gh.posts[0][1]["ref"], "main")
+        # Полоса = repository канала, а не head_ref.
         self.assertEqual(self.gh.posts[0][1]["inputs"]["lane"], MANAGE_REPO)
-        # Policy ветки читается на exact head SHA, а не на подвижный head_ref.
+        # Policy ветки читается на exact head SHA, main -- для existence check.
         contents_gets = [
             path
             for path in self.gh.gets
             if "/contents/manual-dev-channels.yml" in path
         ]
         self.assertTrue(contents_gets)
-        self.assertIn(f"ref={HEAD_SHA}", contents_gets[-1])
+        self.assertIn(f"ref={HEAD_SHA}", contents_gets[0])
+        self.assertIn("ref=main", contents_gets[-1])
+
+    def test_new_self_channel_waits_for_policy_ref(self) -> None:
+        # Канал есть только в ветке PR: merger из main его не увидит, а
+        # branch-ref dispatch запрещён. Ждём policy_ref-механизм (#86).
+        policy = channel(
+            "manage-self",
+            repository=MANAGE_REPO,
+            pr=7,
+            head_ref="feat/policy-wave",
+            allowed_paths=("manual-dev-channels.yml",),
+        )
+        self.setup_channel(policy, file_names=["manual-dev-channels.yml"])
+
+        def contents(path: str) -> dict:
+            if "ref=main" in path:
+                return contents_payload(policy_document())
+            return contents_payload(policy_document(policy))
+
+        self.gh.on_get(
+            f"/repos/{MANAGE_REPO}/contents/manual-dev-channels.yml", contents
+        )
+        manifest = self.write_manifest(policy)
+        code, stdout, _ = self.run_cli(self.base_argv(manifest) + ["--apply"])
+        self.assertEqual(code, 0)
+        self.assertEqual(self.gh.posts, [])
+        reason = json.loads(stdout)["reason"]
+        self.assertIn("not in main yet", reason)
+        self.assertIn("#86", reason)
 
     def test_head_sha_change_before_dispatch_cancels_post(self) -> None:
         policy = channel()
@@ -668,7 +698,7 @@ class DispatchTest(MergeTrainTestCase):
         code, _, stderr = self.run_cli(self.base_argv(manifest) + ["--apply"])
         self.assertEqual(code, 0, stderr)
         self.assertEqual(len(self.gh.posts), 1)
-        self.assertEqual(self.gh.posts[0][1]["ref"], "feat/policy-wave")
+        self.assertEqual(self.gh.posts[0][1]["ref"], "main")
 
     def test_limit_caps_number_of_evaluated_channels(self) -> None:
         first = channel("aaa", pr=1)
