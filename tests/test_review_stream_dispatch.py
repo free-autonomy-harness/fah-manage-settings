@@ -240,9 +240,12 @@ class TrustedMergerSequenceTest(unittest.TestCase):
     def test_manual_dev_merge_concurrency_group_unchanged(self) -> None:
         doc = yaml.safe_load(MERGE_WORKFLOW.read_text(encoding="utf-8")) or {}
         concurrency = doc.get("concurrency") or {}
-        # Один merge за раз, без cancellation: параллельные manual-dev-merge
-        # dispatches по-прежнему невозможны.
-        self.assertEqual(concurrency.get("group"), "manage-manual-dev-merge")
+        # Один merge за раз в полосе repository, без cancellation:
+        # параллельные manual-dev-merge dispatches по-прежнему невозможны.
+        # Lane-полосность пришла из main; потоки ревью её не меняют.
+        self.assertEqual(
+            concurrency.get("group"), "manage-manual-dev-merge-${{ inputs.lane }}"
+        )
         self.assertFalse(concurrency.get("cancel-in-progress", True))
 
     def test_workflow_dispatch_inputs_unchanged(self) -> None:
@@ -250,9 +253,13 @@ class TrustedMergerSequenceTest(unittest.TestCase):
         inputs = (doc.get("on", doc.get(True)) or {}).get("workflow_dispatch", {}).get(
             "inputs", {}
         )
-        # Merger принимает только channel_id + expected_head_sha: выбор
-        # потока — внутреннее дело контура, оператор поток не задаёт.
-        self.assertEqual(sorted(inputs), ["channel_id", "expected_head_sha"])
+        # Merger принимает только channel_id + expected_head_sha (+ lane и
+        # policy_ref из main): выбор потока — внутреннее дело контура,
+        # оператор поток не задаёт.
+        self.assertEqual(
+            sorted(inputs), ["channel_id", "expected_head_sha", "lane", "policy_ref"]
+        )
+        self.assertFalse([name for name in inputs if "stream" in name])
 
 
 if __name__ == "__main__":
