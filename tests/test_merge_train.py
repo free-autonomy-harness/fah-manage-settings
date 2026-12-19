@@ -282,6 +282,11 @@ class MergeTrainTestCase(unittest.TestCase):
         self.addCleanup(patcher.stop)
 
     def tearDown(self) -> None:
+        # Инвариант двух токенов после КАЖДОГО теста (включая негативные):
+        # read-клиент (GITHUB_TOKEN) никогда не POST'ит, App-клиент никогда
+        # не GET'ит. Иначе POST через read-токен остался бы незамеченным.
+        self.assertEqual(self.reader.posts, [])
+        self.assertEqual(self.app.gets, [])
         for path in self._temp_files:
             try:
                 os.unlink(path)
