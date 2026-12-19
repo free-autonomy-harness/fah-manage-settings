@@ -6656,10 +6656,11 @@ channels:
       - manual-dev-channels.yml
       - tests/test_manual_dev_merge.py
 
-  # Policy wave 36: live open PR queue checked on 2026-12-19 from the pulls
-  # API, pulls/N/files and check-runs on the exact head SHA: PR open, base
-  # main, not draft, native check-runs on the head SHA success, and
-  # allowed_paths is the exact pulls/N/files set (alphabetical). Suffix
+  # Policy wave 36: live open PR queue re-checked through the GitHub API when
+  # this head was prepared (pulls API, pulls/N/files and check-runs on the
+  # exact head SHA): PR open, base main, not draft, mergeable, native
+  # check-runs on the head SHA success, and allowed_paths is the exact
+  # pulls/N/files set (alphabetical). Suffix
   # records cover PRs whose live path set drifted from an existing main
   # channel: policy_ref cannot modify existing main channels (field-diff),
   # and the merger matches the exact PR file set, so the suffix record is
