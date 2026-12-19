@@ -86,9 +86,9 @@ REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 REF_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$")
 # Lane merger'а уходит в concurrency group workflow, поэтому разрешены только
-# безопасные символы; значение обязано указывать на repository канала.
+# безопасные символы; значение обязано быть ровно каноническим repository
+# канала (alias-формы не должны создавать отдельную полосу).
 LANE_RE = re.compile(r"^[A-Za-z0-9._/-]+$")
-DEFAULT_LANE = "default"
 CHECK_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}$")
 
 IMMUNE_PATH_EXACT = frozenset({"manage-settings", "verify"})
@@ -185,32 +185,39 @@ def _validate_repo(raw: Any, *, field: str) -> str:
     return value
 
 
-def _normalize_lane(value: str) -> str:
-    """Casefold + схлопывание/срез слэшей: ``Owner//Repo/`` == ``owner/repo``."""
-    return re.sub(r"/+", "/", value.strip()).strip("/").casefold()
-
-
 def validate_lane(raw: Any, policy: ChannelPolicy) -> str:
-    """Fail-closed проверка lane против ``policy.repository``.
+    """Fail-closed проверка lane: ровно канонический ``<owner>/<repo>``.
 
-    Один repository = одна последовательная полоса merger'а.  Пустой lane --
-    legacy ручной dispatch без lane: он попадает в общую группу ``default``.
-    Train всегда передаёт lane явно, поэтому пустое значение для него
-    недостижимо (см. merge_train).
+    Один repository = одна последовательная полоса merger'а, поэтому lane не
+    нормализуется: alias-формы (``Owner//Repo/``, ``owner/repo/``,
+    ``/owner/repo``) отклоняются, а не превращаются в отдельную
+    concurrency-группу.  Возвращается канонический ``policy.repository``.
     """
-    lane = str(raw or "").strip()
+    if not isinstance(raw, str):
+        raise ManualDevMergeError(f"lane: ожидается строка owner/repo, got {raw!r}")
+    lane = raw
     if not lane:
-        return DEFAULT_LANE
-    if not LANE_RE.fullmatch(lane):
         raise ManualDevMergeError(
-            f"lane {raw!r}: разрешены только символы [A-Za-z0-9._/-]"
+            "lane обязателен: передай канонический owner/repo канала "
+            "(пустой lane дал бы отдельную полосу 'default')"
         )
-    if _normalize_lane(lane) != policy.repository.casefold():
+    if lane != lane.strip() or not LANE_RE.fullmatch(lane):
+        raise ManualDevMergeError(
+            f"lane {raw!r}: допустим только канонический owner/repo "
+            "без пробелов и посторонних символов"
+        )
+    parts = lane.split("/")
+    if len(parts) != 2 or not all(parts):
+        raise ManualDevMergeError(
+            f"lane {lane!r}: нужен ровно один слэш и непустые owner/repo "
+            "(alias-формы не создают отдельную полосу)"
+        )
+    if lane.casefold() != policy.repository.casefold():
         raise ManualDevMergeError(
             f"lane {lane!r} не совпадает с repository канала "
             f"{policy.repository!r}: одна полоса = один repository (fail-closed)"
         )
-    return lane
+    return policy.repository
 
 
 def _validate_channel(channel_id: str, raw: Any) -> ChannelPolicy:
@@ -1407,10 +1414,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--lane",
         default="",
-        help=(
-            "полоса merger'а: owner/repo канала; пусто = legacy manual "
-            f"dispatch в общую группу {DEFAULT_LANE!r}"
-        ),
+        help="полоса merger'а: канонический owner/repo канала (обязателен)",
     )
     parser.add_argument("--out", default="", help="JSON result path")
     args = parser.parse_args(argv)
@@ -1418,7 +1422,7 @@ def main(argv: list[str] | None = None) -> int:
     result: dict[str, Any] = {
         "mode": "manual-dev-merge",
         "channel_id": args.channel_id,
-        "lane": args.lane or DEFAULT_LANE,
+        "lane": args.lane,
         "expected_head_sha": args.expected_head_sha,
         "merged": False,
         "paused": False,

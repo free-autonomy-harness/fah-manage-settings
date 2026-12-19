@@ -382,15 +382,17 @@ def merge(
     pause_value: str | None = "false",
     review_wait_seconds: float = 0.0,
 ) -> dict:
+    policy = policy or gh.policy
     return mdm.merge_manual_dev_pr(
         gh,
-        policy or gh.policy,
+        policy,
         expected_head_sha,
         reviewer_app_id=REVIEWER_APP_ID,
         manage_app_id=MANAGE_APP_ID,
         pause_value=pause_value,
         review_wait_seconds=review_wait_seconds,
         poll_interval=0.001,
+        lane=policy.repository,
     )
 
 
@@ -6094,9 +6096,14 @@ class LaneTest(unittest.TestCase):
     def setUp(self) -> None:
         self.policy = TEST_POLICY
 
-    def test_empty_lane_is_legacy_default(self) -> None:
-        self.assertEqual(mdm.validate_lane("", self.policy), "default")
-        self.assertEqual(mdm.validate_lane("   ", self.policy), "default")
+    def test_empty_lane_is_rejected(self) -> None:
+        # YAML-контракт workflow делает lane required, а merger дополнительно
+        # отклоняет пустой lane: иначе он попал бы в отдельную 'default'-полосу.
+        for lane in ("", "   "):
+            with self.subTest(lane=lane):
+                with self.assertRaises(mdm.ManualDevMergeError) as ctx:
+                    mdm.validate_lane(lane, self.policy)
+                self.assertIn("lane", str(ctx.exception))
 
     def test_own_repository_lane_is_accepted(self) -> None:
         self.assertEqual(
@@ -6104,9 +6111,26 @@ class LaneTest(unittest.TestCase):
             self.policy.repository,
         )
 
-    def test_lane_comparison_is_casefold_and_slash_normalized(self) -> None:
-        variant = "Free-Autonomy-Harness//FAH-Shell/"
-        self.assertEqual(mdm.validate_lane(variant, self.policy), variant)
+    def test_lane_returns_canonical_policy_repository(self) -> None:
+        # Casefold-вариант без alias-слэшей допустим, но возвращается
+        # канонический policy.repository -- одна и та же concurrency-группа.
+        variant = self.policy.repository.upper()
+        self.assertEqual(mdm.validate_lane(variant, self.policy), self.policy.repository)
+
+    def test_alias_forms_are_rejected(self) -> None:
+        owner, repo = self.policy.repository.split("/")
+        for lane in (
+            f"{owner}//{repo}/",
+            f"{owner}/{repo}/",
+            f"/{owner}/{repo}",
+            f"{owner}//{repo}",
+            f"{owner}/{repo}//",
+            f" {owner}/{repo}",
+        ):
+            with self.subTest(lane=lane):
+                with self.assertRaises(mdm.ManualDevMergeError) as ctx:
+                    mdm.validate_lane(lane, self.policy)
+                self.assertIn("lane", str(ctx.exception))
 
     def test_foreign_repository_lane_is_rejected(self) -> None:
         with self.assertRaises(mdm.ManualDevMergeError) as ctx:
@@ -6206,14 +6230,14 @@ class MainTest(unittest.TestCase):
                     "--reviewer-app-id", str(REVIEWER_APP_ID),
                     "--manage-app-id", str(MANAGE_APP_ID),
                     "--pause-value", "false",
+                    "--lane", policy.repository,
                 ],
             )
         self.assertEqual(rc, 0)
         self.assertTrue(data and data["merged"])
-        # Legacy ручной запуск без lane остаётся в общей группе 'default'.
-        self.assertEqual(data["lane"], "default")
+        self.assertEqual(data["lane"], policy.repository)
 
-    def test_main_happy_path_with_own_lane(self) -> None:
+    def test_main_missing_lane_is_rejected_before_mutations(self) -> None:
         policy = _enabled_fixture(POLICIES["core-233"])
         gh = FakeGH(
             policy=policy,
@@ -6230,12 +6254,13 @@ class MainTest(unittest.TestCase):
                     "--reviewer-app-id", str(REVIEWER_APP_ID),
                     "--manage-app-id", str(MANAGE_APP_ID),
                     "--pause-value", "false",
-                    "--lane", policy.repository,
                 ],
             )
-        self.assertEqual(rc, 0)
-        self.assertTrue(data and data["merged"])
-        self.assertEqual(data["lane"], policy.repository)
+        self.assertEqual(rc, 1)
+        self.assertFalse(data and data["merged"])
+        self.assertIn("lane", data["reason"])
+        self.assertEqual(gh.dispatches, [])
+        self.assertEqual(gh.merge_calls, [])
 
     def test_main_foreign_lane_is_rejected_before_mutations(self) -> None:
         policy = _enabled_fixture(POLICIES["core-233"])
@@ -6279,6 +6304,7 @@ class MainTest(unittest.TestCase):
                     "--reviewer-app-id", str(REVIEWER_APP_ID),
                     "--manage-app-id", str(MANAGE_APP_ID),
                     "--pause-value", "false",
+                    "--lane", policy.repository,
                 ],
             )
         self.assertEqual(rc, 1)
@@ -6345,17 +6371,19 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(set(inputs), {"channel_id", "expected_head_sha", "lane"})
         self.assertTrue(inputs["channel_id"]["required"])
         self.assertTrue(inputs["expected_head_sha"]["required"])
-        self.assertFalse(inputs["lane"]["required"])
+        # Пустой lane невозможен на уровне GitHub: input required.
+        self.assertTrue(inputs["lane"]["required"])
         self.assertEqual(inputs["lane"]["type"], "string")
 
     def test_concurrency_is_one_group_per_repo_lane(self) -> None:
         doc = self._doc()
         # Один repository = одна полоса; разные repository параллельны.
-        # Пустой lane сохраняет legacy-группу 'default'.
+        # lane обязателен, fallback-группы 'default' нет.
         self.assertEqual(
             doc["concurrency"]["group"],
-            "manage-manual-dev-merge-${{ inputs.lane || 'default' }}",
+            "manage-manual-dev-merge-${{ inputs.lane }}",
         )
+        self.assertNotIn("default", doc["concurrency"]["group"])
         self.assertIs(doc["concurrency"]["cancel-in-progress"], False)
 
     def test_merge_job_timeout_covers_review_retry_budget(self) -> None:
