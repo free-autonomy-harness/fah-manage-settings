@@ -6778,13 +6778,54 @@ class PolicyRefTest(unittest.TestCase):
         self.assertEqual(gh.dispatches, [])
         self.assertEqual(gh.merge_calls, [])
 
-    def test_extra_new_channel_in_policy_ref_is_rejected(self) -> None:
-        extra = replace(
-            SELF_POLICY,
-            channel_id="fah-manage-settings-1000",
+    def _extra_channel(self) -> mdm.ChannelPolicy:
+        # Обычный новый канал волны (как fah-core-362 в policy-волне #112):
+        # он не dispatched, просто присутствует в policy-документе на ветке.
+        return mdm.ChannelPolicy(
+            channel_id="fah-core-1000",
+            enabled=True,
+            repository="free-autonomy-harness/fah-core",
+            base_ref="main",
+            head_ref="test/extra-wave",
             pr=1000,
-            head_ref="feat/extra-policy",
+            native_checks=("test",),
+            issue=None,
+            issue_repo=None,
+            allowed_paths=("tests/test_extra.py",),
         )
+
+    def test_extra_new_channel_is_rejected_when_pr_does_not_change_policy(self) -> None:
+        # Extra-канал в policy_ref легитимен только как часть диффа самого
+        # мерджащегося PR: если PR не меняет policy-файл, ветка -- чужие данные.
+        extra = self._extra_channel()
+        contents = {
+            ("manual-dev-channels.yml", self.POLICY_SHA): policy_document_bytes(
+                TEST_POLICY, SELF_POLICY, extra
+            )
+        }
+        gh = self._gh(SELF_POLICY, contents=contents)
+        gh.files = ["src/main.py"]
+        with tempfile.TemporaryDirectory() as tmp:
+            rc, data = self._run(
+                gh,
+                self._argv(
+                    self._manifest(tmp, TEST_POLICY),
+                    SELF_POLICY.channel_id,
+                    "feat/policy-wave",
+                ),
+            )
+        self.assertEqual(rc, 1)
+        self.assertFalse(data and data["merged"])
+        self.assertIn(extra.channel_id, data["reason"])
+        self.assertIn("не меняет", data["reason"])
+        self.assertEqual(gh.dispatches, [])
+        self.assertEqual(gh.merge_calls, [])
+
+    def test_extra_new_channels_allowed_when_policy_ref_is_pr_head(self) -> None:
+        # Policy-волна: несколько новых каналов одним PR.  policy_ref == head
+        # этого PR, и PR меняет policy-файл -- extra-каналы входят в его дифф
+        # и после merge станут обычной main-политикой.
+        extra = self._extra_channel()
         contents = {
             ("manual-dev-channels.yml", self.POLICY_SHA): policy_document_bytes(
                 TEST_POLICY, SELF_POLICY, extra
@@ -6800,9 +6841,40 @@ class PolicyRefTest(unittest.TestCase):
                     "feat/policy-wave",
                 ),
             )
+        self.assertEqual(rc, 0)
+        self.assertTrue(data and data["merged"])
+        self.assertEqual(len(gh.merge_calls), 1)
+
+    def test_extra_new_channel_rejected_when_policy_ref_is_not_pr_head(self) -> None:
+        # policy_ref сдвинут с head PR (force-push/чужая ветка): extra-каналы
+        # с такой ветки не могут авторизовать merge.
+        stale_sha = "8" * 40
+        extra = self._extra_channel()
+        contents = {
+            ("manual-dev-channels.yml", stale_sha): policy_document_bytes(
+                TEST_POLICY, SELF_POLICY, extra
+            )
+        }
+        gh = self._gh(
+            SELF_POLICY,
+            contents=contents,
+            git_refs={"feat/policy-wave": stale_sha},
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            rc, data = self._run(
+                gh,
+                self._argv(
+                    # SELF_POLICY уже в main: сначала проверяется именно
+                    # extra-канал/пин, а не форма нового self-канала.
+                    self._manifest(tmp, TEST_POLICY, SELF_POLICY),
+                    SELF_POLICY.channel_id,
+                    "feat/policy-wave",
+                ),
+            )
         self.assertEqual(rc, 1)
         self.assertFalse(data and data["merged"])
         self.assertIn(extra.channel_id, data["reason"])
+        self.assertIn("не совпадает с head PR", data["reason"])
         self.assertEqual(gh.dispatches, [])
         self.assertEqual(gh.merge_calls, [])
 
