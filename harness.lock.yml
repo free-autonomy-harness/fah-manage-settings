@@ -1,0 +1,34 @@
+# harness.lock.yml - managed index of GitHub Actions variables owned
+# by reconcile (HARNESS_YML.md §11 Q2). Generated, not hand-edited:
+#
+#   python3 scripts/reconcile.py --config harness.yml \
+#     --owner <owner> --write-lock harness.lock.yml
+#
+# --write-lock merges with the existing lock: declared copies are
+# refreshed, pending sources are kept; drop them only with --prune.
+# Value-free: only sha256[:16] hashes of resolved values. In a fork
+# values resolve with the fork owner, so regenerate the lock there too.
+lock_version: "1"
+harness_schema: "1"
+variables:
+  HARNESS_CORE_REPO:
+    scope: repo
+    copies:
+      "fah-work": "b36d5cc893b71545"
+  HARNESS_KEY_SLOTS:
+    scope: repo
+    copies:
+      "fah-work": "6b86b273ff34fce1"
+  HARNESS_MANAGE_REPO:
+    scope: repo
+    copies:
+      "fah-core": "643b9546bb23dd80"
+  HARNESS_VERIFY_REPO:
+    scope: repo
+    copies:
+      "fah-core": "ec288756842395b6"
+      "fah-work": "ec288756842395b6"
+  HARNESS_WORK_REPO:
+    scope: repo
+    copies:
+      "fah-core": "53d7b68cdd7be7c1"

@@ -19,6 +19,7 @@
 |---|---|
 | `settings.yml` | источник истины для `manage / settings`: защита веток, discovery, targets, Pages |
 | `harness.yml` | декларативный конфиг GitHub Actions Variables инфра-репо (единственный владелец variables-слоя) |
+| `harness.lock.yml` | managed index Variables (scope + per-copy repo/hash): авторизует `repo -> repo` и absent-удаление, value-free; пишет только PR-цикл |
 | `scripts/harness_config.py` | строгий YAML-loader + валидатор + CLI для `harness.yml` (без сети) |
 | `scripts/reconcile.py` | reconcile GitHub Actions Variables из `harness.yml` (plan/apply/verify) + drift-отчёт одним комментарием |
 | `bootstrap/app-manifest.yml` | **единственный файл-источник прав** Admin App `free-autonomy-harness-settings` |
@@ -92,6 +93,76 @@ python3 scripts/harness_config.py harness.yml --owner free-autonomy-harness \
 
 Exit 0 — валидно, 1 — CONFIG. `--strict` делает SKIP cross-check'а ошибкой.
 Ошибки печатают YAML-путь и правило, но никогда значение переменной.
+
+### Managed index `harness.lock.yml`
+
+`harness.lock.yml` в корне — индекс управляемых Variables: какие копии
+харнес реально считает своими. Он нужен для перехода `repo -> repo`
+(HARNESS_YML §7.6, открытый вопрос §11 Q2): без индекса копия переменной в
+другом репо неотличима от unmanaged и никогда не удаляется.
+
+Формат (value-free; значений и секретов нет, только hash на каждую копию):
+
+```yaml
+lock_version: "1"
+harness_schema: "1"        # версия схемы harness.yml, под которую снят lock
+variables:
+  HARNESS_VERIFY_REPO:
+    scope: repo
+    copies:                  # per-copy: bare-имя репо -> sha256(value)[:16]
+      fah-core: "ec288756842395b6"
+      fah-work: "ec288756842395b6"
+  ORG_X:
+    scope: org
+    copies:
+      $org: "0123456789abcdef"  # зарезервированный ключ единственной org-копии
+```
+
+- Lock читается **только из checkout**: рядом с `--config` или `--lock PATH`.
+  Никаких записей lock через Contents API нет (и `contents: write` для этого
+  не нужен): файл пишет человек/агент обычным PR-циклом.
+- `harness_schema` сверяется с `version` из `harness.yml` **до любых
+  API-вызовов**. Mismatch = `CONFIG`, exit 1 в любом режиме (включая
+  `plan` и `--write-lock`); это не `BLOCKED` и не тихий игнор.
+
+Семантика reconcile:
+
+- нет файла — нет индекса, поведение прежнее: копии вне объявленного
+  scope = `UNMANAGED` (reason содержит `§11 Q2`), ничего не удаляется;
+- с lock: если переменная объявлена в repo B, а lock помнит её в repo A
+  (A больше не объявлен), reconcile сначала создаёт/обновляет все копии в
+  B и проверяет их read-back, и только потом CAS-удаляет копию в A
+  (повторный GET перед DELETE);
+- `state: absent` работает и с lock: копии вне declared repos удаляются
+  только при совпадении hash копии с lock (CAS), при расхождении —
+  `BLOCKED` без удаления;
+- lock расходится (hash копии A не совпал с lock) → `BLOCKED`, источник не
+  удаляется; повторный `apply` на неизменном состоянии = 0 записей;
+- stale-записи lock (имя больше не в `harness.yml`, scope mismatch)
+  показываются явным `INFO` в drift-отчёте и никогда не удаляются молча;
+- после каждого DELETE выполняется read-back: GET 404 = успех, GET 200 =
+  `BLOCKED` без повторного DELETE, ошибка чтения = `BLOCKED`;
+- переходы `repo <-> org` lock не авторизует — они идут по матрице §7.6.
+
+Перегенерация (merge, без GitHub-вызовов):
+
+```bash
+python3 scripts/reconcile.py --config harness.yml --owner <owner> \
+  --write-lock harness.lock.yml
+# удалить записи, которых больше нет в harness.yml / вне declared repos:
+python3 scripts/reconcile.py --config harness.yml --owner <owner> \
+  --write-lock harness.lock.yml --prune
+```
+
+`--write-lock` — отдельное действие (не с `--plan/--apply/--verify/
+--report-to`), пишет только файл с basename `harness.lock.yml` атомарно
+(temp + `os.replace`). Без `--prune` он **мержит**: declared-копии
+обновляются, extra/pending источники (старый репо во время перехода)
+сохраняются. `--lock PATH` для `--write-lock` необязателен: по умолчанию
+базой служит сам записываемый файл (или lock рядом с конфигом). Перегенерировать
+нужно **после** apply изменения `harness.yml` на main: во время перехода lock
+обязан ещё указывать старый репо, иначе источник не будет удалён. В форке
+значения резолвятся от owner форка, поэтому lock там перегенерируется.
 
 ## Что делает `manage / settings`
 
