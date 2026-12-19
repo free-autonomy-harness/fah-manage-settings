@@ -188,10 +188,13 @@ def _validate_repo(raw: Any, *, field: str) -> str:
 def validate_lane(raw: Any, policy: ChannelPolicy) -> str:
     """Fail-closed проверка lane: ровно канонический ``<owner>/<repo>``.
 
-    Один repository = одна последовательная полоса merger'а, поэтому lane не
-    нормализуется: alias-формы (``Owner//Repo/``, ``owner/repo/``,
-    ``/owner/repo``) отклоняются, а не превращаются в отдельную
-    concurrency-группу.  Возвращается канонический ``policy.repository``.
+    Один repository = одна последовательная полоса merger'а, а concurrency
+    group workflow строится из сырого ``inputs.lane``.  Поэтому lane не
+    нормализуется ни по регистру, ни по слэшам: ``Owner/Repo`` -- это уже
+    другая строка и, значит, другая полоса.  Принимается только точное
+    совпадение с ``policy.repository``; alias-формы (``owner//repo/``,
+    ``owner/repo/``, ``/owner/repo``) и любой отличающийся регистр
+    отклоняются.  Возвращается канонический ``policy.repository``.
     """
     if not isinstance(raw, str):
         raise ManualDevMergeError(f"lane: ожидается строка owner/repo, got {raw!r}")
@@ -212,10 +215,11 @@ def validate_lane(raw: Any, policy: ChannelPolicy) -> str:
             f"lane {lane!r}: нужен ровно один слэш и непустые owner/repo "
             "(alias-формы не создают отдельную полосу)"
         )
-    if lane.casefold() != policy.repository.casefold():
+    if lane != policy.repository:
         raise ManualDevMergeError(
             f"lane {lane!r} не совпадает с repository канала "
-            f"{policy.repository!r}: одна полоса = один repository (fail-closed)"
+            f"{policy.repository!r}: нужно точное совпадение owner/repo "
+            "без нормализации регистра (одна полоса = один repository)"
         )
     return policy.repository
 

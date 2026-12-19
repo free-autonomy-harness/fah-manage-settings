@@ -333,14 +333,14 @@ core (`vars` publish workflow). Если dispatch невозможен (нет
 контур. Он **не** является общим admin-merge и **не** обходом `kernel-merge`:
 
 - workflow имеет только `workflow_dispatch`; входы — `channel_id`,
-  `expected_head_sha` и необязательный `lane` (полоса merger'а);
+  `expected_head_sha` и обязательный `lane` (полоса merger'а, `required: true`);
 - concurrency: один repository = одна последовательная полоса
-  (`manage-manual-dev-merge-<lane>`), разные repository идут параллельно;
-  пустой `lane` (legacy ручной запуск) попадает в общую группу `default`.
-  Полосы делят installation rate limit App'а и review streams (lease'ы
-  разрешают гонку), SubQ-ключ один — ёмкость полос не хардкодится;
-  `lane` обязан указывать на repository канала, иначе merge отклоняется
-  fail-closed до любых мутаций;
+  (`manage-manual-dev-merge-<lane>`), разные repository идут параллельно.
+  `lane` обязан быть точным каноническим `owner/repo` канала: регистр важен
+  (`Owner/Repo` — другая строка и, значит, другая полоса), а пустой `lane` и
+  alias-формы отклоняются fail-closed до любых мутаций; fallback-группы
+  `default` нет. Полосы делят installation rate limit App'а и review streams
+  (lease'ы разрешают гонку), SubQ-ключ один — ёмкость полос не хардкодится;
 - запускать может только actor из `vars.HARNESS_OPERATOR`;
 - repository, base ref, head ref, номер PR, native checks, issue-контекст и
   path-policy берутся только из `manual-dev-channels.yml`; неизвестное поле,

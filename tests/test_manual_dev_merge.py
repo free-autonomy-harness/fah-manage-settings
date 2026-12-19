@@ -6112,10 +6112,27 @@ class LaneTest(unittest.TestCase):
         )
 
     def test_lane_returns_canonical_policy_repository(self) -> None:
-        # Casefold-вариант без alias-слэшей допустим, но возвращается
-        # канонический policy.repository -- одна и та же concurrency-группа.
-        variant = self.policy.repository.upper()
-        self.assertEqual(mdm.validate_lane(variant, self.policy), self.policy.repository)
+        # Concurrency group workflow строится из сырого inputs.lane, поэтому
+        # merger не нормализует регистр: канонический repository проходит
+        # как есть, а 'Owner/Repo' -- уже другая полоса и отклоняется.
+        self.assertEqual(
+            mdm.validate_lane(self.policy.repository, self.policy),
+            self.policy.repository,
+        )
+        with self.assertRaises(mdm.ManualDevMergeError):
+            mdm.validate_lane(self.policy.repository.upper(), self.policy)
+
+    def test_case_variant_lane_is_rejected(self) -> None:
+        owner, repo = self.policy.repository.split("/")
+        for lane in (
+            f"{owner.upper()}/{repo}",
+            f"{owner}/{repo.upper()}",
+            f"{owner.capitalize()}/{repo.capitalize()}",
+        ):
+            with self.subTest(lane=lane):
+                with self.assertRaises(mdm.ManualDevMergeError) as ctx:
+                    mdm.validate_lane(lane, self.policy)
+                self.assertIn("lane", str(ctx.exception))
 
     def test_alias_forms_are_rejected(self) -> None:
         owner, repo = self.policy.repository.split("/")
