@@ -91,7 +91,9 @@ jobs:
 
       # Намеренно БЕЗ permission-*: токен берёт все права установки App
       # (Administration: write нужен, чтобы обойти branch protection).
-      # `repositories` сужает токен до целевого репо (M-03, частично).
+      # Только owner, без `repositories`: хардкод-список репо ломал контур при
+      # ренейме (инцидент 2026-12-19 12:22-12:30Z). Целевой репо по-прежнему
+      # зафиксирован кодом: MERGE_REPO ниже и ALLOWED_REPOS в скрипте merger.
       - name: Admin App token
         id: app
         uses: actions/create-github-app-token@v2
@@ -99,7 +101,6 @@ jobs:
           app-id: ${{ secrets.MANAGE_APP_ID }}
           private-key: ${{ secrets.MANAGE_APP_PRIVATE_KEY }}
           owner: ${{ github.repository_owner }}
-          repositories: fah-work
 
       - name: Merge meta-edit PR
         env:

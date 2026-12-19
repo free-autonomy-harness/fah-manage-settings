@@ -197,19 +197,19 @@ python3 scripts/app_permissions.py \
 В `repo-new.yml`, `app-permissions.yml`, `spec-merge.yml`,
 `harness-edit-merge.yml`, `kernel-merge.yml` и `manual-dev-merge.yml` у шага
 `actions/create-github-app-token@v2` намеренно **не** перечислены инпуты
-`permission-*`: заданы только `app-id`, `private-key` и `owner` (и
-`repositories`, где токен надо сузить). Токен получает все права, реально
-выданные установке App, поэтому новое право, выданное в UI, подхватывается
-сразу — без правки workflow. Явный список сужал бы токен и ломал шаги:
-`create-github-app-token` падает целиком, если у установки нет запрошенного
-права.
+`permission-*`: заданы только `app-id`, `private-key` и `owner`. Токен
+получает все права, реально выданные установке App, поэтому новое право,
+выданное в UI, подхватывается сразу — без правки workflow. Явный список
+сужал бы токен и ломал шаги: `create-github-app-token` падает целиком, если
+у установки нет запрошенного права.
 
 `owner` без `repositories` означает токен на все репозитории установки, а не
-только на `manage-settings` (так в `repo-new`, `app-permissions` и
-`spec-merge`). Где scope надо сузить, `repositories` задан: `kernel-merge.yml`
-— `fah-core,fah-verify`, `harness-edit-merge.yml` — `fah-work`,
-`manual-dev-merge.yml` — замороженные репозитории каналов. Какие репозитории
-настраивать, ограничивает `settings.yml`, а не scope токена.
+только на `manage-settings`. Так во всех workflow, включая `repo-new`,
+`app-permissions`, `spec-merge`, `kernel-merge`, `harness-edit-merge` и
+`manual-dev-merge`: хардкод-список репо ломал контур при ренейме (инцидент
+2026-12-19 12:22-12:30Z: oauth-worker-tool → dev-oauth). Какие репозитории
+настраивать, ограничивает `settings.yml`, а не scope токена; замороженный
+периметр каналов merger'а живёт в `manual-dev-channels.yml`.
 
 `manage.yml` — осознанное исключение: его основной токен запрашивает явно
 `administration: write`, `contents: write`, `issues: read`. Pages вынесен в
@@ -315,7 +315,8 @@ Admin App (как у meta-edit мерджера); Admin App должен име�
 write`, `Statuses: read`, `Variables: read`, `Issues: write`), и быть
 установленным на `fah-verify` с `Contents: write` — иначе авто-dispatch
 `meta-review` после rebase получит 403/404 и merge будет fail-closed отклонён
-с комментарием (workflow выдаёт токену `repositories: fah-core,fah-verify`).
+с комментарием (workflow выдаёт owner-scoped токен без списка `repositories`,
+то есть на все репо установки App; хардкод-список убран как rename-fragile).
 `Checks: read` нужен для чтения check run `meta-review`, `Statuses: read` —
 для чтения commit statuses `harness/verify`/`external/verify`,
 `Contents: write` — для `update-branch` (rebase) в core.
@@ -421,9 +422,11 @@ duplicate-quarantine marker, а не владелец задачи. Exact path-s
    для явной остановки); отсутствие считается unknown и запрещает merge.
 4. Admin App должен быть установлен на репозитории каналов: `fah-core`,
    `fah-work`, `fah-console`, `fah-shell`, `fah-docs`, `fah-verify`, `dev-oauth`
-   и `fah-manage-settings` (ровно этот список в `repositories:` workflow) и
-   иметь фактические права на merge/dispatch/read checks/statuses/variables.
-   Token workflow ограничен этими репозиториями.
+   и `fah-manage-settings` и иметь фактические права на
+   merge/dispatch/read checks/statuses/variables. Workflow выдаёт
+   owner-scoped токен без списка `repositories` (все репо установки App),
+   поэтому ренейм репо не ломает merger-ленту; frozen-периметр каналов
+   по-прежнему задаёт `manual-dev-channels.yml`.
 5. Оператор передаёт exact текущий 40-символьный SHA выбранного PR. Старый
    SHA, форк, изменившийся head/ref/path или неполный PR-files list блокируют
    merge.
@@ -543,14 +546,11 @@ statuses), `issues: write`, `variables: read`. Если бы эти права �
 менять защиту веток. Разделение ключей не даёт рантайм-агенту админских прав.
 
 Токен выдаётся `actions/create-github-app-token@v2`. `owner` передан во всех
-workflow; `repositories` задан только там, где scope надо сузить
-(`kernel-merge` → `fah-core,fah-verify`, `harness-edit-merge` →
-`fah-work`, `manual-dev-merge` → frozen-репозитории каналов). В
-`repo-new`/`app-permissions`/`spec-merge` `repositories` нет — токен действует
-на все репозитории установки Admin App, а не только на `manage-settings`.
-Список `settings.yml` ограничивает то, что меняет код, но не scope самого
-токена. Это осознанно для discovery новых репозиториев и для работы
-`repo-new` с только что созданным репозиторием; учитывайте при аудите прав.
+workflow, а `repositories` не задан нигде: токен действует на все репозитории
+установки Admin App, а не только на `manage-settings`. Список `settings.yml`
+ограничивает то, что меняет код, но не scope самого токена. Это осознанно для
+discovery новых репозиториев и для работы `repo-new` с только что созданным
+репозиторием; учитывайте при аудите прав.
 
 ## Устаревшее (не использовать)
 

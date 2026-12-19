@@ -597,6 +597,7 @@ class ManifestTest(unittest.TestCase):
         # ослабления они дают E-DUP по repo+PR/head.
         # P33 возвращает 111b отдельной волной (111 остался открытым и без
         # канала) + self-116 → ровно 97 enabled.
+        # PR#107 (rebased) добавляет self-107 → ровно 98 enabled.
         self.assertEqual(
             {cid for cid, p in POLICIES.items() if p.enabled},
             {
@@ -729,6 +730,8 @@ class ManifestTest(unittest.TestCase):
                 "fah-core-359",
                 # self-110: this policy PR's self channel
                 "fah-manage-settings-110",
+                # self-107: owner-only App token self channel
+                "fah-manage-settings-107",
                 # fah-proxy#1: first fah-proxy channel on the merger circuit
                 "fah-proxy-1",
                 # self-104: this policy PR's self channel
@@ -757,8 +760,8 @@ class ManifestTest(unittest.TestCase):
         )
 
     def test_required_channels_and_frozen_policy_are_exact(self) -> None:
-        self.assertEqual(len(POLICIES), 371)
-        self.assertEqual(sum(1 for policy in POLICIES.values() if policy.enabled), 97)
+        self.assertEqual(len(POLICIES), 372)
+        self.assertEqual(sum(1 for policy in POLICIES.values() if policy.enabled), 98)
         self.assertEqual(
             set(POLICIES),
             {
@@ -1154,6 +1157,8 @@ class ManifestTest(unittest.TestCase):
                 "fah-core-359",
                 # self-110: this policy PR's self channel
                 "fah-manage-settings-110",
+                # self-107: owner-only App token self channel
+                "fah-manage-settings-107",
                 # fah-proxy#1: merger circuit for the new fah-proxy repo
                 "fah-proxy-1",
                 # self-104: this policy PR's self channel
@@ -7430,11 +7435,15 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(preflight["env"]["MANAGE_APP_ID"], "${{ secrets.MANAGE_APP_ID }}")
         self.assertIn('if [ "$REVIEW_APP_ID" = "$MANAGE_APP_ID" ]; then', preflight["run"])
         token = self._step(doc, "Admin App token")
-        self.assertEqual(
-            token["with"]["repositories"],
-            "fah-core,fah-work,fah-console,fah-connection,fah-shell,fah-docs,"
-            "fah-verify,dev-oauth,fah-manage-settings,fah-proxy",
+        # Owner-only: установка App покрывает все репо организации, поэтому
+        # ренейм любого репо не инвалидирует токен. Хардкод-список
+        # `repositories` запрещён (инцидент 2026-12-19 12:22-12:30Z).
+        self.assertNotIn(
+            "repositories",
+            token["with"],
+            "Admin App token must stay owner-scoped (no repositories pin)",
         )
+        self.assertEqual(token["with"]["owner"], "${{ github.repository_owner }}")
         self.assertFalse(
             [
                 key
@@ -7447,26 +7456,26 @@ class WorkflowTest(unittest.TestCase):
     def test_token_scope_covers_enabled_channel_repositories(self) -> None:
         doc = self._doc()
         token = self._step(doc, "Admin App token")
-        scopes = {
-            repo.strip()
-            for repo in str(token["with"]["repositories"]).split(",")
-            if repo.strip()
-        }
-        # fah-connection has no enabled channel in this frozen manifest yet,
-        # but its channel (fah-connection#6) must not be dispatched until
-        # the Admin App token is scoped to it.
-        self.assertIn("fah-connection", scopes)
+        # Owner-only токен не сужен списком репо: он покрывает все репо
+        # установки App (включая fah-connection, у которого ещё нет enabled
+        # канала). Достаточно, чтобы все enabled-каналы жили у того же owner.
+        self.assertNotIn("repositories", token["with"])
+        self.assertEqual(token["with"]["owner"], "${{ github.repository_owner }}")
+        manifest = yaml.safe_load(MANIFEST.read_text(encoding="utf-8")) or {}
+        owner = str(manifest["owner"])
         enabled_repos = {
-            policy.repository.rsplit("/", 1)[-1]
+            policy.repository
             for policy in POLICIES.values()
             if policy.enabled
         }
-        uncovered = enabled_repos - scopes
+        foreign = {
+            repo for repo in enabled_repos if repo.split("/", 1)[0] != owner
+        }
         self.assertEqual(
-            sorted(uncovered),
+            sorted(foreign),
             [],
-            "enabled channel repositories missing from Admin App token scope: "
-            + ", ".join(sorted(uncovered)),
+            "enabled channel repositories outside the owner the token is "
+            "created for: " + ", ".join(sorted(foreign)),
         )
 
     def test_merge_step_uses_env_not_raw_input_interpolation(self) -> None:

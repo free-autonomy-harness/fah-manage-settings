@@ -108,7 +108,10 @@ jobs:
       # permission-* на чтение: их обслуживает GITHUB_TOKEN, а checks/statuses
       # установке App вообще не выданы (live permission-зонд), поэтому запрос
       # их здесь валил бы создание токена. Без permission-* токен получал ВСЕ
-      # права установки на 9 репозиториев.
+      # права установки. Только owner, без `repositories`: хардкод-список
+      # репо ломал контур при ренейме (инцидент 2026-12-19 12:22-12:30Z:
+      # oauth-worker-tool -> dev-oauth); установка App покрывает все репо
+      # организации.
       - name: Admin App token
         id: app
         uses: actions/create-github-app-token@v2
@@ -116,7 +119,6 @@ jobs:
           app-id: ${{ secrets.MANAGE_APP_ID }}
           private-key: ${{ secrets.MANAGE_APP_PRIVATE_KEY }}
           owner: ${{ github.repository_owner }}
-          repositories: fah-core,fah-work,fah-console,fah-connection,fah-shell,fah-docs,fah-verify,dev-oauth,fah-manage-settings
           permission-actions: write
 
       - name: Run merge train

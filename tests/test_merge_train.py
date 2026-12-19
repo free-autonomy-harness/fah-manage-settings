@@ -1912,7 +1912,8 @@ class WorkflowTest(unittest.TestCase):
         # App-токен -- только POST dispatch'ей. Без permission-* он получал
         # ВСЕ права установки; permission-* на чтение не запрашиваются, потому
         # что checks/statuses установке не выданы (live permission-зонд), а
-        # чтения обслуживает GITHUB_TOKEN.
+        # чтения обслуживает GITHUB_TOKEN. Только owner (без `repositories`):
+        # хардкод-список репо ломался при ренейме (2026-12-19 12:22-12:30Z).
         steps = {
             str(step.get("name") or ""): step
             for step in self.doc["jobs"]["train"]["steps"]
@@ -1921,10 +1922,11 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(
             set(with_),
             {
-                "app-id", "private-key", "owner", "repositories",
+                "app-id", "private-key", "owner",
                 "permission-actions",
             },
         )
+        self.assertEqual(with_["owner"], "${{ github.repository_owner }}")
         self.assertEqual(with_["permission-actions"], "write")
 
     def test_run_step_gets_read_and_write_tokens_separately(self) -> None:
