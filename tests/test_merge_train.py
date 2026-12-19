@@ -288,10 +288,13 @@ def contents_payload(document: dict) -> dict:
 
 class MergeTrainTestCase(unittest.TestCase):
     def setUp(self) -> None:
-        # Два клиента как в workflow: reader = GITHUB_TOKEN (все GET'ы),
-        # app = App-токен (единственный POST dispatch'ей).
+        # Три клиента как в workflow: reader = GITHUB_TOKEN (все обычные
+        # GET'ы), app = App-токен (единственный POST dispatch'ей),
+        # protector = read-only App-токен (administration: read, только
+        # branch protection).
         self.reader = FakeGitHub()
         self.app = FakeGitHub()
+        self.protector = FakeGitHub()
         self.reader.on_get(
             f"/repos/{MANAGE_REPO}/actions/workflows/{mt.MERGER_WORKFLOW_FILE}/runs",
             {"workflow_runs": []},
@@ -308,14 +311,20 @@ class MergeTrainTestCase(unittest.TestCase):
         self.addCleanup(patcher.stop)
 
     def tearDown(self) -> None:
-        # Инвариант двух токенов после КАЖДОГО теста (включая негативные):
+        # Инвариант токенов после КАЖДОГО теста (включая негативные):
         # read-клиент (GITHUB_TOKEN) никогда не POST'ит; App-клиент не GET'ит
         # ничего, кроме actions/variables (единственный эндпоинт, который
-        # GITHUB_TOKEN не может читать в чужом репо). Иначе POST через
-        # read-токен остался бы незамеченным.
+        # GITHUB_TOKEN не может читать в чужом репо); protection-клиент
+        # читает ТОЛЬКО branch protection и никогда не POST'ит. Иначе
+        # смешение ролей токенов осталось бы незамеченным.
         self.assertEqual(self.reader.posts, [])
         self.assertEqual(
             [path for path in self.app.gets if "/actions/variables/" not in path],
+            [],
+        )
+        self.assertEqual(self.protector.posts, [])
+        self.assertEqual(
+            [path for path in self.protector.gets if "/protection/" not in path],
             [],
         )
         for path in self._temp_files:
@@ -483,11 +492,22 @@ class MergeTrainTestCase(unittest.TestCase):
             "harness-bot[bot]",
         ]
 
-    def run_cli(self, argv: list[str]) -> tuple[int, str, str]:
+    def run_cli(
+        self, argv: list[str], *, protection: bool = True
+    ) -> tuple[int, str, str]:
         stdout = io.StringIO()
         stderr = io.StringIO()
+        kwargs = {}
+        if protection:
+            kwargs["protection_gh"] = self.protector
         with redirect_stdout(stdout), redirect_stderr(stderr):
-            code = mt.main(argv, gh=self.app, gh_read=self.reader, sleep=lambda _seconds: None)
+            code = mt.main(
+                argv,
+                gh=self.app,
+                gh_read=self.reader,
+                sleep=lambda _seconds: None,
+                **kwargs,
+            )
         return code, stdout.getvalue(), stderr.getvalue()
 
     def evaluate(
@@ -1920,6 +1940,13 @@ class ProducerTest(MergeTrainTestCase):
             f"/repos/{repository}/branches/main/protection/required_status_checks",
             payload,
         )
+        # run_cli передаёт protector как protection-клиент (administration:
+        # read есть только у App); reader остаётся для прямых вызовов
+        # required_status_contexts в тестах.
+        self.protector.on_get(
+            f"/repos/{repository}/branches/main/protection/required_status_checks",
+            payload,
+        )
 
     def set_producer_runs(
         self, repository: str, workflow: str, runs: list[dict] | None = None
@@ -2161,6 +2188,9 @@ class ProducerTest(MergeTrainTestCase):
         self.assertIn("recheck", producer["reason"])
 
     def test_unknown_branch_protection_without_mapping_skips(self) -> None:
+        # Без protection-клиента (нет PROTECTION_TOKEN) GITHUB_TOKEN получает
+        # 403: required statuses неизвестны, mapping отсутствует -- прежний
+        # честный fail-closed skip, а не выдуманный producer.
         policy = channel(
             "work-1", repository="free-autonomy-harness/fah-work", pr=1
         )
@@ -2175,12 +2205,132 @@ class ProducerTest(MergeTrainTestCase):
             forbidden,
         )
         manifest = self.write_manifest(policy)
-        code, stdout, _ = self.run_cli(self.base_argv(manifest) + ["--apply"])
+        code, stdout, _ = self.run_cli(
+            self.base_argv(manifest) + ["--apply"], protection=False
+        )
         self.assertEqual(code, 0)
         self.assertEqual(self.app.posts, [])
         decision = json.loads(stdout)["decisions"][0]
         self.assertEqual(decision["producer"]["kind"], "no_mapping")
         self.assertIn("branch protection", decision["producer"]["reason"])
+
+    def test_protection_client_403_without_mapping_still_skips(self) -> None:
+        # Даже с protection-клиентом 403 (например App не имеет
+        # administration) не выдумывает статусы: mapping отсутствует --
+        # fail-closed skip.
+        policy = channel(
+            "work-1", repository="free-autonomy-harness/fah-work", pr=1
+        )
+        self.setup_channel(policy)
+
+        def forbidden(path: str):
+            raise GitHubError(403, "Forbidden", path)
+
+        self.protector.on_get(
+            f"/repos/{policy.repository}/branches/main/"
+            "protection/required_status_checks",
+            forbidden,
+        )
+        manifest = self.write_manifest(policy)
+        code, stdout, _ = self.run_cli(self.base_argv(manifest) + ["--apply"])
+        self.assertEqual(code, 0)
+        self.assertEqual(self.app.posts, [])
+        decision = json.loads(stdout)["decisions"][0]
+        self.assertEqual(decision["producer"]["kind"], "no_mapping")
+
+    def test_protection_via_app_reads_live_statuses_and_dispatches_merger(self) -> None:
+        # Реальный кейс владельца: fah-work в branch protection требует только
+        # native 'test' (producer-статусов нет). GITHUB_TOKEN получает 403,
+        # protection-клиент читает live protection -- канал готов, merger
+        # диспатчится. Раньше здесь был skip «mapping отсутствует».
+        policy = channel(
+            "work-28",
+            repository="free-autonomy-harness/fah-work",
+            pr=28,
+            native_checks=("test",),
+        )
+        self.setup_channel(policy)
+
+        def forbidden(path: str):
+            raise GitHubError(403, "Forbidden", path)
+
+        self.reader.on_get(
+            f"/repos/{policy.repository}/branches/main/"
+            "protection/required_status_checks",
+            forbidden,
+        )
+        # Только protection-клиент видит live protection; reader остаётся 403.
+        # Если код вернётся к reader'у, тест снова станет skip'ом и упадёт.
+        self.protector.on_get(
+            f"/repos/{policy.repository}/branches/main/"
+            "protection/required_status_checks",
+            {"contexts": ["test"]},
+        )
+        manifest = self.write_manifest(policy)
+        code, stdout, stderr = self.run_cli(
+            self.base_argv(manifest) + ["--apply"]
+        )
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual(len(self.app.posts), 1)
+        self.assertIn("manual-dev-merge.yml/dispatches", self.app.posts[0][0])
+        plan = json.loads(stdout)
+        self.assertEqual(plan["ready"], ["work-28"])
+        self.assertEqual(
+            plan["decisions"][0]["producer"]["reason"],
+            "required producer-statuses нет (branch protection)",
+        )
+
+    def test_protection_via_app_404_is_unprotected_branch(self) -> None:
+        # 404 от protection-клиента = ветка без protection (как
+        # fah-manage-settings main): required statuses нет, merger
+        # диспатчится, а не скипается.
+        policy = channel(
+            "manage-75",
+            repository="free-autonomy-harness/fah-manage-settings",
+            pr=75,
+            head_ref="feat/channel-gen-pr2",
+        )
+        self.setup_channel(policy)
+
+        def not_protected(path: str):
+            raise GitHubError(404, "Branch not protected", path)
+
+        def forbidden(path: str):
+            raise GitHubError(403, "Forbidden", path)
+
+        self.reader.on_get(
+            f"/repos/{policy.repository}/branches/main/"
+            "protection/required_status_checks",
+            forbidden,
+        )
+        self.protector.on_get(
+            f"/repos/{policy.repository}/branches/main/"
+            "protection/required_status_checks",
+            not_protected,
+        )
+        manifest = self.write_manifest(policy)
+        code, stdout, stderr = self.run_cli(
+            self.base_argv(manifest) + ["--apply"]
+        )
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual(len(self.app.posts), 1)
+        self.assertIn("manual-dev-merge.yml/dispatches", self.app.posts[0][0])
+        plan = json.loads(stdout)
+        self.assertEqual(plan["ready"], ["manage-75"])
+
+    def test_protection_token_env_builds_separate_read_client(self) -> None:
+        with mock.patch.dict(
+            os.environ,
+            {"PROTECTION_TOKEN": "protection-token"},
+        ):
+            with mock.patch.object(mt, "GitHub") as ctor:
+                client = mt.protection_client()
+        ctor.assert_called_once_with(token="protection-token")
+        self.assertIs(client, ctor.return_value)
+
+    def test_no_protection_token_env_returns_none(self) -> None:
+        with mock.patch.dict(os.environ, {"PROTECTION_TOKEN": ""}):
+            self.assertIsNone(mt.protection_client())
 
     def test_unknown_status_state_blocks(self) -> None:
         policy = self.core_channel()

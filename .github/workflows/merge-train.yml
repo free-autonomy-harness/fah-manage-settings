@@ -38,8 +38,8 @@ on:
   schedule:
     - cron: "*/15 * * * *"
 
-# Два токена с разными обязанностями:
-#   * GITHUB_TOKEN (workflow token) -- ВСЕ чтения: PR/files, check-runs,
+# Три токена с разными обязанностями:
+#   * GITHUB_TOKEN (workflow token) -- ВСЕ обычные чтения: PR/files, check-runs,
 #     commit statuses, workflow runs, artifacts. Ровно эти permissions и
 #     запрошены ниже; administration (branch protection) GITHUB_TOKEN не
 #     получает никогда -- 403 трактуется как R3 (declared mapping/skip).
@@ -47,6 +47,9 @@ on:
 #     Установке App доступны только actions/contents/pull-requests/
 #     administration, но НЕ checks/statuses (live permission-зонд), поэтому
 #     App не может обслуживать чтения train'а.
+#   * read-only App-токен (administration: read) -- ТОЛЬКО чтение branch
+#     protection, которое GITHUB_TOKEN не может обслужить в принципе. Он не
+#     диспатчит и не мутирует.
 permissions:
   contents: read
   pull-requests: read
@@ -107,6 +110,21 @@ jobs:
             exit 1
           fi
 
+      # Read-only App-токен для branch protection: administration есть только
+      # у установки App, у GITHUB_TOKEN её нет вообще (403 на любой репо,
+      # включая собственный). Токен минимальный -- administration: read, без
+      # write и без actions: он ничего не диспатчит и не мутирует. Отдельный
+      # шаг (а не permission-* на write-токене выше) сохраняет разделение:
+      # write-токен не читает, read-токен не пишет.
+      - name: Protection App token
+        id: protection
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ secrets.MANAGE_APP_ID }}
+          private-key: ${{ secrets.MANAGE_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          permission-administration: read
+
       # App-токен -- ТОЛЬКО запись: workflow_dispatch producer/merger. Никаких
       # permission-* на чтение: их обслуживает GITHUB_TOKEN, а checks/statuses
       # установке App вообще не выданы (live permission-зонд), поэтому запрос
@@ -125,10 +143,12 @@ jobs:
       - name: Run merge train
         env:
           # GH_TOKEN -- read-клиент (workflow token), APP_TOKEN -- write-клиент
-          # (App). Скрипт держит их раздельно: GET'ы только первым, POST --
-          # только вторым.
+          # (App), PROTECTION_TOKEN -- read-only App-клиент administration:
+          # read. Скрипт держит их раздельно: обычные GET'ы только первым,
+          # POST -- только вторым, branch protection -- только третьим.
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           APP_TOKEN: ${{ steps.app.outputs.token }}
+          PROTECTION_TOKEN: ${{ steps.protection.outputs.token }}
           EVENT_NAME: ${{ github.event_name }}
           HARNESS_PAUSED: ${{ vars.HARNESS_PAUSED }}
           HARNESS_OPERATOR: ${{ vars.HARNESS_OPERATOR }}
