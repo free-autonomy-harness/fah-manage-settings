@@ -11,6 +11,7 @@ GitHub `fah-manage-settings` (декларативная настройка ор
 |---|---|
 | `settings.yml` | источник истины для `manage / settings`: защита веток, discovery, targets, Pages |
 | `harness.yml` | декларативный конфиг Variables инфра-репо (единственный владелец variables-слоя) |
+| `harness.lock.yml` | managed index Variables (per-copy repo/hash): авторизует `repo -> repo` и absent-удаление; value-free, пишет только PR-цикл |
 | `scripts/harness_config.py` | strict loader + валидатор + CLI `harness.yml` (без сети) |
 | `scripts/reconcile.py` | reconcile GitHub Actions Variables из `harness.yml` (plan/apply/verify) + drift-отчёт |
 | `bootstrap/app-manifest.yml` | файл-источник прав Admin App `free-autonomy-harness-settings` |
@@ -59,6 +60,33 @@ GitHub `fah-manage-settings` (декларативная настройка ор
 dispatch-only (`if:` обоих шагов), поэтому schedule до enablement reconcile
 не запускает; после снятия обеих `if:` schedule получит shell-default
 `MODE=verify`. Перед применением прогоняются юнит-тесты.
+
+## Managed index `harness.lock.yml`
+
+`harness.lock.yml` рядом с `harness.yml` фиксирует, какими копиями Variables
+владеет харнес: `copies: {repo: sha256(value)[:16]}` на каждую копию
+(org-копия — зарезервированный ключ `$org`). Reconcile читает lock **только
+из checkout** (запись через Contents API и `contents: write` для этого
+запрещены), сверяет `harness_schema` с `version` из `harness.yml` до любых
+API-вызовов (mismatch = `CONFIG`, exit 1 во всех режимах) и только по lock
+делает `repo -> repo` переход и absent-удаление копий вне declared repos
+(hash копии сверяется с lock, перед DELETE — CAS GET, после DELETE —
+read-back: 404 успех, 200 = BLOCKED без повторного DELETE). Без lock копия
+вне scope = `UNMANAGED`; stale-записи lock (имя не в конфиге, scope
+mismatch) = явный `INFO` без удаления.
+
+Перегенерация — обычным PR-циклом, атомарно и только в файл с basename
+`harness.lock.yml`:
+
+```bash
+python3 scripts/reconcile.py --config harness.yml --owner <owner> \
+  --write-lock harness.lock.yml          # merge: pending sources сохраняются
+python3 scripts/reconcile.py --config harness.yml --owner <owner> \
+  --write-lock harness.lock.yml --prune  # удалить больше не объявленное
+```
+
+`--write-lock` — отдельное действие (не с `--plan/--apply/--verify/
+--report-to`) и не ходит в GitHub; `--lock PATH` для него необязателен.
 
 ## Права App — один файл
 
