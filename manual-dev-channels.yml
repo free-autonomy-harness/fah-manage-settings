@@ -6432,3 +6432,269 @@ channels:
     allowed_paths:
       - manual-dev-channels.yml
       - tests/test_manual_dev_merge.py
+
+  # Policy wave 32 (stacked on wave 31, PR #112): live open PR queue checked
+  # on 2026-12-19 from the pulls API, pulls/N/files and check-runs on the exact
+  # head SHA: PR open, base main, not draft, native check-runs on the head SHA
+  # success, and allowed_paths is the exact pulls/N/files set (alphabetical).
+  # repository+PR / repository+head_ref uniqueness holds against all channels
+  # above except the explicitly suffixed -55b/-111b/-30b entries: policy_ref
+  # cannot modify existing main channels, so a PR whose live path set drifted
+  # from its old channel gets a NEW suffixed channel and the old one stays
+  # untouched for audit.
+  # Not duplicated here: fah-docs-30/31 already exist enabled with the same
+  # live path sets (fah-docs-30's comment head is stale, path set is equal),
+  # and fah-core#341 is already covered by enabled fah-core-341 at its exact
+  # head 4329439c and exact path set.
+  # core-ab-removal is DEFERRED: fah-core#341 was rejected (not the
+  # removal scope, cached reject) and a removal channel cannot exist without
+  # a PR (pr/head_ref are required). T113 waits for a new full removal head;
+  # its channel will carry exactly scripts/ab_compare.py,
+  # tests/test_ab_compare.py, docs/operator-runbook.md,
+  # scripts/ab_download_reports.py.
+  # manage#103 (policy wave 26: verify-31 paths + self-103) is superseded by
+  # this wave; closing #103 is up to the owner.
+  fah-core-365:
+    # Verified head 3c26ea7d2a6ab728b0660ba860a901e46153f715; native test=success;
+    # live pulls/365/files == allowed_paths (2 paths).
+    enabled: true
+    repository: free-autonomy-harness/fah-core
+    base_ref: main
+    head_ref: fix/target-label-resolution
+    pr: 365
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - scripts/common.py
+      - tests/test_target_resolution.py
+
+  fah-core-366:
+    # Verified head c5b9f4bd4dde91a2efa7e8bd0b96172adf545915; native test=success;
+    # live pulls/366/files == allowed_paths (3 paths).
+    enabled: true
+    repository: free-autonomy-harness/fah-core
+    base_ref: main
+    head_ref: fix/gitleaks-secret-expressions
+    pr: 366
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - .gitleaks.toml
+      - guard/check.py
+      - tests/test_guard.py
+
+  fah-work-61:
+    # Verified head 9c7117fdaa5f5a3b81e5e2153afe32b51f506401; native test=success;
+    # live pulls/61/files == allowed_paths (3 paths).
+    enabled: true
+    repository: free-autonomy-harness/fah-work
+    base_ref: main
+    head_ref: fix/gitleaks-secret-expressions
+    pr: 61
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - .gitleaks.toml
+      - scripts/gitleaks_scan.py
+      - tests/test_gitleaks_gate.py
+
+  fah-manage-settings-113:
+    # Verified head c562a42eeedb02554be415e8b18815f7312c044b; native test=success;
+    # live pulls/113/files == allowed_paths (2 paths).
+    enabled: true
+    repository: free-autonomy-harness/fah-manage-settings
+    base_ref: main
+    head_ref: feat/snap-decision-client
+    pr: 113
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - scripts/decision_model.py
+      - tests/test_decision_model.py
+
+  fah-manage-settings-111b:
+    # Suffixed: PR #111 itself carries a DISABLED self-channel with id
+    # fah-manage-settings-111 (stacked-on-#86 note); policy_ref cannot modify
+    # channels, so this enabled entry uses -111b to keep channel_id unique
+    # after both merge. Verified head
+    # 92b645d1bcc55a79124b995321188594053a7431; native test=success; live
+    # pulls/111/files == allowed_paths (6 paths).
+    enabled: true
+    repository: free-autonomy-harness/fah-manage-settings
+    base_ref: main
+    head_ref: feat/parallel-merge-train-lanes
+    pr: 111
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - .github/workflows/manual-dev-merge.yml
+      - .github/workflows/merge-train.yml
+      - manual-dev-channels.yml
+      - scripts/merge_train.py
+      - tests/test_manual_dev_merge.py
+      - tests/test_merge_train.py
+
+  fah-core-358:
+    # Deferred from wave 31 after meta-review reject. Verified head
+    # babef2d8a027e0c37d1feb2f0c820b069818c0b5; native test=success; live
+    # pulls/358/files == allowed_paths (2 paths). Independent Savant review on
+    # this exact head: premerge_gate only validates the dispatcher's stream
+    # selection tuple (malformed data becomes fail-closed
+    # ReviewerUnavailableError instead of a traceback) plus tests; no
+    # permission/secret changes. meta-review App reviews the merge itself.
+    enabled: true
+    repository: free-autonomy-harness/fah-core
+    base_ref: main
+    head_ref: fix/t77-premerge-gate-nits
+    pr: 358
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - scripts/premerge_gate.py
+      - tests/test_premerge_gate.py
+
+  fah-core-360:
+    # Deferred from wave 31 after meta-review reject. Verified head
+    # 778910f5ce9646c426064f7889b3c49da353d8cb; native test=success; live
+    # pulls/360/files == allowed_paths (8 paths). Independent Savant review on
+    # this exact head: actor_gate.py is fail-closed (empty OPERATOR permits
+    # nothing) and each workflow runs it before any App token; the change
+    # NARROWS who may dispatch, it does not broaden rights. meta-review App
+    # reviews the merge itself.
+    enabled: true
+    repository: free-autonomy-harness/fah-core
+    base_ref: main
+    head_ref: feat/contributor-gate-core
+    pr: 360
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - .github/workflows/ab-batch.yml
+      - .github/workflows/harness-edit.yml
+      - .github/workflows/publish.yml
+      - .github/workflows/resume.yml
+      - .github/workflows/state.yml
+      - scripts/actor_gate.py
+      - tests/test_actor_gate.py
+      - tests/test_actor_gate_workflow.py
+
+  fah-core-361:
+    # Deferred from wave 31 after meta-review reject. Verified head
+    # ab5bc15e1178b9cd09903dcb48ff2cbc216ca886; native test=success; live
+    # pulls/361/files == allowed_paths (2 paths). Independent Savant review on
+    # this exact head: progress_check adds one finished/stage consistency rule
+    # (finished: true with patch/verify/external still pending/running is a
+    # contradiction) plus tests; it only makes the report validator
+    # STRICTER, no merge/guard bypass. meta-review App reviews the merge.
+    enabled: true
+    repository: free-autonomy-harness/fah-core
+    base_ref: main
+    head_ref: fix/progress-validator-consistency
+    pr: 361
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - scripts/progress_check.py
+      - tests/test_progress_check.py
+
+  fah-docs-32:
+    # Verified head aa79d965eb53ca6cc85a409563c727d0667b9b75; native docs=success;
+    # live pulls/32/files == allowed_paths (1 path).
+    enabled: true
+    repository: free-autonomy-harness/fah-docs
+    base_ref: main
+    head_ref: docs/agent-guide-work-refresh
+    pr: 32
+    native_checks: [docs]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - guides/agent-guide-work.md
+
+  fah-work-55b:
+    # Suffixed duplicate of enabled fah-work-55: the merger rejected #55 with
+    # "path scope mismatch: extra=tests/test_check_models_routes.py" and
+    # policy_ref cannot modify an existing main channel. Full live file set at
+    # head 7c95796e5bbea163e8c2a4b3deb2a116c407cadf; native test=success
+    # (9 paths). The old channel stays untouched for audit.
+    enabled: true
+    repository: free-autonomy-harness/fah-work
+    base_ref: main
+    head_ref: fix/dispatch-ref-guards
+    pr: 55
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - .github/workflows/agent.yml
+      - .github/workflows/check-models.yml
+      - .github/workflows/cost-report.yml
+      - .github/workflows/lessons-extract.yml
+      - .github/workflows/provider-smoke.yml
+      - .github/workflows/test-user.yml
+      - tests/test_check_models_routes.py
+      - tests/test_provider_smoke.py
+      - tests/test_workflow_dispatch_ref_guards.py
+
+  fah-verify-30b:
+    # Suffixed duplicate of enabled fah-verify-30: the merger rejected #30
+    # with "path scope mismatch:
+    # extra=tests/test_workflow_dispatch_ref_guards.py" and policy_ref cannot
+    # modify an existing main channel. Full live file set at head
+    # 4c41a5f2eb2eab112ae921996e425635f8532a21; native test+verify=success
+    # (15 paths). The old channel stays untouched for audit.
+    enabled: true
+    repository: free-autonomy-harness/fah-verify
+    base_ref: main
+    head_ref: fix/meta-review-hardening
+    pr: 30
+    native_checks: [test, verify]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - .github/workflows/ci.yml
+      - .github/workflows/meta-review.yml
+      - README.md
+      - checks.yml
+      - docs/agent-guide.md
+      - scripts/meta_review.py
+      - scripts/profiles.py
+      - scripts/static_site.py
+      - tests/test_ci_workflow.py
+      - tests/test_immunity.py
+      - tests/test_meta_review.py
+      - tests/test_meta_review_workflow.py
+      - tests/test_nvidia_key.py
+      - tests/test_profiles.py
+      - tests/test_workflow_dispatch_ref_guards.py
+
+  fah-verify-31b:
+    # Suffixed successor of enabled fah-verify-31 (5 paths, head db58510f):
+    # PR #31 now has 7 files and manage#103 (wave 26, dirty/unmergeable) tried
+    # to update the old channel; policy_ref cannot modify main channels, so
+    # this NEW enabled record carries the full live set. Verified head
+    # 2e384d0557006659e2ce90a4bf8ab882900338d5; native test+verify=success.
+    enabled: true
+    repository: free-autonomy-harness/fah-verify
+    base_ref: main
+    head_ref: feat/multi-key-verify
+    pr: 31
+    native_checks: [test, verify]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - README.md
+      - docs/agent-guide.md
+      - fah.config.yml
+      - scripts/review_streams.py
+      - scripts/stream_lease.py
+      - tests/test_review_streams.py
+      - tests/test_stream_lease.py
