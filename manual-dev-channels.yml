@@ -3446,7 +3446,7 @@ channels:
 
   core-265:
     # Verified head 80ac928211e39e3ecb35a537e807a031441ff944; native test=success.
-    enabled: true
+    enabled: false
     repository: free-autonomy-harness/fah-core
     base_ref: main
     head_ref: fix/issues-cleanup-guards
@@ -3746,7 +3746,7 @@ channels:
   fah-work-22:
     # Verified head 25f046df05f0e435c5536022291deb872ef5ac7b; native test=success.
     # Files API re-checked on this exact head: unchanged, 26 files == allowed_paths.
-    enabled: true
+    enabled: false
     repository: free-autonomy-harness/fah-work
     base_ref: main
     head_ref: fix/work-workflows-review
@@ -4712,7 +4712,7 @@ channels:
   fah-work-43:
     # Verified head 62799c1c9131351b50ed4488dc0d0b695fd2d6b8; native test=success;
     # live pulls/43/files == allowed_paths (2 paths).
-    enabled: true
+    enabled: false
     repository: free-autonomy-harness/fah-work
     base_ref: main
     head_ref: feat/testuser-slice-e-requirements-source
@@ -4760,7 +4760,7 @@ channels:
   fah-work-47:
     # Verified head 7adc2381bd13ade38c3448534d8996c2645697ed; native test=success;
     # live pulls/47/files == allowed_paths (2 paths).
-    enabled: true
+    enabled: false
     repository: free-autonomy-harness/fah-work
     base_ref: main
     head_ref: fix/t95-test-user-browser-hardening
@@ -4829,7 +4829,7 @@ channels:
   fah-manage-settings-58:
     # Verified head 3ab8f596a3387f7df48381244924a82f274ade81; native test=success;
     # live pulls/58/files == allowed_paths (6 paths).
-    enabled: true
+    enabled: false
     repository: free-autonomy-harness/fah-manage-settings
     base_ref: main
     head_ref: feat/meta-review-stream-dispatch
@@ -4864,7 +4864,7 @@ channels:
   fah-connection-8:
     # Verified head be4aaea52931fc1cf362b503d25f5d300c74bd15; native test=success;
     # live pulls/8/files == allowed_paths (2 paths).
-    enabled: true
+    enabled: false
     repository: free-autonomy-harness/fah-connection
     base_ref: main
     head_ref: fix/t94-bus-publish-durability
@@ -4893,7 +4893,7 @@ channels:
   fah-shell-32:
     # Verified head 7696a03d6fe28c3113241ffa2f6902a824b027a8; native unit=success, parity=success;
     # live pulls/32/files == allowed_paths (6 paths).
-    enabled: true
+    enabled: false
     repository: free-autonomy-harness/fah-shell
     base_ref: main
     head_ref: feat/t81-ab-port-nits
@@ -5014,7 +5014,7 @@ channels:
   fah-work-54:
     # Verified head 08c1dea3fdf31d58b64484f1d6905428dd88d36a; native test=success;
     # live pulls/54/files == allowed_paths (2 paths).
-    enabled: true
+    enabled: false
     repository: free-autonomy-harness/fah-work
     base_ref: main
     head_ref: fix/subagent-monitor-subq
@@ -5052,7 +5052,7 @@ channels:
     # Verified head b31a467bf5342eb183b61844a7592c5488f6e7ff; native test=success;
     # live pulls/269/files == allowed_paths (12 paths).
     # Core rebase queue: re-check head/files before dispatch.
-    enabled: true
+    enabled: false
     repository: free-autonomy-harness/fah-core
     base_ref: main
     head_ref: feat/giveup-core
@@ -5130,7 +5130,7 @@ channels:
   fah-core-329:
     # Verified head 001ec255b46c34e1e675c76e0ca83c23e6d441e9; native test=success;
     # live pulls/329/files == allowed_paths (4 paths).
-    enabled: true
+    enabled: false
     repository: free-autonomy-harness/fah-core
     base_ref: main
     head_ref: feat/dynamic-subq-slots
@@ -5163,7 +5163,7 @@ channels:
   fah-shell-37:
     # Verified head ccbe20600e010359d6fe75a818b1355fea941555; native unit=success, parity=success;
     # live pulls/37/files == allowed_paths (5 paths).
-    enabled: true
+    enabled: false
     repository: free-autonomy-harness/fah-shell
     base_ref: main
     head_ref: feat/ab-report-arm-features
@@ -5181,7 +5181,7 @@ channels:
   fah-verify-28:
     # Verified head ad472ec992f15617e64e8210d6779e3e6d638b19; native test=success, verify=success;
     # live pulls/28/files == allowed_paths (2 paths).
-    enabled: true
+    enabled: false
     repository: free-autonomy-harness/fah-verify
     base_ref: main
     head_ref: fix/static-site-relative-root
@@ -5216,7 +5216,7 @@ channels:
   # pulls/N/files set (alphabetical).
   fah-core-331:
     # Verified head 0040a3555757d6d6d42e28d44863a746aeece6cc; native test=success; live files == allowed_paths (17 paths).
-    enabled: true
+    enabled: false
     repository: free-autonomy-harness/fah-core
     base_ref: main
     head_ref: fix/dispatch-ref-guards
@@ -5265,7 +5265,7 @@ channels:
 
   fah-verify-29:
     # Verified head 9a7f2d7f340f3f404d020a738155b39d41ce638d; native test=success, verify=success; live files == allowed_paths (4 paths).
-    enabled: true
+    enabled: false
     repository: free-autonomy-harness/fah-verify
     base_ref: main
     head_ref: fix/dispatch-ref-guards
@@ -5315,7 +5315,7 @@ channels:
 
   fah-core-334:
     # Verified head 4d41ec56062d8d807185a0740d4f102dae083d01; native test=success; live files == allowed_paths (2 paths).
-    enabled: true
+    enabled: false
     repository: free-autonomy-harness/fah-core
     base_ref: main
     head_ref: fix/deploy-scaffold-permissions
@@ -5347,7 +5347,7 @@ channels:
 
   fah-manage-settings-86:
     # Verified head 9e2997bade7bc23a76123186809a2f5d5b8fece6; native test=success; live files == allowed_paths (7 paths).
-    enabled: true
+    enabled: false
     repository: free-autonomy-harness/fah-manage-settings
     base_ref: main
     head_ref: feat/trusted-merger-dispatch
@@ -5680,7 +5680,7 @@ channels:
   # allowed_paths is the exact pulls/N/files set (alphabetical).
   fah-work-57:
     # Verified head 15bc74df088227befcf270e8cbc0696ea25e3047; native test=success; live files == allowed_paths (2 paths).
-    enabled: true
+    enabled: false
     repository: free-autonomy-harness/fah-work
     base_ref: main
     head_ref: fix/test-user-live-review-models
@@ -5708,7 +5708,7 @@ channels:
 
   fah-core-338:
     # Verified head 60f4f5176755634da173b67a7a7176960ca22ed5; native test=success; live files == allowed_paths (2 paths).
-    enabled: true
+    enabled: false
     repository: free-autonomy-harness/fah-core
     base_ref: main
     head_ref: fix/premerge-skipped-jobs
@@ -5722,7 +5722,7 @@ channels:
 
   fah-core-339:
     # Verified head c0b9eec9199bcc6ac6a8a20204a181f8a7f33c9a; native test=success; live files == allowed_paths (1 path).
-    enabled: true
+    enabled: false
     repository: free-autonomy-harness/fah-core
     base_ref: main
     head_ref: fix/runbook-links-after-docs-cutover
@@ -5783,7 +5783,7 @@ channels:
 
   fah-manage-settings-98:
     # Self-channel for PR #98 (wave 21); head advances with each push; re-GET before dispatch.
-    enabled: true
+    enabled: false
     repository: free-autonomy-harness/fah-manage-settings
     base_ref: main
     head_ref: chore/policy-wave21
@@ -5804,7 +5804,7 @@ channels:
   fah-shell-40:
     # Verified head 8bf69447781ff9c1ceb68a1e11ff1decb155aff3; native unit=success, parity=success;
     # live pulls/40/files == allowed_paths (8 paths).
-    enabled: true
+    enabled: false
     repository: free-autonomy-harness/fah-shell
     base_ref: main
     head_ref: feat/multi-key-shell
@@ -5859,7 +5859,7 @@ channels:
 
   fah-manage-settings-99:
     # Self-channel for PR #99 (wave 22); head advances with each push; re-GET before dispatch.
-    enabled: true
+    enabled: false
     repository: free-autonomy-harness/fah-manage-settings
     base_ref: main
     head_ref: chore/policy-wave22
@@ -5908,7 +5908,7 @@ channels:
   fah-shell-41:
     # Verified head 394db0fbec76d3969fdf0dacb3be91bcca16fabb; native unit=success, parity=success;
     # live pulls/41/files == allowed_paths (2 paths).
-    enabled: true
+    enabled: false
     repository: free-autonomy-harness/fah-shell
     base_ref: main
     head_ref: fix/t71-candidate-report-nits
@@ -5922,7 +5922,7 @@ channels:
 
   fah-manage-settings-100:
     # Self-channel for PR #100 (wave 23); head advances with each push; re-GET before dispatch.
-    enabled: true
+    enabled: false
     repository: free-autonomy-harness/fah-manage-settings
     base_ref: main
     head_ref: chore/policy-wave23
@@ -5945,7 +5945,7 @@ channels:
   fah-core-346:
     # Verified head 8e48062e647b119fa19e6be362a3cb277d922a92; native test=success;
     # live pulls/346/files == allowed_paths (5 paths).
-    enabled: true
+    enabled: false
     repository: free-autonomy-harness/fah-core
     base_ref: main
     head_ref: docs-split/282-part1
@@ -5964,7 +5964,7 @@ channels:
     # Verified head ca0298c0242948d6f064eb6a3e442e59c0aff42f; native test=success;
     # live pulls/347/files == allowed_paths (1 path).
     # Stacked on docs-split/282-part1: base_ref=main, merger отказывает, пока стек не влит.
-    enabled: true
+    enabled: false
     repository: free-autonomy-harness/fah-core
     base_ref: main
     head_ref: docs-split/282-part2
@@ -6028,7 +6028,7 @@ channels:
   fah-core-332:
     # Verified head 9f01f48526fe3622cd64594e46ebde3614d6d557; native test=success;
     # live pulls/332/files == allowed_paths (3 paths).
-    enabled: true
+    enabled: false
     repository: free-autonomy-harness/fah-core
     base_ref: main
     head_ref: subq-multi-key
@@ -6043,7 +6043,7 @@ channels:
 
   fah-manage-settings-101:
     # Self-channel for PR #101 (wave 24); head advances with each push; re-GET before dispatch.
-    enabled: true
+    enabled: false
     repository: free-autonomy-harness/fah-manage-settings
     base_ref: main
     head_ref: chore/policy-wave24
@@ -6058,7 +6058,7 @@ channels:
   fah-core-351:
     # Verified head 643b052db508332da1aca11eba669a29d77e2005; native test=success;
     # live pulls/351/files == allowed_paths (2 paths).
-    enabled: true
+    enabled: false
     repository: free-autonomy-harness/fah-core
     base_ref: main
     head_ref: fix/target-register-no-issue-finalize
@@ -6090,7 +6090,7 @@ channels:
   fah-core-353:
     # Verified head 9e1c4de8655a92f671a875bac1270f965157f11a; native test=success;
     # live pulls/353/files == allowed_paths (4 paths).
-    enabled: true
+    enabled: false
     repository: free-autonomy-harness/fah-core
     base_ref: main
     head_ref: feat/p-h26-probe-budget-wiring
@@ -6106,7 +6106,7 @@ channels:
 
   fah-manage-settings-102:
     # Self-channel for PR #102 (wave 25); head advances with each push; re-GET before dispatch.
-    enabled: true
+    enabled: false
     repository: free-autonomy-harness/fah-manage-settings
     base_ref: main
     head_ref: chore/policy-wave25
@@ -6120,7 +6120,7 @@ channels:
 
   fah-manage-settings-105:
     # Self-channel for PR #105 (dev-oauth rename fix); head advances with each push; re-GET before dispatch.
-    enabled: true
+    enabled: false
     repository: free-autonomy-harness/fah-manage-settings
     base_ref: main
     head_ref: fix/merger-dev-oauth-rename
@@ -6146,7 +6146,7 @@ channels:
   fah-connection-10:
     # Verified head ef7ef494af37727c51766c89795d7053f8256821; native test=success;
     # live pulls/10/files == allowed_paths (5 paths).
-    enabled: true
+    enabled: false
     repository: free-autonomy-harness/fah-connection
     base_ref: main
     head_ref: feat/t47-event-store-registry
@@ -6164,7 +6164,7 @@ channels:
   fah-core-355:
     # Verified head 9ea048009886d6536f6cfc6658e09a90156fd1be; native test=success;
     # live pulls/355/files == allowed_paths (2 paths).
-    enabled: true
+    enabled: false
     repository: free-autonomy-harness/fah-core
     base_ref: main
     head_ref: fix/news-resolver-r3-cap
@@ -6179,7 +6179,7 @@ channels:
   fah-core-356:
     # Verified head 4bf232851b725d8f4077cc3d04e3f1ff4bed3b82; native test=success;
     # live pulls/356/files == allowed_paths (2 paths).
-    enabled: true
+    enabled: false
     repository: free-autonomy-harness/fah-core
     base_ref: main
     head_ref: fix/t70-streams-core-nits
@@ -6193,7 +6193,7 @@ channels:
 
   fah-manage-settings-106:
     # Self-channel for PR #106 (wave 27); head advances with each push; re-GET before dispatch.
-    enabled: true
+    enabled: false
     repository: free-autonomy-harness/fah-manage-settings
     base_ref: main
     head_ref: chore/policy-wave27
@@ -6207,7 +6207,7 @@ channels:
 
   fah-manage-settings-108:
     # Self-channel for PR #108 (wave 28); head advances with each push; re-GET before dispatch.
-    enabled: true
+    enabled: false
     repository: free-autonomy-harness/fah-manage-settings
     base_ref: main
     head_ref: chore/policy-wave28
@@ -6234,7 +6234,7 @@ channels:
   # name and native_checks [] is rejected by the loader.
   fah-core-270:
     # Verified head 1ae7e59bcadc4ec6ae8b1818dac8171fbc19b5dc; native test=success; live files == allowed_paths (1 path).
-    enabled: true
+    enabled: false
     repository: free-autonomy-harness/fah-core
     base_ref: main
     head_ref: feat/giveup-labels
@@ -6247,7 +6247,7 @@ channels:
 
   fah-core-357:
     # Verified head e7ece5cf9361d1c600fe59fea3e1289a29bfe344; native test=success; live files == allowed_paths (4 paths).
-    enabled: true
+    enabled: false
     repository: free-autonomy-harness/fah-core
     base_ref: main
     head_ref: fix/dev-oauth-target-refs
@@ -6263,7 +6263,7 @@ channels:
 
   fah-manage-settings-109:
     # Self-channel for PR #109 (wave 29); head advances with each push; re-GET before dispatch.
-    enabled: true
+    enabled: false
     repository: free-autonomy-harness/fah-manage-settings
     base_ref: main
     head_ref: chore/policy-wave29
@@ -6283,7 +6283,7 @@ channels:
   # exact pulls/N/files set (alphabetical).
   fah-core-359:
     # Verified head 1d81e2695668fa46fb166e4fa228fd0f5070f0e1; native test=success; live files == allowed_paths (3 paths).
-    enabled: true
+    enabled: false
     repository: free-autonomy-harness/fah-core
     base_ref: main
     head_ref: fix/verify-pr-robust-dispatch
@@ -6298,7 +6298,7 @@ channels:
 
   fah-manage-settings-110:
     # Self-channel for PR #110 (wave 30); head advances with each push; re-GET before dispatch.
-    enabled: true
+    enabled: false
     repository: free-autonomy-harness/fah-manage-settings
     base_ref: main
     head_ref: chore/policy-wave30
@@ -6350,7 +6350,7 @@ channels:
     # Self-channel for PR #104 (fah-proxy merger circuit); head advances
     # with each push; re-GET before dispatch. allowed_paths is exactly the
     # four files this PR touches.
-    enabled: true
+    enabled: false
     repository: free-autonomy-harness/fah-manage-settings
     base_ref: main
     head_ref: chore/merger-proxy-repo
@@ -6421,7 +6421,7 @@ channels:
     # Self channel for policy wave 31 (PR #112); head advances with each push;
     # re-GET before dispatch. allowed_paths is exactly the two policy files
     # this PR touches.
-    enabled: true
+    enabled: false
     repository: free-autonomy-harness/fah-manage-settings
     base_ref: main
     head_ref: chore/policy-wave31
@@ -6602,7 +6602,7 @@ channels:
     # fixed by _new_self_channel_shape_problems: base main (GitHub retargets
     # this PR to main when wave 31 merges), head_ref == policy_ref, native
     # test, exactly the two policy files. Re-GET before dispatch.
-    enabled: true
+    enabled: false
     repository: free-autonomy-harness/fah-manage-settings
     base_ref: main
     head_ref: chore/policy-wave32
