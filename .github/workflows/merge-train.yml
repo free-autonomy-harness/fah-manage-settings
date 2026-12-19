@@ -35,11 +35,21 @@ on:
   schedule:
     - cron: "*/15 * * * *"
 
-# Все Actions-вызовы (workflow_dispatch, runs, artifacts) идут App-токеном
-# (GH_TOKEN), поэтому GITHUB_TOKEN нужен только checkout'у -- без лишнего
-# actions: write.
+# Два токена с разными обязанностями:
+#   * GITHUB_TOKEN (workflow token) -- ВСЕ чтения: PR/files, check-runs,
+#     commit statuses, workflow runs, artifacts. Ровно эти permissions и
+#     запрошены ниже; administration (branch protection) GITHUB_TOKEN не
+#     получает никогда -- 403 трактуется как R3 (declared mapping/skip).
+#   * App-токен MANAGE_APP_ID -- единственный POST (dispatch merger/producer).
+#     Установке App доступны только actions/contents/pull-requests/
+#     administration, но НЕ checks/statuses (live permission-зонд), поэтому
+#     App не может обслуживать чтения train'а.
 permissions:
   contents: read
+  pull-requests: read
+  checks: read
+  statuses: read
+  actions: read
 
 concurrency:
   group: manage-merge-train
@@ -94,12 +104,11 @@ jobs:
             exit 1
           fi
 
-      # Admin App token со строгим сужением прав до необходимого:
-      # actions: write -- workflow_dispatch producer/merger, чтение runs и
-      # artifacts; contents: read -- policy/PR files; pull-requests: read --
-      # PR metadata; checks: read -- check-runs (meta-review); statuses:
-      # read -- commit statuses (harness/verify, external/verify);
-      # Без permission-* токен получал ВСЕ права установки на 9 репозиториев.
+      # App-токен -- ТОЛЬКО запись: workflow_dispatch producer/merger. Никаких
+      # permission-* на чтение: их обслуживает GITHUB_TOKEN, а checks/statuses
+      # установке App вообще не выданы (live permission-зонд), поэтому запрос
+      # их здесь валил бы создание токена. Без permission-* токен получал ВСЕ
+      # права установки на 9 репозиториев.
       - name: Admin App token
         id: app
         uses: actions/create-github-app-token@v2
@@ -109,14 +118,14 @@ jobs:
           owner: ${{ github.repository_owner }}
           repositories: fah-core,fah-work,fah-console,fah-connection,fah-shell,fah-docs,fah-verify,oauth-worker-tool,fah-manage-settings
           permission-actions: write
-          permission-contents: read
-          permission-pull-requests: read
-          permission-checks: read
-          permission-statuses: read
 
       - name: Run merge train
         env:
-          GH_TOKEN: ${{ steps.app.outputs.token }}
+          # GH_TOKEN -- read-клиент (workflow token), APP_TOKEN -- write-клиент
+          # (App). Скрипт держит их раздельно: GET'ы только первым, POST --
+          # только вторым.
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          APP_TOKEN: ${{ steps.app.outputs.token }}
           EVENT_NAME: ${{ github.event_name }}
           HARNESS_PAUSED: ${{ vars.HARNESS_PAUSED }}
           HARNESS_OPERATOR: ${{ vars.HARNESS_OPERATOR }}
