@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Аудит, проверка и генерация manual-dev каналов (PR2).
+"""Аудит, проверка и генерация manual-dev каналов (PR3).
 
 Команды PR1 (read-only, без изменений контракта):
 
@@ -31,7 +31,15 @@
     workflow-ref = ветка PR (для PR merger-кода — ``ref=main``).  Генератор
     никогда не диспатчит.
 
-``cleanup`` остаётся в PR3 (lifecycle).
+Команда PR3 (lifecycle; по умолчанию dry-run, ``--write`` применяет):
+
+``cleanup``
+    Enabled-каналы на merged/closed PR → ``enabled: false`` + audit-комментарий
+    (PR-состояние, merge SHA/дата, причина) и правка guard enabled-set.
+    Backlog-маркер ``# enabled-on-merged: <причина>; owner <x>; since <date>``
+    (§5.3) или ``--allow-backlog`` оставляют канал enabled и видны как
+    W-BACKLOG. PR не найден → E-STALE-REPO. Disabled audit-записи не удаляются
+    и не переписываются (I6).
 
 GitHub-доступ только GET через ``scripts/gh.py::GitHub.get`` (проверяется
 тестом); никаких dispatch/записей в GitHub, токен не логируется.  После
@@ -52,7 +60,7 @@ import subprocess
 import sys
 import urllib.parse
 from collections import Counter
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any, Sequence
 
@@ -103,6 +111,10 @@ DEFAULT_REPOS: tuple[str, ...] = tuple(NATIVE_CHECKS)
 BLOCK_ID_RE = re.compile(r"^  ([^:#\s][^:#]*):\s*$")
 ENABLED_LINE_RE = re.compile(r"^    enabled:\s*(true|false)\s*$")
 BACKLOG_MARKER_RE = re.compile(r"#\s*enabled-on-merged:\s*(.*)$")
+# §5.3: маркер обязан нести причину, owner'а и дату. Свободный текст без них
+# не считается маркером и не оправдывает enabled-на-merged молча.
+BACKLOG_DATE_RE = re.compile(r"\b(\d{4}-\d{2}-\d{2})\b")
+BACKLOG_OWNER_RE = re.compile(r"\bowner\s+([^;.]+)")
 VERIFIED_HEAD_RE = re.compile(r"Verified head\s+([0-9a-f]{7,40})")
 # Аудит-комментарий — непрерывный run ``#``-строк от строки с ``Verified
 # head`` до ``enabled:``; на этих якорях run заканчивается (чужие
@@ -187,6 +199,10 @@ class Finding:
     channel: str
     detail: str
     severity: str = ""
+    # Advisory-W не повышается --strict'ом: исторические superseded-дубли
+    # (W-DUP) не удаляются (I6) и не расширяют права dispatch, поэтому
+    # strict-CI не должен быть вечно красным из-за audit-истории.
+    advisory: bool = False
 
     @property
     def base_severity(self) -> str:
@@ -197,6 +213,8 @@ class Finding:
     def effective_severity(self, strict: bool) -> str:
         if self.base_severity == "error":
             return "error"
+        if self.advisory:
+            return "warn"
         return "error" if strict else "warn"
 
     def as_json(self) -> dict[str, str]:
@@ -255,6 +273,19 @@ class MutateOutcome:
     def __post_init__(self) -> None:
         if self.notes is None:
             self.notes = []
+
+
+@dataclass
+class CleanupOutcome:
+    """Итог cleanup: действия по каналам, находки и (dry-run) diffs."""
+
+    actions: list[MutateAction]
+    findings: list[Finding]
+    changed: bool
+    written: bool = False
+    manifest_diff: str = ""
+    guard_diff: str = ""
+    notes: list[str] = field(default_factory=list)
 
 
 # ------------------------------------------------------------------------- API
@@ -360,6 +391,52 @@ def _pull_number(pr: dict[str, Any]) -> int:
     if isinstance(number, bool) or not isinstance(number, int) or number <= 0:
         raise ChannelGenError(f"PR payload без корректного number: {pr.get('number')!r}")
     return number
+
+
+# ------------------------------------------------------- backlog/cleanup text
+def parse_backlog_marker(text: str | None) -> tuple[str, str, str] | None:
+    """Разобрать backlog-маркер §5.3: ``(reason, owner, since)`` или ``None``.
+
+    Формат строгий: непустая причина + ``owner <name>`` + дата ``YYYY-MM-DD``.
+    Маркер без даты/owner'а не считается валидным: он не должен молча
+    оправдывать enabled-на-merged навсегда.
+    """
+    if not text:
+        return None
+    date = BACKLOG_DATE_RE.search(text)
+    owner = BACKLOG_OWNER_RE.search(text)
+    if date is None or owner is None:
+        return None
+    cut = min(date.start(), owner.start())
+    reason = text[:cut].strip(" \t;.,")
+    owner_name = owner.group(1).strip()
+    if not reason or not owner_name:
+        return None
+    return reason, owner_name, date.group(1)
+
+
+def pr_audit_date(pr: dict[str, Any]) -> str:
+    """Дата для audit-комментария cleanup: merged_at/closed_at, иначе сегодня."""
+    for key in ("merged_at", "closed_at", "updated_at"):
+        value = pr.get(key)
+        if isinstance(value, str) and len(value) >= 10:
+            return value[:10]
+    return datetime.date.today().isoformat()
+
+
+def disabled_comment(
+    pr: int, *, merged_sha: str | None, date: str, closed: bool
+) -> str:
+    """Audit-комментарий cleanup (§3.4): состояние PR, дата и причина."""
+    if closed:
+        return (
+            f"    # Disabled: PR #{pr} closed without merge on {date}; "
+            "kept for audit."
+        )
+    return (
+        f"    # Disabled: PR #{pr} merged as {merged_sha} on {date}; "
+        "kept for audit record."
+    )
 
 
 # -------------------------------------------------------- guard/manifest editing
@@ -828,6 +905,30 @@ class PolicyManifest:
             f"channel {channel_id!r}: head_ref line not found; refusing to edit"
         )
 
+    def with_disabled(self, channel_id: str, comment_line: str) -> str:
+        """``enabled: true`` → audit-комментарий + ``enabled: false`` (I6).
+
+        Меняется ровно строка enabled и вставляется одна ``#``-строка перед
+        ней; остальные байты блока и соседних блоков сохраняются.  Уже
+        disabled-запись возвращается без изменений (идемпотентность).
+        """
+        block = self.block(channel_id)
+        if block is None:
+            raise ChannelGenError(f"channel {channel_id!r} not found in manifest")
+        lines = list(self.lines)
+        for index in range(block.start, min(block.end, len(lines))):
+            match = ENABLED_LINE_RE.match(lines[index])
+            if not match:
+                continue
+            if match.group(1) == "false":
+                return self.text
+            lines[index] = lines[index].replace("enabled: true", "enabled: false")
+            lines.insert(index, comment_line)
+            return self._joined(lines, trailing_newline=self.text.endswith("\n"))
+        raise ChannelGenError(
+            f"channel {channel_id!r}: enabled line not found; refusing to edit"
+        )
+
 
 def _duplicate_finding(
     kind: str,
@@ -863,6 +964,7 @@ def _duplicate_finding(
         detail
         + " (superseded record: allowed_paths differ; the merger matches the"
         " exact PR file set, so at most one can match)",
+        advisory=True,
     )
 
 
@@ -1155,6 +1257,60 @@ def _splice_inline_literal(
     if inner[end : end + 1] == ",":
         return inner[: end + 1] + f' "{new_id}"' + inner[end + 1 :]
     return inner[:end] + f', "{new_id}"' + inner[end :]
+
+
+def guard_remove_id(text: str, test_name: str, old_id: str) -> str:
+    """Убрать ``old_id`` из ожидаемого множества ``test_name`` (§5.4).
+
+    Удаляется ровно литерал и одна соседняя запятая (или вся строка, если
+    литерал на ней один).  Отсутствующий id → текст без изменений.  Результат
+    обязан остаться set-литералом строк без ``old_id``, иначе отказ.
+    """
+    span = _expected_literal_span(text, test_name)
+    if span is None:
+        raise ChannelGenError(
+            f"cannot locate expected-set literal in {test_name}; "
+            "guard file is left unchanged (fail-closed)"
+        )
+    open_index, close_index = span
+    inner = text[open_index + 1 : close_index]
+    target = next(
+        ((content, start, end) for content, start, end in string_literals(inner)
+         if content == old_id),
+        None,
+    )
+    if target is None:
+        return text
+    _, start, end = target
+    line_start = inner.rfind("\n", 0, start) + 1
+    line_end = inner.find("\n", end)
+    if line_end == -1:
+        line_end = len(inner)
+    line = inner[line_start:line_end]
+    if re.fullmatch(rf"['\"]{re.escape(old_id)}['\"]\s*,?", line.strip()):
+        remove_start, remove_end = line_start, min(line_end + 1, len(inner))
+    else:
+        remove_start, remove_end = start, end
+        after = remove_end
+        while after < len(inner) and inner[after] in " \t":
+            after += 1
+        if after < len(inner) and inner[after] == ",":
+            remove_end = after + 1
+        else:
+            before = remove_start - 1
+            while before >= 0 and inner[before] in " \t":
+                before -= 1
+            if before >= 0 and inner[before] == ",":
+                remove_start = before
+    new_inner = inner[:remove_start] + inner[remove_end:]
+    result = text[: open_index + 1] + new_inner + text[close_index:]
+    elements = _literal_elements(result, test_name)
+    if elements is None or old_id in elements:
+        raise ChannelGenError(
+            f"guard_remove_id: {old_id!r} would not be removed cleanly from "
+            f"{test_name}; guard file is left unchanged (fail-closed)"
+        )
+    return result
 
 
 ASSERT_LINE_RE = re.compile(
@@ -1517,6 +1673,17 @@ class ChannelGen:
                             "(merger compares sets; noise in diff)",
                         )
                     )
+            marker = manifest.marker(channel_id)
+            if marker is not None and parse_backlog_marker(marker) is None:
+                findings.append(
+                    Finding(
+                        "E-BACKLOG-MARKER",
+                        channel_id,
+                        "enabled-on-merged marker must contain a reason, "
+                        "'owner <name>' and a YYYY-MM-DD date: "
+                        f"{marker!r}",
+                    )
+                )
 
         findings.extend(self._guard_findings(policies, require_guard=require_guard))
 
@@ -1618,7 +1785,7 @@ class ChannelGen:
                     if exc.status == 404:
                         continue
                     raise
-                if pr.get("merged_at"):
+                if pr.get("merged_at") and parse_backlog_marker(marker) is not None:
                     findings.append(
                         Finding(
                             "W-BACKLOG",
@@ -1645,6 +1812,7 @@ class ChannelGen:
             merged_at = pr.get("merged_at")
             state = str(pr.get("state") or "")
             if merged_at:
+                parsed_marker = parse_backlog_marker(marker)
                 if marker is None:
                     findings.append(
                         Finding(
@@ -1654,14 +1822,17 @@ class ChannelGen:
                             f"{merged_at}; disable or add backlog marker",
                         )
                     )
-                else:
+                elif parsed_marker is not None:
+                    reason, owner, since = parsed_marker
                     findings.append(
                         Finding(
                             "W-BACKLOG",
                             channel_id,
-                            f"enabled-on-merged marker: {marker}",
+                            f"enabled-on-merged marker: {reason}; "
+                            f"owner {owner}; since {since}",
                         )
                     )
+                # Malformed marker: E-BACKLOG-MARKER уже из статической проверки.
             elif state == "closed":
                 findings.append(
                     Finding(
@@ -1903,32 +2074,45 @@ class ChannelGen:
                             f"enabled={policy.enabled}, expected {enabled}"
                         )
                 guard_after = GuardTest(guard_path)
-                for test_name in (ID_GUARD_TEST, ENABLED_GUARD_TEST):
-                    ids = guard_after.literal_ids(test_name)
-                    if ids is None:
+                id_set = guard_after.literal_ids(ID_GUARD_TEST)
+                enabled_set = guard_after.literal_ids(ENABLED_GUARD_TEST)
+                if id_set is None or enabled_set is None:
+                    raise ChannelGenError(
+                        "post-write validation: cannot re-parse guard sets"
+                    )
+                # Literal-скан видит и склеенные литералы ("a" "b"), поэтому
+                # отдельность элементов проверяется AST-парсером.
+                id_elements = guard_after.element_ids(ID_GUARD_TEST)
+                if id_elements is None:
+                    raise ChannelGenError(
+                        "post-write validation: guard id set is not a "
+                        "parseable set of string constants (implicit "
+                        "concatenation?)"
+                    )
+                for channel_id, enabled in expected_enabled.items():
+                    if channel_id not in id_set or channel_id not in id_elements:
                         raise ChannelGenError(
-                            f"post-write validation: cannot re-parse guard set "
-                            f"{test_name}"
+                            f"post-write validation: {channel_id!r} is not a "
+                            "separate element of guard id set (implicit "
+                            "string concatenation?)"
                         )
-                    # Literal-скан видит и склеенные литералы ("a" "b"), поэтому
-                    # отдельность элементов проверяется AST-парсером.
-                    elements = guard_after.element_ids(test_name)
-                    if elements is None:
+                    if (channel_id in enabled_set) != enabled:
                         raise ChannelGenError(
-                            "post-write validation: guard set "
-                            f"{test_name} is not a parseable set of string "
-                            "constants (implicit concatenation?)"
+                            f"post-write validation: {channel_id!r} "
+                            f"enabled-set membership {channel_id in enabled_set} "
+                            f"!= expected {enabled}"
                         )
-                    for channel_id in expected_enabled:
-                        if channel_id not in ids:
+                    if enabled:
+                        enabled_elements = guard_after.element_ids(
+                            ENABLED_GUARD_TEST
+                        )
+                        if (
+                            enabled_elements is None
+                            or channel_id not in enabled_elements
+                        ):
                             raise ChannelGenError(
-                                f"post-write validation: {channel_id!r} missing "
-                                f"from guard set {test_name}"
-                            )
-                        if channel_id not in elements:
-                            raise ChannelGenError(
-                                f"post-write validation: {channel_id!r} is not a "
-                                f"separate element of guard set {test_name} "
+                                f"post-write validation: {channel_id!r} is not "
+                                "a separate element of guard enabled set "
                                 "(implicit string concatenation?)"
                             )
                 if len(after.blocks) != len(self.manifest.blocks) + blocks_delta:
@@ -2618,6 +2802,252 @@ class ChannelGen:
                 f"(state/base/head/files); nothing written (re-run self)"
             )
 
+    # -------------------------------------------------------------- cleanup
+    def cleanup(
+        self,
+        *,
+        repos: Sequence[str] = (),
+        all_records: bool = False,
+        allow_backlog: Sequence[str] = (),
+        write: bool = False,
+    ) -> CleanupOutcome:
+        """§3.4: enabled-на-merged/closed → disable + audit, backlog → W.
+
+        Итерируются только enabled-записи (``--all`` добавляет disabled в
+        отчёт и ничего не меняет).  404 = E-STALE-REPO (только enabled).
+        Валидный backlog-маркер §5.3 или ``--allow-backlog`` оставляют канал
+        enabled; под ``--strict`` это W-BACKLOG-finding (долг виден).
+        По умолчанию dry-run; ``--write`` пишет манифест и guard enabled-set
+        с post-write validation и авто-revert.
+        """
+        if self.api is None:
+            raise ChannelGenError("cleanup требует live GitHub API")
+        self._reload_local()
+        guard = self._require_guard()
+        policies = self.manifest.policies()  # strict schema: fail-closed
+        allowed = set(allow_backlog)
+        unknown = sorted(allowed - set(policies))
+        if unknown:
+            raise ChannelGenError(
+                f"--allow-backlog: неизвестные каналы {unknown} (fail-closed)"
+            )
+        actions: list[MutateAction] = []
+        findings: list[Finding] = []
+        # (channel_id, repo, pr, state, merged_at, comment_line)
+        targets: list[tuple[str, str, int, str, str | None, str]] = []
+        for channel_id, policy in sorted(policies.items()):
+            repo, number = policy.repository, policy.pr
+            if repos and repo not in repos:
+                continue
+            if not policy.enabled:
+                if all_records:
+                    actions.append(
+                        MutateAction(
+                            "report",
+                            channel_id,
+                            repo,
+                            number,
+                            "disabled audit record (not touched)",
+                        )
+                    )
+                continue
+            marker = self.manifest.marker(channel_id)
+            try:
+                pr = get_pull(self.api, repo, number)
+            except GitHubError as exc:
+                if exc.status != 404:
+                    raise
+                findings.append(
+                    Finding(
+                        "E-STALE-REPO",
+                        channel_id,
+                        f"PR {repo}#{number} not found (404): repository "
+                        "renamed/removed or PR deleted; enabled channel needs "
+                        "a manual decision",
+                    )
+                )
+                actions.append(
+                    MutateAction(
+                        "error", channel_id, repo, number, "PR not found (404)"
+                    )
+                )
+                continue
+            merged_at = pr.get("merged_at")
+            state = str(pr.get("state") or "")
+            date = pr_audit_date(pr)
+            if merged_at:
+                if channel_id in allowed:
+                    actions.append(
+                        MutateAction(
+                            "backlog",
+                            channel_id,
+                            repo,
+                            number,
+                            "--allow-backlog: stays enabled",
+                        )
+                    )
+                    findings.append(
+                        Finding(
+                            "W-BACKLOG",
+                            channel_id,
+                            f"enabled-on-merged kept by --allow-backlog "
+                            f"(merged {date})",
+                        )
+                    )
+                    continue
+                if marker is not None:
+                    parsed = parse_backlog_marker(marker)
+                    if parsed is None:
+                        findings.append(
+                            Finding(
+                                "E-BACKLOG-MARKER",
+                                channel_id,
+                                "enabled-on-merged marker must contain a "
+                                "reason, 'owner <name>' and a YYYY-MM-DD date: "
+                                f"{marker!r}",
+                            )
+                        )
+                        actions.append(
+                            MutateAction(
+                                "error",
+                                channel_id,
+                                repo,
+                                number,
+                                "malformed enabled-on-merged marker; "
+                                "fix or remove it manually",
+                            )
+                        )
+                        continue
+                    reason, owner, since = parsed
+                    actions.append(
+                        MutateAction(
+                            "backlog",
+                            channel_id,
+                            repo,
+                            number,
+                            f"marker: {reason}; owner {owner}; since {since}",
+                        )
+                    )
+                    findings.append(
+                        Finding(
+                            "W-BACKLOG",
+                            channel_id,
+                            f"enabled-on-merged marker: {reason}; "
+                            f"owner {owner}; since {since}",
+                        )
+                    )
+                    continue
+                sha = str(pr.get("merge_commit_sha") or "")
+                if not sha:
+                    head = pr.get("head") if isinstance(pr.get("head"), dict) else {}
+                    sha = str(head.get("sha") or "unknown")
+                actions.append(
+                    MutateAction(
+                        "disable",
+                        channel_id,
+                        repo,
+                        number,
+                        f"merged {date}; audit comment added",
+                    )
+                )
+                targets.append(
+                    (
+                        channel_id,
+                        repo,
+                        number,
+                        state,
+                        merged_at,
+                        disabled_comment(number, merged_sha=sha, date=date, closed=False),
+                    )
+                )
+            elif state == "closed":
+                actions.append(
+                    MutateAction(
+                        "disable",
+                        channel_id,
+                        repo,
+                        number,
+                        f"closed without merge {date}; audit comment added",
+                    )
+                )
+                targets.append(
+                    (
+                        channel_id,
+                        repo,
+                        number,
+                        state,
+                        merged_at,
+                        disabled_comment(
+                            number, merged_sha=None, date=date, closed=True
+                        ),
+                    )
+                )
+            else:
+                actions.append(
+                    MutateAction(
+                        "open", channel_id, repo, number, f"state={state or 'missing'}"
+                    )
+                )
+        if not targets:
+            return CleanupOutcome(
+                actions=actions, findings=findings, changed=False
+            )
+        manifest_text = self.manifest.text
+        for channel_id, _repo, _pr, _state, _merged, comment in targets:
+            manifest_text = PolicyManifest.from_text(
+                manifest_text, self.manifest.path
+            ).with_disabled(channel_id, comment)
+        guard_text = guard.text or ""
+        for channel_id, *_rest in targets:
+            guard_text = guard_remove_id(guard_text, ENABLED_GUARD_TEST, channel_id)
+            guard_text = guard_set_assert(guard_text, channel_id, False)
+        guard_text = guard_bump_counts(guard_text, 0, -len(targets))
+        manifest_diff = unified_diff_text(
+            self.manifest.text, manifest_text, self.manifest.path.name
+        )
+        guard_diff = unified_diff_text(guard.text or "", guard_text, guard.path.name)
+        if write:
+            self._cleanup_toc(targets)
+            self._apply_mutation(
+                manifest_text=manifest_text,
+                guard_text=guard_text,
+                expected_enabled={
+                    channel_id: False for channel_id, *_rest in targets
+                },
+                blocks_delta=0,
+                label="cleanup",
+            )
+        return CleanupOutcome(
+            actions=actions,
+            findings=findings,
+            changed=True,
+            written=write,
+            manifest_diff=manifest_diff,
+            guard_diff=guard_diff,
+        )
+
+    def _cleanup_toc(
+        self,
+        targets: Sequence[tuple[str, str, int, str, str | None, str]],
+    ) -> None:
+        """Повторный live-GET перед записью cleanup (TOCTOU, §3.1)."""
+        fresh = self._fresh()
+        for _channel_id, repo, number, state, merged_at, _comment in targets:
+            try:
+                pr = get_pull(fresh.api, repo, number)
+            except GitHubError as exc:
+                raise ChannelGenError(
+                    f"TOCTOU: {repo}#{number} became unreadable "
+                    f"({exc.status}) before write; nothing written"
+                ) from exc
+            again = (str(pr.get("state") or ""), pr.get("merged_at"))
+            if again != (state, merged_at):
+                raise ChannelGenError(
+                    f"TOCTOU: {repo}#{number} state changed from "
+                    f"{state}/{merged_at} to {again[0]}/{again[1]} during run; "
+                    "nothing written (re-run cleanup)"
+                )
+
 
 # --------------------------------------------------------------------- output
 SCAN_COLUMNS = ("channel", "pr", "head", "native", "files", "state", "verdict")
@@ -2662,7 +3092,11 @@ def format_check(result: CheckResult) -> str:
         for finding in result.findings
     ]
     counts = result.counts()
-    suffix = " (--strict: warnings are errors)" if result.strict else ""
+    suffix = (
+        " (--strict: warnings are errors; W-DUP advisory stays warn)"
+        if result.strict
+        else ""
+    )
     lines.append(f"check: {counts['error']} error(s), {counts['warn']} warning(s){suffix}")
     return "\n".join(lines)
 
@@ -2671,7 +3105,7 @@ def format_check(result: CheckResult) -> str:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Аудит/проверка/генерация manual-dev каналов "
-        "(PR2: scan/check/add/self)."
+        "(scan/check/add/self/cleanup)."
     )
     parser.add_argument(
         "command", choices=("scan", "check", "add", "cleanup", "self")
@@ -2702,6 +3136,13 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--issue", type=int, default=None, help="add: issue контекст")
     parser.add_argument(
         "--issue-repo", dest="issue_repo", default=None, help="add: репо issue"
+    )
+    parser.add_argument(
+        "--allow-backlog",
+        dest="allow_backlog",
+        action="append",
+        default=[],
+        help="cleanup: оставить канал enabled (backlog), repeatable",
     )
     parser.add_argument("--json", action="store_true", help="машиночитаемый вывод")
     parser.add_argument(
@@ -2790,15 +3231,92 @@ def report_mutation(
     return 1 if outcome.refused else 0
 
 
+def report_cleanup(
+    outcome: CleanupOutcome, *, json_output: bool, write: bool, strict: bool
+) -> int:
+    """Печать итога cleanup; exit 1 при ERROR (или WARN под --strict)."""
+    counts = {"error": 0, "warn": 0}
+    for finding in outcome.findings:
+        counts[finding.effective_severity(strict)] += 1
+    exit_code = 1 if counts["error"] else 0
+    if json_output:
+        print(
+            json.dumps(
+                {
+                    "command": "cleanup",
+                    "write": write,
+                    "strict": strict,
+                    "changed": outcome.changed,
+                    "written": outcome.written,
+                    "exit_code": exit_code,
+                    "counts": counts,
+                    "actions": [asdict(action) for action in outcome.actions],
+                    "findings": [finding.as_json() for finding in outcome.findings],
+                    "notes": list(outcome.notes),
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
+        return exit_code
+    for action in outcome.actions:
+        line = f"{action.action}: {action.channel} ({action.repo}#{action.pr})"
+        if action.detail:
+            line += f": {action.detail}"
+        print(line)
+    for finding in outcome.findings:
+        print(f"{finding.code} {finding.channel}: {finding.detail}")
+    for note in outcome.notes:
+        print(f"note: {note}")
+    if outcome.manifest_diff:
+        print(outcome.manifest_diff)
+    if outcome.guard_diff:
+        print(outcome.guard_diff)
+    suffix = " (--strict: warnings are errors)" if strict else ""
+    print(
+        f"cleanup: {counts['error']} error(s), {counts['warn']} warning(s){suffix}"
+    )
+    if not outcome.changed:
+        print("no changes")
+    elif not write:
+        print("dry-run: no files written (pass --write to apply)")
+    else:
+        print("written: manifest + guard updated")
+    return exit_code
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
-        if args.command == "cleanup":
-            raise ChannelGenError(
-                "'cleanup' is not implemented yet (planned for PR3: lifecycle)"
-            )
         manifest = PolicyManifest(args.manifest)
         guard = GuardTest(args.guard_test)
+
+        if args.command == "cleanup":
+            if args.offline:
+                raise ChannelGenError(
+                    "cleanup требует live GitHub API (--offline не поддерживается)"
+                )
+            if args.write and args.dry_run:
+                raise ChannelGenError("--write и --dry-run взаимоисключающие")
+            generator = ChannelGen(
+                ApiCache(_make_gh()),
+                manifest,
+                guard,
+                native_override=args.native_check,
+                channel_id_override=args.channel_id,
+            )
+            outcome = generator.cleanup(
+                repos=args.repo,
+                all_records=args.all_records,
+                allow_backlog=args.allow_backlog,
+                write=args.write,
+            )
+            return report_cleanup(
+                outcome,
+                json_output=args.json,
+                write=args.write,
+                strict=args.strict,
+            )
 
         if args.command in ("add", "self"):
             if args.offline:

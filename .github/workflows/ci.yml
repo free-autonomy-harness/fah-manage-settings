@@ -90,3 +90,46 @@ jobs:
           path: verify
       - name: Unit tests
         run: python -m unittest discover -s tests -v
+
+  # Policy-файлы (манифест каналов + guard-тест) обязаны быть согласованы:
+  # отдельный job на PR, которые их трогают. Path-фильтр считается локальным
+  # `git diff` по exact base SHA -- без paths-filter action, токена и секретов.
+  # Живой check с App token сюда НЕ добавляется (опционально позже отдельным PR).
+  channel-policy:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Policy paths filter (no token)
+        id: policy
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          if [ -z "$BASE_SHA" ]; then
+            # Базы нет -- не скипаем проверку молча (fail-safe в сторону check).
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if git diff --quiet "$BASE_SHA"...HEAD -- \
+            manual-dev-channels.yml tests/test_manual_dev_merge.py; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/setup-python@v5
+        if: steps.policy.outputs.changed == 'true'
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        if: steps.policy.outputs.changed == 'true'
+        run: python -m pip install -r requirements.txt
+      - name: Channel policy check (offline, strict)
+        if: steps.policy.outputs.changed == 'true'
+        run: python3 scripts/channel_gen.py check --offline --strict

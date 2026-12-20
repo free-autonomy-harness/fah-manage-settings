@@ -1,4 +1,5 @@
-"""Тесты ``channel_gen`` (PR1: scan/check; PR2: add/self + guard-editing).
+"""Тесты ``channel_gen`` (PR1: scan/check; PR2: add/self + guard-editing;
+PR3: cleanup + backlog-маркер + check --all).
 
 Контракт: только GET (мутирующих методов нет by design), никаких записей в
 GitHub, детерминированные вердикты scan и коды находок check (схема, дубли,
@@ -7,6 +8,9 @@ PR2: add/self по умолчанию dry-run (unified diff), ``--write`` при
 изменения с post-write validation (load_policy + повторный парс guard +
 счётчики) и авто-revert при любой ошибке; guard-правки — парсером по
 якорям с балансом скобок, не догадкой о формате.
+PR3: cleanup выключает enabled-каналы на merged/closed PR с audit-комментарием
+и правкой guard enabled-set, уважает backlog-маркер §5.3 и не трогает
+disabled audit-записи; ``check --all`` включает disabled в отчёт.
 """
 from __future__ import annotations
 
@@ -15,6 +19,7 @@ import copy
 import dataclasses
 import datetime
 import io
+import json
 import os
 import re
 import subprocess
@@ -88,6 +93,8 @@ def pull(
     mergeable_state: str | None = "clean",
     state: str = "open",
     merged_at: str | None = None,
+    closed_at: str | None = None,
+    merge_commit_sha: str | None = None,
     title: str = "PR title",
     body: str = "PR body",
     issue: int | None = None,
@@ -101,6 +108,8 @@ def pull(
         "mergeable_state": mergeable_state,
         "state": state,
         "merged_at": merged_at,
+        "closed_at": closed_at,
+        "merge_commit_sha": merge_commit_sha,
         "title": title,
         "body": body,
         "issue": issue,
@@ -502,6 +511,25 @@ class CheckStaticTest(ChannelGenCase):
         self.assertNotIn("E-DUP-HEAD", codes)
         self.assertEqual(result.exit_code(), 0)
 
+    def test_check_strict_keeps_superseded_duplicate_advisory(self) -> None:
+        # W-DUP не повышается strict'ом: исторические superseded-записи не
+        # удаляются (I6), иначе strict-CI вечно красный из-за audit-истории.
+        blocks = (
+            channel_yaml("core-1", pr=7, head_ref="feat/one", paths=["a.py"]),
+            channel_yaml(
+                "core-1b", pr=7, head_ref="feat/one", paths=["a.py", "b.py"]
+            ),
+        )
+        ids = {"core-1", "core-1b"}
+        gen = self.generator(
+            FakeGH(),
+            manifest=manifest_text(*blocks),
+            guard=guard_text(ids, ids),
+        )
+        result = gen.check(offline=True, strict=True)
+        self.assertEqual(result.counts(), {"error": 0, "warn": 2})
+        self.assertEqual(result.exit_code(), 0)
+
     def test_check_superseded_duplicate_same_paths_is_error(self) -> None:
         # Одинаковые пути (или отсутствующий allowed_paths) -- настоящая
         # неоднозначность dispatch: остаётся error.
@@ -666,7 +694,10 @@ class CheckLiveTest(ChannelGenCase):
                 "core-11",
                 pr=11,
                 head_ref="feat/eleven",
-                comments=("enabled-on-merged: dispatch pending",),
+                comments=(
+                    "enabled-on-merged: dispatch pending; owner merge-queue; "
+                    "since 2026-12-17",
+                ),
             ),
         )
         ids = {"core-10", "core-11"}
@@ -764,6 +795,37 @@ class CheckLiveTest(ChannelGenCase):
         self.assertEqual(set(payload), {"ok", "counts", "findings"})
         self.assertGreaterEqual(payload["counts"]["error"], 1)
 
+    def test_check_all_includes_disabled_records(self) -> None:
+        gh = FakeGH()
+        marker = "enabled-on-merged: keep; owner me; since 2026-12-01"
+        manifest = manifest_text(
+            channel_yaml("core-1", pr=1, enabled=False, paths=["b.py", "a.py"]),
+            channel_yaml(
+                "core-2",
+                pr=2,
+                enabled=False,
+                head_ref="feat/two",
+                comments=(marker,),
+            ),
+        )
+        gen = self.generator(
+            gh,
+            manifest=manifest,
+            guard=guard_text({"core-1", "core-2"}, set()),
+        )
+        route_pr(gh, CORE, pull(2, head_ref="feat/two", state="closed",
+                              merged_at="2026-12-01T00:00:00Z",
+                              mergeable=None, mergeable_state=None))
+        plain_codes = [f.code for f in gen.check().findings]
+        self.assertNotIn("W-PATHS-UNSORTED", plain_codes)
+        self.assertNotIn("W-BACKLOG", plain_codes)
+        all_result = gen.check(all_records=True)
+        all_codes = [f.code for f in all_result.findings]
+        self.assertIn("W-PATHS-UNSORTED", all_codes)
+        self.assertIn("W-BACKLOG", all_codes)
+        self.assertEqual(all_result.exit_code(), 0)
+        self.assertEqual(gen.check(all_records=True, strict=True).exit_code(), 1)
+
     def test_no_github_write_calls(self) -> None:
         gh = FakeGH()
         manifest = manifest_text(
@@ -845,14 +907,14 @@ class CheckLiveTest(ChannelGenCase):
 
 
 class ScopeTest(ChannelGenCase):
-    def test_cleanup_is_explicitly_not_implemented_yet(self) -> None:
-        # cleanup — PR3 (lifecycle); add/self реализованы в PR2.
+    def test_cleanup_requires_live_api(self) -> None:
+        # cleanup читает live PR-состояния: --offline = операционная ошибка.
         stderr = io.StringIO()
         with contextlib.redirect_stderr(stderr):
-            code = cg.main(["cleanup"])
+            code = cg.main(["cleanup", "--offline"])
         self.assertEqual(code, 2)
         self.assertIn("cleanup", stderr.getvalue())
-        self.assertIn("PR3", stderr.getvalue())
+        self.assertIn("live GitHub API", stderr.getvalue())
 
 
 class GuardEditTest(ChannelGenCase):
@@ -1843,6 +1905,343 @@ class SelfTest(ChannelGenCase):
         self.assertEqual(manifest_path.read_text(encoding="utf-8"), manifest)
 
 
+class CleanupTest(ChannelGenCase):
+    """§7.2 тесты 13–17: cleanup (I2, I6, I9, I10) + backlog-маркер §5.3."""
+
+    MERGE_SHA = "f" * 40
+    MERGED_AT = "2026-12-17T09:40:50Z"
+    CLOSED_AT = "2026-12-18T10:00:00Z"
+
+    def setup_gen(self, gh: FakeGH, *, manifest: str, guard: str) -> tuple:
+        manifest_path = self.write("manual-dev-channels.yml", manifest)
+        guard_path = self.write("test_guard.py", guard)
+        gen = cg.ChannelGen(
+            cg.ApiCache(gh),
+            cg.PolicyManifest(manifest_path),
+            cg.GuardTest(guard_path),
+        )
+        return gen, manifest_path, guard_path
+
+    def fixture(
+        self,
+        gh: FakeGH,
+        *,
+        marker: str | None = None,
+        extra_guard: str = "",
+        asserts: dict[str, bool] | None = None,
+    ) -> tuple:
+        """core-1 open/enabled, core-2 merged, core-3 closed, core-4 disabled."""
+        blocks = (
+            channel_yaml("core-1", pr=1, head_ref="feat/one", paths=["src/a.py"]),
+            channel_yaml(
+                "core-2",
+                pr=2,
+                head_ref="feat/two",
+                paths=["src/b.py"],
+                comments=(marker,) if marker else (),
+            ),
+            channel_yaml("core-3", pr=3, head_ref="feat/three", paths=["src/c.py"]),
+            channel_yaml(
+                "core-4",
+                pr=4,
+                enabled=False,
+                head_ref="feat/four",
+                paths=["src/d.py"],
+                comments=("Disabled: PR #4 merged as deadbeef; kept for audit.",),
+            ),
+        )
+        ids = {"core-1", "core-2", "core-3", "core-4"}
+        enabled_ids = {"core-1", "core-2", "core-3"}
+        if asserts is None:
+            guard = guard_text(ids, enabled_ids)
+        else:
+            guard = guard_with_asserts(ids, enabled_ids, asserts)
+        gen, manifest_path, guard_path = self.setup_gen(
+            gh, manifest=manifest_text(*blocks), guard=guard + extra_guard
+        )
+        route_pr(gh, CORE, pull(1, head_ref="feat/one"), files=["src/a.py"])
+        route_pr(
+            gh,
+            CORE,
+            pull(
+                2,
+                head_ref="feat/two",
+                state="closed",
+                merged_at=self.MERGED_AT,
+                closed_at=self.MERGED_AT,
+                merge_commit_sha=self.MERGE_SHA,
+                mergeable=None,
+                mergeable_state=None,
+            ),
+            files=["src/b.py"],
+        )
+        route_pr(
+            gh,
+            CORE,
+            pull(
+                3,
+                head_ref="feat/three",
+                state="closed",
+                closed_at=self.CLOSED_AT,
+                mergeable=None,
+                mergeable_state=None,
+            ),
+            files=["src/c.py"],
+        )
+        return gen, manifest_path, guard_path
+
+    @staticmethod
+    def block_text(manifest_path: Path, channel_id: str) -> str:
+        manifest = cg.PolicyManifest(manifest_path)
+        block = manifest.block(channel_id)
+        return "\n".join(manifest.lines[block.start : block.end])
+
+    def test_cleanup_disables_merged_and_closed(self) -> None:
+        """Тест 13: I2, I6, точный audit-комментарий; open не трогается."""
+        gh = FakeGH()
+        gen, manifest_path, _ = self.fixture(gh)
+        open_before = self.block_text(manifest_path, "core-1")
+        disabled_before = self.block_text(manifest_path, "core-4")
+        outcome = gen.cleanup(write=True)
+        actions = {(action.action, action.channel) for action in outcome.actions}
+        self.assertIn(("disable", "core-2"), actions)
+        self.assertIn(("disable", "core-3"), actions)
+        self.assertIn(("open", "core-1"), actions)
+        text = manifest_path.read_text(encoding="utf-8")
+        self.assertIn(
+            f"    # Disabled: PR #2 merged as {self.MERGE_SHA} on 2026-12-17; "
+            "kept for audit record.",
+            text,
+        )
+        self.assertIn(
+            "    # Disabled: PR #3 closed without merge on 2026-12-18; "
+            "kept for audit.",
+            text,
+        )
+        policies = cg.PolicyManifest(manifest_path).policies()
+        self.assertFalse(policies["core-2"].enabled)
+        self.assertFalse(policies["core-3"].enabled)
+        self.assertTrue(policies["core-1"].enabled)
+        # I6: open-блок и disabled audit-запись байт-в-байт.
+        self.assertEqual(self.block_text(manifest_path, "core-1"), open_before)
+        self.assertEqual(self.block_text(manifest_path, "core-4"), disabled_before)
+
+    def test_cleanup_respects_backlog_marker(self) -> None:
+        """Тест 14: §5.3; strict делает W-BACKLOG error'ом, без strict — нет."""
+        marker = (
+            "enabled-on-merged: dispatch pending; owner merge-queue; "
+            "since 2026-12-17"
+        )
+        gh = FakeGH()
+        gen, manifest_path, _ = self.fixture(gh, marker=marker)
+        outcome = gen.cleanup(write=True)
+        self.assertIn(
+            ("backlog", "core-2"),
+            {(action.action, action.channel) for action in outcome.actions},
+        )
+        self.assertTrue(cg.PolicyManifest(manifest_path).policies()["core-2"].enabled)
+        backlog = [f for f in outcome.findings if f.code == "W-BACKLOG"]
+        self.assertEqual([f.channel for f in backlog], ["core-2"])
+        self.assertIn("owner merge-queue", backlog[0].detail)
+        self.assertIn("since 2026-12-17", backlog[0].detail)
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(
+                cg.report_cleanup(
+                    outcome, json_output=False, write=True, strict=False
+                ),
+                0,
+            )
+            self.assertEqual(
+                cg.report_cleanup(
+                    outcome, json_output=False, write=True, strict=True
+                ),
+                1,
+            )
+        # --allow-backlog работает без маркера.
+        gh2 = FakeGH()
+        gen2, manifest_path2, _ = self.fixture(gh2)
+        outcome2 = gen2.cleanup(allow_backlog=["core-2"], write=True)
+        self.assertIn(
+            ("backlog", "core-2"),
+            {(action.action, action.channel) for action in outcome2.actions},
+        )
+        self.assertTrue(cg.PolicyManifest(manifest_path2).policies()["core-2"].enabled)
+        # Malformed маркер: E, канал не трогается (ни enable, ни disable).
+        gh3 = FakeGH()
+        gen3, manifest_path3, _ = self.fixture(
+            gh3, marker="enabled-on-merged: please keep forever"
+        )
+        block_before = self.block_text(manifest_path3, "core-2")
+        outcome3 = gen3.cleanup(write=True)
+        self.assertIn("E-BACKLOG-MARKER", [f.code for f in outcome3.findings])
+        self.assertTrue(cg.PolicyManifest(manifest_path3).policies()["core-2"].enabled)
+        self.assertEqual(self.block_text(manifest_path3, "core-2"), block_before)
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(
+                cg.report_cleanup(
+                    outcome3, json_output=False, write=True, strict=False
+                ),
+                1,
+            )
+
+    def test_cleanup_updates_guards(self) -> None:
+        """Тест 15: I10; счётчики len/enabled-sum согласованы с манифестом."""
+        extra = (
+            "\n        self.assertEqual(len(POLICIES), 4)\n"
+            "        self.assertEqual(\n"
+            "            sum(1 for policy in POLICIES.values() if policy.enabled),\n"
+            "            3,\n"
+            "        )\n"
+        )
+        gh = FakeGH()
+        gen, manifest_path, guard_path = self.fixture(
+            gh,
+            extra_guard=extra,
+            asserts={"core-2": True, "core-3": True},
+        )
+        gen.cleanup(write=True)
+        guard_after = cg.GuardTest(guard_path)
+        # Id-set не меняется: записи не удаляются (I6).
+        self.assertEqual(
+            guard_after.literal_ids(cg.ID_GUARD_TEST),
+            {"core-1", "core-2", "core-3", "core-4"},
+        )
+        self.assertEqual(guard_after.literal_ids(cg.ENABLED_GUARD_TEST), {"core-1"})
+        text = guard_path.read_text(encoding="utf-8")
+        self.assertIn("len(POLICIES), 4)", text)
+        self.assertIn("if policy.enabled),\n            1,", text)
+        self.assertIn('self.assertFalse(POLICIES["core-2"].enabled)', text)
+        self.assertIn('self.assertFalse(POLICIES["core-3"].enabled)', text)
+        policies = mdm.load_policy(manifest_path)
+        self.assertEqual(sum(1 for p in policies.values() if p.enabled), 1)
+
+    def test_cleanup_is_idempotent(self) -> None:
+        """Тест 16: I9; второй запуск — пустой diff и байт-идентичные файлы."""
+        gh = FakeGH()
+        gen, manifest_path, guard_path = self.fixture(gh)
+        first = gen.cleanup(write=True)
+        self.assertTrue(first.changed)
+        snapshot = (manifest_path.read_bytes(), guard_path.read_bytes())
+        second = gen.cleanup(write=True)
+        self.assertFalse(second.changed)
+        self.assertFalse(second.manifest_diff)
+        self.assertFalse(second.guard_diff)
+        self.assertNotIn(
+            "disable", {action.action for action in second.actions}
+        )
+        self.assertEqual(
+            (manifest_path.read_bytes(), guard_path.read_bytes()), snapshot
+        )
+
+    def test_cleanup_does_not_touch_disabled(self) -> None:
+        """Тест 17: I6; disabled audit-запись не читается и не переписывается."""
+        gh = FakeGH()
+        gen, manifest_path, _ = self.fixture(gh)
+        before = self.block_text(manifest_path, "core-4")
+        outcome = gen.cleanup(all_records=True, write=True)
+        self.assertIn(
+            ("report", "core-4"),
+            {(action.action, action.channel) for action in outcome.actions},
+        )
+        self.assertEqual(self.block_text(manifest_path, "core-4"), before)
+        self.assertNotIn(
+            f"/repos/{CORE}/pulls/4", [path for _, path in gh.calls]
+        )
+
+    def test_cleanup_reports_stale_repo_on_404(self) -> None:
+        """Enabled-канал на переименованный репо: E-STALE-REPO, не тишина."""
+        gh = FakeGH()
+        manifest = manifest_text(
+            channel_yaml(
+                "core-9",
+                pr=9,
+                repo="free-autonomy-harness/harness-core",
+                head_ref="feat/old",
+            )
+        )
+        gen, manifest_path, _ = self.setup_gen(
+            gh, manifest=manifest, guard=guard_text({"core-9"}, {"core-9"})
+        )
+        outcome = gen.cleanup(write=True)
+        self.assertIn("E-STALE-REPO", [f.code for f in outcome.findings])
+        self.assertEqual(manifest_path.read_text(encoding="utf-8"), manifest)
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(
+                cg.report_cleanup(
+                    outcome, json_output=False, write=True, strict=False
+                ),
+                1,
+            )
+
+    def test_cleanup_dry_run_writes_nothing(self) -> None:
+        gh = FakeGH()
+        gen, manifest_path, guard_path = self.fixture(gh)
+        before = (manifest_path.read_bytes(), guard_path.read_bytes())
+        outcome = gen.cleanup()  # dry-run по умолчанию
+        self.assertTrue(outcome.changed)
+        self.assertIn("-    enabled: true", outcome.manifest_diff)
+        self.assertIn("+    enabled: false", outcome.manifest_diff)
+        self.assertEqual(
+            (manifest_path.read_bytes(), guard_path.read_bytes()), before
+        )
+        stdout = io.StringIO()
+        with contextlib.redirect_stdout(stdout):
+            code = cg.report_cleanup(
+                outcome, json_output=True, write=False, strict=False
+            )
+        payload = json.loads(stdout.getvalue())
+        self.assertEqual(code, 0)
+        self.assertEqual(payload["command"], "cleanup")
+        self.assertEqual(payload["exit_code"], 0)
+        self.assertTrue(payload["actions"])
+
+    def test_cleanup_refuses_state_drift_before_write(self) -> None:
+        gh = FakeGH()
+        gen, manifest_path, guard_path = self.fixture(gh)
+        calls = {"n": 0}
+
+        def drifting_pull(query, path):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                return pull(
+                    2,
+                    head_ref="feat/two",
+                    state="closed",
+                    merged_at=self.MERGED_AT,
+                    closed_at=self.MERGED_AT,
+                    merge_commit_sha=self.MERGE_SHA,
+                    mergeable=None,
+                    mergeable_state=None,
+                )
+            return pull(2, head_ref="feat/two")
+
+        gh.route(f"/repos/{CORE}/pulls/2", drifting_pull)
+        before = (manifest_path.read_bytes(), guard_path.read_bytes())
+        with self.assertRaises(cg.ChannelGenError) as ctx:
+            gen.cleanup(write=True)
+        self.assertIn("TOCTOU", str(ctx.exception))
+        self.assertEqual(
+            (manifest_path.read_bytes(), guard_path.read_bytes()), before
+        )
+
+    def test_parse_backlog_marker_requires_reason_owner_date(self) -> None:
+        self.assertEqual(
+            cg.parse_backlog_marker(
+                "dispatch pending; owner merge-queue; since 2026-12-17"
+            ),
+            ("dispatch pending", "merge-queue", "2026-12-17"),
+        )
+        for malformed in (
+            None,
+            "",
+            "dispatch pending",
+            "owner merge-queue; since 2026-12-17",  # нет причины
+            "since 2026-12-17",  # нет owner
+            "owner merge-queue",  # нет даты
+        ):
+            self.assertIsNone(cg.parse_backlog_marker(malformed), malformed)
+
+
 class WriteSafetyTest(ChannelGenCase):
     """§7.2 тесты 31–32 + no-write/dirty/revert (I6, I11, I12)."""
 
@@ -2139,6 +2538,10 @@ class WriteSafetyTest(ChannelGenCase):
         self.git("add", "-A")
         self.git("commit", "-q", "-m", "after add")
         gen.self_channel(74, write=True)
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "after self")
+        # cleanup: все живые PR открыты → только GET, ни одной записи.
+        gen.cleanup(write=True)
         self.assertTrue(gh.calls)
         self.assertEqual({method for method, _ in gh.calls}, {"get"})
 
