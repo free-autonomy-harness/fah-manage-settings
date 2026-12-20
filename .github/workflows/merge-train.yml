@@ -1,7 +1,8 @@
 name: manage / merge-train
 
-# Автономный merge-train для manual-dev каналов: не больше одного dispatch
-# на КАЖДУЮ свободную lane merger'а за цикл.
+# Автономный merge-train для manual-dev каналов: не больше
+# HARNESS_MERGER_LANE_CONCURRENCY dispatch'ей (default 1) на КАЖДУЮ lane
+# merger'а за цикл.
 #
 # Train сам НЕ мержит: он находит готовые manual-dev каналы и делает
 # workflow_dispatch workflow'а `manual-dev-merge` (channel_id +
@@ -152,6 +153,11 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           HARNESS_PAUSED: ${{ vars.HARNESS_PAUSED }}
           HARNESS_OPERATOR: ${{ vars.HARNESS_OPERATOR }}
+          # Лимит одновременных dispatch'ей merger'а на одну lane: repository
+          # variable, пусто -> default 1 (прежнее поведение). Мусор/0/
+          # отрицательное значение scripts/merge_train.py трактует как 1 с
+          # warning в логе.
+          HARNESS_MERGER_LANE_CONCURRENCY: ${{ vars.HARNESS_MERGER_LANE_CONCURRENCY }}
           APP_SLUG: ${{ steps.app.outputs.app-slug }}
           REVIEWER_APP_ID: ${{ secrets.REVIEWER_APP_ID }}
           MANAGE_APP_ID: ${{ secrets.MANAGE_APP_ID }}

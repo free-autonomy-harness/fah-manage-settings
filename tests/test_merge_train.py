@@ -301,11 +301,16 @@ class MergeTrainTestCase(unittest.TestCase):
         )
         self._temp_files: list[str] = []
         # Детерминизм: ambient env GitHub Actions не должен менять режим
-        # запуска или упираться в dispatch-ref guard. Конкретные тесты
-        # переопределяют GITHUB_REF/GITHUB_EVENT_NAME через patch.dict сами.
+        # запуска или упираться в dispatch-ref guard, а лимит полосы не
+        # должен протекать из окружения разработчика/CI в чужие тесты.
+        # Конкретные тесты переопределяют переменные через patch.dict сами.
         patcher = mock.patch.dict(
             os.environ,
-            {"GITHUB_EVENT_NAME": "", "GITHUB_REF": "refs/heads/main"},
+            {
+                "GITHUB_EVENT_NAME": "",
+                "GITHUB_REF": "refs/heads/main",
+                mt.LANE_CONCURRENCY_ENV: "",
+            },
         )
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -983,6 +988,53 @@ class LaneParsingTest(unittest.TestCase):
         self.assertTrue(occupancy.is_busy(self.REPO))
         self.assertTrue(occupancy.is_busy("free-autonomy-harness/fah-docs"))
 
+    def test_occupancy_counts_active_runs_per_lane(self) -> None:
+        runs = [
+            {"id": 1, "status": "in_progress", "display_title": self.title()},
+            {"id": 2, "status": "queued", "display_title": self.title()},
+        ]
+        occupancy = mt.lane_occupancy(runs)
+        self.assertEqual(occupancy.lane_count(self.REPO), 2)
+        # Default-лимит 1: одна lane с двумя runs занята, как и раньше.
+        self.assertTrue(occupancy.is_busy(self.REPO))
+        self.assertTrue(occupancy.is_busy(self.REPO, limit=2))
+        self.assertFalse(occupancy.is_busy(self.REPO, limit=3))
+        self.assertEqual(occupancy.remaining(self.REPO, 2), 0)
+        self.assertEqual(occupancy.remaining(self.REPO, 3), 1)
+
+
+# ------------------------------------------------- lane concurrency config
+class LaneConcurrencyConfigTest(unittest.TestCase):
+    def test_unset_or_empty_means_default(self) -> None:
+        self.assertEqual(mt.merger_lane_concurrency({}), 1)
+        self.assertEqual(
+            mt.merger_lane_concurrency({mt.LANE_CONCURRENCY_ENV: ""}), 1
+        )
+        self.assertEqual(
+            mt.merger_lane_concurrency({mt.LANE_CONCURRENCY_ENV: "   "}), 1
+        )
+
+    def test_positive_value_is_used(self) -> None:
+        self.assertEqual(
+            mt.merger_lane_concurrency({mt.LANE_CONCURRENCY_ENV: "2"}), 2
+        )
+        # Значение не хардкодится: конфиг задаёт и другие положительные числа.
+        self.assertEqual(
+            mt.merger_lane_concurrency({mt.LANE_CONCURRENCY_ENV: " 3 "}), 3
+        )
+
+    def test_invalid_values_fall_back_to_default_with_warning(self) -> None:
+        for raw in ("garbage", "0", "-3", "2.5"):
+            with self.subTest(raw=raw):
+                stderr = io.StringIO()
+                with redirect_stderr(stderr):
+                    value = mt.merger_lane_concurrency(
+                        {mt.LANE_CONCURRENCY_ENV: raw}
+                    )
+                self.assertEqual(value, mt.DEFAULT_LANE_CONCURRENCY)
+                self.assertIn("WARNING", stderr.getvalue())
+                self.assertIn(mt.LANE_CONCURRENCY_ENV, stderr.getvalue())
+
 
 # ----------------------------------------------------------- runs listing
 class WorkflowRunsListingTest(MergeTrainTestCase):
@@ -1284,6 +1336,159 @@ class ParallelLanesTest(MergeTrainTestCase):
         self.assertTrue(json.loads(stdout)["waited"]["timeout"])
 
 
+# ------------------------------------------------- lane concurrency limit
+class LaneConcurrencyTest(MergeTrainTestCase):
+    REPO = "free-autonomy-harness/fah-shell"
+
+    def run_apply(
+        self, manifest: str, env: dict[str, str] | None = None
+    ) -> tuple[int, str, str]:
+        with mock.patch.dict(os.environ, env or {}):
+            return self.run_cli(self.base_argv(manifest) + ["--apply"])
+
+    def same_repo_channels(self) -> tuple[mdm.ChannelPolicy, mdm.ChannelPolicy]:
+        first = channel("first", repository=self.REPO, pr=1)
+        second = channel(
+            "second", repository=self.REPO, pr=2, head_ref="manual/second"
+        )
+        self.setup_channel(first)
+        self.setup_channel(second, sha=OTHER_SHA)
+        return first, second
+
+    def active_run(self, run_id: int) -> dict:
+        return {
+            "id": run_id,
+            "status": "in_progress",
+            "conclusion": None,
+            "display_title": f"manual-dev-merge {self.REPO} first {HEAD_SHA}",
+        }
+
+    def test_env_two_dispatches_two_prs_of_one_repo(self) -> None:
+        first, second = self.same_repo_channels()
+        manifest = self.write_manifest(first, second)
+        code, stdout, stderr = self.run_apply(
+            manifest, {mt.LANE_CONCURRENCY_ENV: "2"}
+        )
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual(len(self.app.posts), 2)
+        lanes = [data["inputs"]["lane"] for _, data in self.app.posts]
+        self.assertEqual(lanes, [self.REPO, self.REPO])
+        dispatches = [
+            (data["inputs"]["channel_id"], data["inputs"]["expected_head_sha"])
+            for _, data in self.app.posts
+        ]
+        self.assertEqual(dispatches, [("first", HEAD_SHA), ("second", OTHER_SHA)])
+        plan = json.loads(stdout)
+        self.assertEqual(plan["lane_concurrency"], 2)
+        self.assertEqual(plan["lane_capacity"], {self.REPO: 2})
+        self.assertEqual(plan["selected"], ["first", "second"])
+
+    def test_env_two_does_not_duplicate_same_pr(self) -> None:
+        first = channel("first", repository=self.REPO, pr=1)
+        second = channel("second", repository=self.REPO, pr=1)
+        self.setup_channel(first)
+        self.setup_channel(second)
+        manifest = self.write_manifest(first, second)
+        code, stdout, stderr = self.run_apply(
+            manifest, {mt.LANE_CONCURRENCY_ENV: "2"}
+        )
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual(len(self.app.posts), 1)
+        self.assertEqual(json.loads(stdout)["selected"], ["first"])
+
+    def test_env_two_does_not_duplicate_same_head(self) -> None:
+        first = channel("first", repository=self.REPO, pr=1)
+        second = channel(
+            "second", repository=self.REPO, pr=2, head_ref="manual/second"
+        )
+        self.setup_channel(first)
+        self.setup_channel(second, sha=HEAD_SHA)
+        manifest = self.write_manifest(first, second)
+        code, stdout, stderr = self.run_apply(
+            manifest, {mt.LANE_CONCURRENCY_ENV: "2"}
+        )
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual(len(self.app.posts), 1)
+        self.assertEqual(json.loads(stdout)["selected"], ["first"])
+
+    def test_invalid_env_falls_back_to_one_dispatch_with_warning(self) -> None:
+        first, second = self.same_repo_channels()
+        manifest = self.write_manifest(first, second)
+        code, stdout, stderr = self.run_apply(
+            manifest, {mt.LANE_CONCURRENCY_ENV: "garbage"}
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(len(self.app.posts), 1)
+        self.assertIn("WARNING", stderr)
+        self.assertEqual(json.loads(stdout)["lane_concurrency"], 1)
+
+    def test_env_two_with_one_active_run_allows_only_one_more(self) -> None:
+        first, second = self.same_repo_channels()
+        self.set_runs([self.active_run(55)])
+        manifest = self.write_manifest(first, second)
+        code, stdout, stderr = self.run_apply(
+            manifest, {mt.LANE_CONCURRENCY_ENV: "2"}
+        )
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual(len(self.app.posts), 1)
+        plan = json.loads(stdout)
+        self.assertEqual(plan["lane_capacity"], {self.REPO: 1})
+        self.assertEqual(plan["selected"], ["first"])
+
+    def test_env_two_with_two_active_runs_blocks_lane(self) -> None:
+        first, second = self.same_repo_channels()
+        self.set_runs([self.active_run(55), self.active_run(56)])
+        manifest = self.write_manifest(first, second)
+        code, stdout, _ = self.run_apply(
+            manifest, {mt.LANE_CONCURRENCY_ENV: "2"}
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(self.app.posts, [])
+        plan = json.loads(stdout)
+        self.assertEqual(plan["selected"], [])
+        self.assertIn("заняты", plan["reason"])
+
+    def test_env_two_limits_each_repo_independently(self) -> None:
+        first = channel("first", repository=self.REPO, pr=1)
+        second = channel(
+            "second", repository=self.REPO, pr=2, head_ref="manual/second"
+        )
+        third = channel(
+            "third",
+            repository="free-autonomy-harness/fah-docs",
+            pr=3,
+            head_ref="manual/third",
+        )
+        self.setup_channel(first)
+        self.setup_channel(second, sha=OTHER_SHA)
+        self.setup_channel(third)
+        manifest = self.write_manifest(first, second, third)
+        code, stdout, stderr = self.run_apply(
+            manifest, {mt.LANE_CONCURRENCY_ENV: "2"}
+        )
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual(len(self.app.posts), 3)
+        lanes = [data["inputs"]["lane"] for _, data in self.app.posts]
+        self.assertEqual(
+            lanes,
+            [self.REPO, self.REPO, "free-autonomy-harness/fah-docs"],
+        )
+        self.assertEqual(
+            json.loads(stdout)["selected"], ["first", "second", "third"]
+        )
+
+    def test_env_two_wait_mode_keeps_single_dispatch(self) -> None:
+        first, second = self.same_repo_channels()
+        manifest = self.write_manifest(first, second)
+        with mock.patch.dict(os.environ, {mt.LANE_CONCURRENCY_ENV: "2"}):
+            code, _, _ = self.run_cli(
+                self.base_argv(manifest)
+                + ["--apply", "--wait", "--wait-timeout", "0"]
+            )
+        self.assertEqual(code, 0)
+        self.assertEqual(len(self.app.posts), 1)
+
+
 class DispatchPrecheckLaneTest(MergeTrainTestCase):
     LANE = "free-autonomy-harness/fah-shell"
 
@@ -1332,6 +1537,40 @@ class DispatchPrecheckLaneTest(MergeTrainTestCase):
         )
         result = mt.dispatch_merger(
             self.app, self.reader, MANAGE_REPO, self.decision()
+        )
+        self.assertFalse(result["dispatched"])
+        self.assertTrue(result["busy"])
+        self.assertEqual(self.app.posts, [])
+
+    def active_run(self, run_id: int) -> dict:
+        return {
+            "id": run_id,
+            "status": "in_progress",
+            "conclusion": None,
+            "display_title": f"manual-dev-merge {self.LANE} shell {HEAD_SHA}",
+        }
+
+    def test_one_active_run_allows_second_dispatch_at_limit_two(self) -> None:
+        # Лимит 2: один active run в полосе не отменяет dispatch другого PR.
+        self.set_runs([self.active_run(55)])
+        result = mt.dispatch_merger(
+            self.app,
+            self.reader,
+            MANAGE_REPO,
+            self.decision(),
+            lane_limit=2,
+        )
+        self.assertTrue(result["dispatched"])
+        self.assertEqual(len(self.app.posts), 1)
+
+    def test_two_active_runs_cancel_dispatch_at_limit_two(self) -> None:
+        self.set_runs([self.active_run(55), self.active_run(56)])
+        result = mt.dispatch_merger(
+            self.app,
+            self.reader,
+            MANAGE_REPO,
+            self.decision(),
+            lane_limit=2,
         )
         self.assertFalse(result["dispatched"])
         self.assertTrue(result["busy"])
@@ -2644,6 +2883,19 @@ class WorkflowTest(unittest.TestCase):
         )
         self.assertIn('dispatch_actor="${APP_SLUG}[bot]"', step["run"])
         self.assertNotIn("${{ github.actor }}", step["run"])
+
+    def test_lane_concurrency_is_passed_from_repository_variable(self) -> None:
+        # Лимит полосы -- декларативная переменная репозитория, не константа
+        # workflow: пусто -> default 1 в scripts/merge_train.py.
+        steps = {
+            str(step.get("name") or ""): step
+            for step in self.doc["jobs"]["train"]["steps"]
+        }
+        env = steps["Run merge train"]["env"]
+        self.assertEqual(
+            env["HARNESS_MERGER_LANE_CONCURRENCY"],
+            "${{ vars.HARNESS_MERGER_LANE_CONCURRENCY }}",
+        )
 
 
 class MergerWorkflowTest(unittest.TestCase):
