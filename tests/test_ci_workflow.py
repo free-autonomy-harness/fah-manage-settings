@@ -17,7 +17,10 @@ from __future__ import annotations
 
 import os
 import re
+import shlex
+import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -25,6 +28,10 @@ from pathlib import Path
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+
+import channel_gen as cg  # noqa: E402
+
 WF_DIR = ROOT / ".github" / "workflows"
 CI_YML = WF_DIR / "ci.yml"
 VERIFY_REPO = "free-autonomy-harness/fah-verify"
@@ -72,6 +79,10 @@ def _steps(doc: dict) -> list[dict]:
             if isinstance(step, dict):
                 steps.append(step)
     return steps
+
+
+def _job_steps(job: dict) -> list[dict]:
+    return [step for step in (job.get("steps") or []) if isinstance(step, dict)]
 
 
 def _step_run(step: dict) -> str:
@@ -166,6 +177,152 @@ class ManageSettingsCiWorkflowTest(unittest.TestCase):
             [],
             "дубликаты ключей GitHub отвергает целиком: " + "; ".join(problems),
         )
+
+
+class ManageSettingsChannelPolicyCiTest(unittest.TestCase):
+    """ci.yml: job ``channel-policy`` -- offline strict check на policy-путях.
+
+    Без него манифест каналов и guard-тест могут разъехаться в PR, который
+    трогает оба файла, и native ``[test]`` узнает об этом только после merge.
+    Job не получает токенов: ``check --offline`` не ходит в API.
+    """
+
+    COMMAND = "python3 scripts/channel_gen.py check --offline --strict"
+    POLICY_PATHS = ("manual-dev-channels.yml", "tests/test_manual_dev_merge.py")
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.doc = yaml.safe_load(CI_YML.read_text(encoding="utf-8")) or {}
+        cls.jobs = cls.doc.get("jobs") or {}
+
+    def _job(self) -> tuple[str, dict]:
+        for job_id, job in self.jobs.items():
+            if not isinstance(job, dict):
+                continue
+            for step in _job_steps(job):
+                if self.COMMAND in _step_run(step):
+                    return job_id, job
+        self.fail(f"ci.yml: нет job'а с шагом `{self.COMMAND}`")
+
+    def _check_step(self, job: dict) -> dict:
+        steps = _job_steps(job)
+        return next(step for step in steps if self.COMMAND in _step_run(step))
+
+    def test_job_exists_separate_and_runs_exact_command(self) -> None:
+        job_id, job = self._job()
+        self.assertNotEqual(
+            job_id, "test", "policy-check должен быть отдельным job'ом"
+        )
+        matching = [
+            _step_run(step)
+            for step in _job_steps(job)
+            if self.COMMAND in _step_run(step)
+        ]
+        self.assertEqual(len(matching), 1, "команда должна быть ровно в одном шаге")
+        self.assertEqual(matching[0].strip(), self.COMMAND)
+        self.assertNotIn("--all", matching[0])
+
+    def test_path_filter_is_token_free_and_covers_both_policy_files(self) -> None:
+        _, job = self._job()
+        steps = _job_steps(job)
+        check_idx = next(
+            i for i, step in enumerate(steps) if self.COMMAND in _step_run(step)
+        )
+        filter_idx, filter_step = _find_step(steps[:check_idx], "git diff --quiet")
+        self.assertIsNotNone(
+            filter_step, "ci.yml: path-фильтр должен идти ДО policy-check"
+        )
+        filter_run = _step_run(filter_step)
+        for path in self.POLICY_PATHS:
+            self.assertIn(path, filter_run, f"path-фильтр не покрывает {path}")
+        self.assertIn('"$BASE_SHA"...HEAD', filter_run)
+        self.assertIn("changed=true", filter_run)
+        self.assertIn("changed=false", filter_run)
+        # Никаких paths-filter action: только локальный git diff.
+        self.assertNotIn("dorny/paths-filter", yaml.safe_dump(job))
+        filter_id = str(filter_step.get("id") or "")
+        self.assertTrue(filter_id, "у шага фильтра должен быть id")
+        self.assertIn(
+            f"steps.{filter_id}.outputs.changed",
+            str(self._check_step(job).get("if") or ""),
+            "check не гейтится результатом path-фильтра",
+        )
+
+    def test_job_runs_only_on_pull_requests(self) -> None:
+        _, job = self._job()
+        self.assertIn("pull_request", str(job.get("if") or ""))
+        check_step = self._check_step(job)
+        self.assertIn("steps.", str(check_step.get("if") or ""))
+
+    def test_job_is_fail_closed_without_secrets_or_tokens(self) -> None:
+        _, job = self._job()
+        self.assertNotIn("continue-on-error", job)
+        for step in _job_steps(job):
+            self.assertNotIn(
+                "continue-on-error", step, "policy-check не должен скипаться"
+            )
+        dumped = yaml.safe_dump(job)
+        self.assertNotIn("secrets.", dumped, "в job не должно быть секретов")
+        self.assertNotIn("github.token", dumped)
+        for token_name in ("GH_TOKEN", "GITHUB_TOKEN"):
+            self.assertNotIn(token_name, dumped)
+        self.assertIn(job.get("permissions"), (None, {"contents": "read"}))
+        self.assertNotIn("pull_request_target", dumped)
+
+    def test_checkout_before_filter_before_check(self) -> None:
+        _, job = self._job()
+        steps = _job_steps(job)
+        checkout_idx = next(
+            (
+                i
+                for i, step in enumerate(steps)
+                if str(step.get("uses") or "").startswith("actions/checkout@")
+            ),
+            None,
+        )
+        self.assertIsNotNone(checkout_idx, "ci.yml: нет checkout в channel-policy")
+        filter_idx, _ = _find_step(steps, "git diff --quiet")
+        check_idx = next(
+            i for i, step in enumerate(steps) if self.COMMAND in _step_run(step)
+        )
+        self.assertLess(checkout_idx, filter_idx)
+        self.assertLess(filter_idx, check_idx)
+
+    def test_check_is_green_on_clean_tree_and_catches_guard_drift(self) -> None:
+        """Поведение, а не только форма YAML: чистый tree exit 0, drift exit 1."""
+        _, job = self._job()
+        command = shlex.split(_step_run(self._check_step(job)))
+        env = {
+            key: value
+            for key, value in os.environ.items()
+            if key not in ("GH_TOKEN", "GITHUB_TOKEN")
+        }
+        clean = subprocess.run(
+            command, cwd=ROOT, env=env, text=True, capture_output=True
+        )
+        self.assertEqual(clean.returncode, 0, clean.stdout + clean.stderr)
+        with tempfile.TemporaryDirectory(prefix="manage-policy-drift-") as tmp:
+            manifest = Path(tmp) / "manual-dev-channels.yml"
+            shutil.copy(ROOT / "manual-dev-channels.yml", manifest)
+            guard_source = (ROOT / "tests" / "test_manual_dev_merge.py").read_text(
+                encoding="utf-8"
+            )
+            guard = Path(tmp) / "test_guard.py"
+            guard.write_text(
+                cg.guard_add_id(
+                    guard_source, cg.ID_GUARD_TEST, "seeded-drift-channel"
+                ),
+                encoding="utf-8",
+            )
+            drifted = subprocess.run(
+                [*command, "--manifest", str(manifest), "--test", str(guard)],
+                cwd=ROOT,
+                env=env,
+                text=True,
+                capture_output=True,
+            )
+        self.assertEqual(drifted.returncode, 1, drifted.stdout + drifted.stderr)
+        self.assertIn("E-GUARD-ID", drifted.stdout)
 
 
 class ManageSettingsGitleaksCiTest(unittest.TestCase):
