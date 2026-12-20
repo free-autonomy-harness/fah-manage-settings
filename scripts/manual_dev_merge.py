@@ -1848,7 +1848,9 @@ def build_review_fix_spec(
         "head_sha": head_sha,
         "head_ref": policy.head_ref,
         "review_run_id": _run_id(review_run),
-        "review_details_url": str(review_run.get("details_url") or ""),
+        # Канон task-spec: downstream-потребитель (core) ждёт ``details_url``;
+        # source-поле check run'а называется так же, маппинг не нужен.
+        "details_url": str(review_run.get("details_url") or ""),
         "title": masked_title,
         "summary": masked_summary,
         "points": _review_fix_points(masked_summary),
@@ -1874,8 +1876,11 @@ def maybe_emit_review_fix_spec(
     """Best-effort: на reject собрать спеку; только чтения, ноль мутаций.
 
     No-op для approve, unavailable и failure без замечаний (пустые
-    title/summary).  Любая ошибка подготовки не превращает reject в другую
-    ошибку: она пишется в ``result``, а сигнал просто не формируется.
+    title/summary).  При достигнутом cap сигнал не формируется: возвращается
+    None, а в ``result`` остаётся только короткая отметка ``emitted: false``
+    (summary/points/details не сохраняются).  Любая ошибка подготовки не
+    превращает reject в другую ошибку: она пишется в ``result``, а сигнал
+    просто не формируется.
     """
     if not isinstance(review_run, dict) or not _review_is_reject(review_run):
         return None
@@ -1900,21 +1905,32 @@ def maybe_emit_review_fix_spec(
             "error": f"{type(exc).__name__}: {str(exc)[:200]}",
         }
         return None
+    if spec.get("capped"):
+        result["review_fix_spec"] = {
+            "emitted": False,
+            "capped": True,
+            "cap": REVIEW_FIX_MAX_SIGNALS,
+            "signal_ordinal": spec["signal_ordinal"],
+        }
+        return None
     result["review_fix_spec"] = spec
     return spec
 
 
-def _review_fix_error_suffix(spec: dict[str, Any] | None) -> str:
-    if not spec:
+def _review_fix_error_suffix(signal: dict[str, Any] | None) -> str:
+    """Хвост к reject-ошибке по записи ``review_fix_spec`` из результата."""
+    if not isinstance(signal, dict):
         return ""
-    if spec.get("capped"):
+    if signal.get("capped"):
         return (
             f"; review-fix cap {REVIEW_FIX_MAX_SIGNALS} на PR исчерпан: "
             "новый сигнал не формируется, нужен разбор владельцем"
         )
+    if not signal.get("emitted"):
+        return ""
     return (
-        f"; review-fix spec сохранена (head {spec.get('head_sha')}, "
-        f"пунктов {len(spec.get('points') or [])}, masked): "
+        f"; review-fix spec сохранена (head {signal.get('head_sha')}, "
+        f"пунктов {len(signal.get('points') or [])}, masked): "
         f"{REVIEW_FIX_INSTRUCTION} Прямой агентский прогон на ветке без issue "
         "пока не поддерживается (fah-work agent.yml требует issue) — "
         "спека лежит в результате прогона"
@@ -1922,11 +1938,12 @@ def _review_fix_error_suffix(spec: dict[str, Any] | None) -> str:
 
 
 def _reject_error(
-    reason: str, spec: dict[str, Any] | None
+    reason: str, signal: dict[str, Any] | None
 ) -> ManualDevMergeError:
-    """Reject-ошибка merger'а с review-fix suffix и переносимой спекой."""
-    error = ManualDevMergeError(reason + _review_fix_error_suffix(spec))
-    error.review_fix_spec = spec
+    """Reject-ошибка merger'а; спека переносится только когда она emitted."""
+    error = ManualDevMergeError(reason + _review_fix_error_suffix(signal))
+    if isinstance(signal, dict) and signal.get("emitted"):
+        error.review_fix_spec = signal
     return error
 
 
@@ -2150,7 +2167,7 @@ def merge_manual_dev_pr(
             )
             result["review"] = cached_reason
             result["review_run_id"] = _run_id(cached_latest)
-            spec = maybe_emit_review_fix_spec(
+            maybe_emit_review_fix_spec(
                 gh,
                 policy,
                 head_sha,
@@ -2158,7 +2175,7 @@ def merge_manual_dev_pr(
                 result,
                 reviewer_app_id=reviewer_app_id,
             )
-            raise _reject_error(cached_reason, spec)
+            raise _reject_error(cached_reason, result.get("review_fix_spec"))
 
     # Выбор потока ревью (схема владельца 2026-12-17): свободный поток с
     # наименьшим номером по live active meta-review runs. Сбой API —
@@ -2234,7 +2251,7 @@ def merge_manual_dev_pr(
                 f"повтор {_review_run_ref(review_run)}); merge запрещён"
             )
     if not ok:
-        spec = maybe_emit_review_fix_spec(
+        maybe_emit_review_fix_spec(
             gh,
             policy,
             head_sha,
@@ -2242,7 +2259,7 @@ def merge_manual_dev_pr(
             result,
             reviewer_app_id=reviewer_app_id,
         )
-        raise _reject_error(reason, spec)
+        raise _reject_error(reason, result.get("review_fix_spec"))
     result["review_run_id"] = _run_id(review_run or {})
 
     # TOCTOU pass: re-read every mutable gate immediately before merge.
@@ -2289,7 +2306,7 @@ def merge_manual_dev_pr(
     )
     result["review"] = review_reason
     if not review_ok:
-        spec = maybe_emit_review_fix_spec(
+        maybe_emit_review_fix_spec(
             gh,
             policy,
             final_sha,
@@ -2299,7 +2316,7 @@ def merge_manual_dev_pr(
         )
         raise _reject_error(
             f"fresh meta-review перестал быть валидным перед merge: {review_reason}",
-            spec,
+            result.get("review_fix_spec"),
         )
     result["review_run_id"] = _run_id(final_review or {})
 

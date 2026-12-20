@@ -223,6 +223,9 @@ class ReviewFixSpecTest(unittest.TestCase):
         self.assertEqual(spec["signal_ordinal"], 1)
         self.assertFalse(spec["capped"])
         self.assertEqual(spec["action"], "spec-only")
+        # Канон task-spec: downstream ждёт details_url, а не review_details_url.
+        self.assertEqual(spec["details_url"], VERIFY_DETAILS)
+        self.assertNotIn("review_details_url", spec)
 
         blob = json.dumps(spec, ensure_ascii=False)
         self.assertNotIn(SECRET, blob)
@@ -241,13 +244,24 @@ class ReviewFixSpecTest(unittest.TestCase):
             commit_shas=[OTHER_SHA, THIRD_SHA],
             check_runs={OTHER_SHA: [prior[0]], THIRD_SHA: [prior[1]]},
         )
-        spec, _ = self.emit(gh, review_run(id=300))
+        result: dict = {}
+        spec, _ = self.emit(gh, review_run(id=300), result)
 
-        self.assertIsNotNone(spec)
-        assert spec is not None
-        self.assertTrue(spec["capped"])
-        self.assertEqual(spec["signal_ordinal"], mdm.REVIEW_FIX_MAX_SIGNALS + 1)
-        self.assertEqual(spec["action"], "cap-reached")
+        # Третий reject: сигнал НЕ формируется.  В результате только
+        # отметка cap, без summary/points/details.
+        self.assertIsNone(spec)
+        record = result["review_fix_spec"]
+        self.assertFalse(record["emitted"])
+        self.assertTrue(record["capped"])
+        self.assertEqual(record["signal_ordinal"], mdm.REVIEW_FIX_MAX_SIGNALS + 1)
+        for key in ("summary", "points", "details_url", "title"):
+            self.assertNotIn(key, record)
+
+        # И к ошибке спека не прикладывается.
+        error = mdm._reject_error("reject", record)
+        self.assertIsNone(error.review_fix_spec)
+        self.assertIn("review-fix cap", str(error))
+        self.assertNotIn("review-fix spec сохранена", str(error))
 
         # Чужой App и unavailable не считаются сигналами.
         gh2 = FakeGH(
@@ -357,6 +371,36 @@ class MergePathTest(unittest.TestCase):
         self.assertEqual(error.review_fix_spec["head_sha"], HEAD_SHA)
         self.assertEqual(gh.posts, [])
         self.assertFalse(any("/issues" in path for path in gh.get_paths))
+
+    def test_cached_reject_at_cap_attaches_nothing(self) -> None:
+        prior = [
+            review_run(id=101, head_sha=OTHER_SHA),
+            review_run(id=102, head_sha=THIRD_SHA),
+        ]
+        gh = FakeGH(
+            commit_shas=[OTHER_SHA, THIRD_SHA, HEAD_SHA],
+            check_runs={
+                HEAD_SHA: [native_run(), review_run()],
+                OTHER_SHA: [prior[0]],
+                THIRD_SHA: [prior[1]],
+            },
+        )
+        with self.assertRaises(mdm.ManualDevMergeError) as ctx:
+            mdm.merge_manual_dev_pr(
+                gh,
+                POLICY,
+                HEAD_SHA,
+                reviewer_app_id=REVIEWER_APP_ID,
+                manage_app_id=MANAGE_APP_ID,
+                pause_value="false",
+                lane=POLICY.repository,
+            )
+        error = ctx.exception
+        # Cap исчерпан: спека не переносится ни в ошибку, ни дальше в artifact.
+        self.assertIsNone(error.review_fix_spec)
+        self.assertIn("review-fix cap", str(error))
+        self.assertNotIn("review-fix spec сохранена", str(error))
+        self.assertEqual(gh.posts, [])
 
     def test_main_keeps_spec_in_result_artifact(self) -> None:
         error = mdm.ManualDevMergeError("reject; review-fix spec")
