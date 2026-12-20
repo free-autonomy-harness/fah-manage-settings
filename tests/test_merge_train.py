@@ -257,6 +257,23 @@ def completed_runs(start: int, count: int) -> list[dict]:
     ]
 
 
+def reversed_rank(calls: list | None = None):
+    """Fake rank_ready: обратный порядок + audit E (channel -> позиция)."""
+
+    def fake(state, candidate_ids, expected_out=None):
+        ids = list(candidate_ids)
+        if calls is not None:
+            calls.append((state, ids))
+        order = list(reversed(ids))
+        if expected_out is not None:
+            expected_out.update(
+                {channel_id: float(index) for index, channel_id in enumerate(order)}
+            )
+        return order
+
+    return fake
+
+
 def artifact_zip(result: dict) -> bytes:
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w") as archive:
@@ -1486,6 +1503,181 @@ class LaneConcurrencyTest(MergeTrainTestCase):
                 + ["--apply", "--wait", "--wait-timeout", "0"]
             )
         self.assertEqual(code, 0)
+        self.assertEqual(len(self.app.posts), 1)
+
+
+class SnapPriorityWiringTest(MergeTrainTestCase):
+    """Snap -- decision-слой порядка: только перестановка, гейты после."""
+
+    REPO = "free-autonomy-harness/fah-shell"
+
+    def two_lane_channels(self) -> tuple[mdm.ChannelPolicy, mdm.ChannelPolicy]:
+        shell = channel("shell", repository=self.REPO, pr=1)
+        docs = channel(
+            "docs",
+            repository="free-autonomy-harness/fah-docs",
+            pr=2,
+            head_ref="manual/docs",
+        )
+        self.setup_channel(shell)
+        self.setup_channel(docs)
+        return shell, docs
+
+    def same_repo_channels(self, count: int) -> list[mdm.ChannelPolicy]:
+        shas = [HEAD_SHA, OTHER_SHA, "d" * 40]
+        policies = []
+        for index in range(count):
+            policy = channel(
+                f"chan-{index}",
+                repository=self.REPO,
+                pr=index + 1,
+                head_ref=f"manual/chan-{index}",
+            )
+            self.setup_channel(policy, sha=shas[index])
+            policies.append(policy)
+        return policies
+
+    def run_with_snap(
+        self,
+        manifest: str,
+        fake,
+        env: dict[str, str] | None = None,
+    ) -> tuple[int, str, str]:
+        with mock.patch.object(mt.snap_priority, "rank_ready", fake):
+            with mock.patch.dict(os.environ, env or {}):
+                return self.run_cli(self.base_argv(manifest) + ["--apply"])
+
+    def test_snap_none_keeps_deterministic_order(self) -> None:
+        shell, docs = self.two_lane_channels()
+        manifest = self.write_manifest(shell, docs)
+        code, stdout, stderr = self.run_with_snap(
+            manifest, lambda state, ids, expected_out=None: None
+        )
+        self.assertEqual(code, 0, stderr)
+        plan = json.loads(stdout)
+        self.assertEqual(plan["selected"], ["docs", "shell"])
+        self.assertFalse(plan["snap"]["used"])
+        self.assertEqual(plan["snap"]["order"], ["docs", "shell"])
+        self.assertEqual(plan["snap"]["expected"], {})
+        self.assertIn("порядок", plan["snap"]["reason"])
+
+    def test_snap_reversed_order_drives_selection(self) -> None:
+        shell, docs = self.two_lane_channels()
+        manifest = self.write_manifest(shell, docs)
+        code, stdout, stderr = self.run_with_snap(manifest, reversed_rank())
+        self.assertEqual(code, 0, stderr)
+        plan = json.loads(stdout)
+        self.assertEqual(plan["selected"], ["shell", "docs"])
+        self.assertEqual(
+            [data["inputs"]["channel_id"] for _, data in self.app.posts],
+            ["shell", "docs"],
+        )
+        self.assertTrue(plan["snap"]["used"])
+        self.assertEqual(plan["snap"]["order"], ["shell", "docs"])
+        # E из expected_out rank_ready попадают в audit, а не теряются.
+        self.assertEqual(plan["snap"]["expected"], {"docs": 1.0, "shell": 0.0})
+
+    def test_snap_exception_falls_back(self) -> None:
+        shell, docs = self.two_lane_channels()
+        manifest = self.write_manifest(shell, docs)
+
+        def boom(state, ids, expected_out=None):
+            raise RuntimeError("Snap down")
+
+        code, stdout, stderr = self.run_with_snap(manifest, boom)
+        self.assertEqual(code, 0, stderr)
+        plan = json.loads(stdout)
+        self.assertEqual(plan["selected"], ["docs", "shell"])
+        self.assertFalse(plan["snap"]["used"])
+        self.assertIn("Snap недоступен", plan["snap"]["reason"])
+
+    def test_snap_sees_only_ready_candidates_and_policy_metadata(self) -> None:
+        shell, docs = self.two_lane_channels()
+        closed = channel(
+            "closed",
+            repository="free-autonomy-harness/fah-work",
+            pr=3,
+            head_ref="manual/closed",
+        )
+        self.setup_channel(closed, state="closed")
+        manifest = self.write_manifest(shell, docs, closed)
+        calls: list = []
+        code, _, stderr = self.run_with_snap(manifest, reversed_rank(calls=calls))
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual(len(calls), 1)
+        state, ids = calls[0]
+        self.assertEqual(ids, ["docs", "shell"])
+        self.assertEqual(sorted(state), ["docs", "shell"])
+        self.assertEqual(
+            set(state["docs"]),
+            {
+                "channel_id",
+                "repository",
+                "pr",
+                "base_ref",
+                "head_ref",
+                "issue",
+                "lane_remaining",
+                "files",
+            },
+        )
+        self.assertNotIn("head_sha", state["docs"])
+        self.assertEqual(
+            state["docs"]["repository"], "free-autonomy-harness/fah-docs"
+        )
+
+    def test_snap_kill_switch_skips_rank(self) -> None:
+        shell, docs = self.two_lane_channels()
+        manifest = self.write_manifest(shell, docs)
+
+        def never(state, ids, expected_out=None):
+            raise AssertionError("Snap не должен вызываться при kill-switch")
+
+        code, stdout, stderr = self.run_with_snap(
+            manifest, never, {mt.snap_priority.KILL_SWITCH_ENV: "0"}
+        )
+        self.assertEqual(code, 0, stderr)
+        plan = json.loads(stdout)
+        self.assertEqual(plan["selected"], ["docs", "shell"])
+        self.assertFalse(plan["snap"]["used"])
+        self.assertIn("kill-switch", plan["snap"]["reason"])
+
+    def test_snap_order_respects_lane_limit_one(self) -> None:
+        policies = self.same_repo_channels(2)
+        manifest = self.write_manifest(*policies)
+        code, stdout, stderr = self.run_with_snap(manifest, reversed_rank())
+        self.assertEqual(code, 0, stderr)
+        plan = json.loads(stdout)
+        self.assertEqual(plan["snap"]["order"], ["chan-1", "chan-0"])
+        self.assertEqual(plan["selected"], ["chan-1"])
+        self.assertEqual(len(self.app.posts), 1)
+
+    def test_snap_order_cannot_exceed_lane_limit_two(self) -> None:
+        policies = self.same_repo_channels(3)
+        manifest = self.write_manifest(*policies)
+        code, stdout, stderr = self.run_with_snap(
+            manifest, reversed_rank(), {mt.LANE_CONCURRENCY_ENV: "2"}
+        )
+        self.assertEqual(code, 0, stderr)
+        plan = json.loads(stdout)
+        self.assertEqual(plan["lane_capacity"], {self.REPO: 2})
+        self.assertEqual(plan["snap"]["order"], ["chan-2", "chan-1", "chan-0"])
+        self.assertEqual(plan["selected"], ["chan-2", "chan-1"])
+        self.assertEqual(len(self.app.posts), 2)
+
+    def test_snap_order_cannot_bypass_pr_dedup(self) -> None:
+        first = channel("first", repository=self.REPO, pr=1)
+        second = channel("second", repository=self.REPO, pr=1)
+        self.setup_channel(first)
+        self.setup_channel(second)
+        manifest = self.write_manifest(first, second)
+        code, stdout, stderr = self.run_with_snap(
+            manifest, reversed_rank(), {mt.LANE_CONCURRENCY_ENV: "2"}
+        )
+        self.assertEqual(code, 0, stderr)
+        plan = json.loads(stdout)
+        self.assertEqual(plan["snap"]["order"], ["second", "first"])
+        self.assertEqual(plan["selected"], ["second"])
         self.assertEqual(len(self.app.posts), 1)
 
 
