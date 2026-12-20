@@ -7161,3 +7161,83 @@ channels:
     allowed_paths:
       - manual-dev-channels.yml
       - tests/test_manual_dev_merge.py
+
+  fah-core-341b:
+    # Verified head 2e4756dab9d32c3bd9c28a5527bbb4f35cb0e292; native test=success
+    # mergeable_state=blocked; added 2026-12-20 for free-autonomy-harness/fah-core#341
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-core
+    base_ref: main
+    head_ref: chore/drop-ab-compare-quality-tests
+    pr: 341
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - tests/test_ab_compare.py
+      - tests/test_ab_quality.py
+
+  fah-core-366b:
+    # Verified head 4b365adb9f422f0b20524120d53ac0be3386a15e; native test=success
+    # mergeable_state=blocked; added 2026-12-20 for free-autonomy-harness/fah-core#366
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-core
+    base_ref: main
+    head_ref: fix/gitleaks-secret-expressions
+    pr: 366
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - .github/workflows/ci.yml
+      - .gitleaks.toml
+      - guard/check.py
+      - tests/test_guard.py
+
+  fah-core-375:
+    # Verified head df85bd9f9b1fb71ee7e9a5177db67a9d851e892a; native test=success
+    # mergeable_state=unknown; added 2026-12-20 for free-autonomy-harness/fah-core#375
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-core
+    base_ref: main
+    head_ref: feat/snap-triage
+    pr: 375
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - scripts/snap_triage.py
+      - tests/test_snap_triage.py
+
+  fah-manage-settings-135:
+    # Self-channel; head checked live by merger via expected_head_sha
+    enabled: true
+    repository: free-autonomy-harness/fah-manage-settings
+    base_ref: main
+    head_ref: chore/policy-priority-133
+    pr: 135
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - manual-dev-channels.yml
+      - tests/test_manual_dev_merge.py
+
+  fah-manage-settings-136:
+    # Verified head f41bcf7c1e73aad06edbfcfdc8c8ecd1de46295b; native test=success
+    # mergeable_state=unknown; added 2026-12-20 for free-autonomy-harness/fah-manage-settings#136
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-manage-settings
+    base_ref: main
+    head_ref: feat/snap-priority
+    pr: 136
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - scripts/snap_priority.py
+      - tests/test_snap_priority.py
