@@ -7113,3 +7113,34 @@ channels:
     allowed_paths:
       - manual-dev-channels.yml
       - tests/test_manual_dev_merge.py
+
+  fah-core-313c:
+    # Verified head fdf38c4053ac76f2497f647b8bb34fb612517102; native test=success;
+    # live pulls/313/files == allowed_paths (14 paths); PR open, base main, non-draft.
+    # Supersedes fah-core-313 for the live file set (old record: 8 paths, kept as
+    # audit history -- field-diff forbids editing main channels in place).
+    # W-DUP-PR/HEAD against fah-core-313 is expected (different allowed_paths).
+    # See https://github.com/free-autonomy-harness/fah-core/pull/313
+    enabled: true
+    repository: free-autonomy-harness/fah-core
+    base_ref: main
+    head_ref: feat/depends-on-gate
+    pr: 313
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - publish/run.py
+      - scripts/deps.py
+      - scripts/dispatch.py
+      - scripts/issues_cleanup.py
+      - tests/test_deps.py
+      - tests/test_dispatch_deps.py
+      - tests/test_flow.py
+      - tests/test_issues_cleanup.py
+      - tests/test_merge_robust.py
+      - tests/test_pr_head_sync.py
+      - tests/test_publish_deploy_gate.py
+      - tests/test_publish_deps.py
+      - tests/test_publish_pr_hardening.py
+      - tests/test_update_branch.py
