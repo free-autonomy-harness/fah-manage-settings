@@ -1591,6 +1591,37 @@ class SnapPriorityWiringTest(MergeTrainTestCase):
         self.assertFalse(plan["snap"]["used"])
         self.assertIn("Snap недоступен", plan["snap"]["reason"])
 
+    def test_snap_duplicate_ids_fall_back_without_exception(self) -> None:
+        # Ответ Snap -- контракт «только перестановка»: дубликат id не должен
+        # ни падать, ни терять кандидата. Guard обязан вернуть исходный
+        # детерминированный порядок и пометить ответ как невалидный.
+        shell, docs = self.two_lane_channels()
+        manifest = self.write_manifest(shell, docs)
+        code, stdout, stderr = self.run_with_snap(
+            manifest, lambda state, ids, expected_out=None: [ids[0], ids[0]]
+        )
+        self.assertEqual(code, 0, stderr)
+        plan = json.loads(stdout)
+        self.assertEqual(plan["selected"], ["docs", "shell"])
+        self.assertFalse(plan["snap"]["used"])
+        self.assertEqual(plan["snap"]["order"], ["docs", "shell"])
+        self.assertIn("не перестановку", plan["snap"]["reason"])
+
+    def test_snap_unknown_id_falls_back_without_exception(self) -> None:
+        # Неизвестный id при совпадающей длине: sorted(order) != sorted(ids),
+        # guard отсекает его до сборки по by_id (иначе был бы KeyError).
+        shell, docs = self.two_lane_channels()
+        manifest = self.write_manifest(shell, docs)
+        code, stdout, stderr = self.run_with_snap(
+            manifest, lambda state, ids, expected_out=None: [ids[0], "ghost"]
+        )
+        self.assertEqual(code, 0, stderr)
+        plan = json.loads(stdout)
+        self.assertEqual(plan["selected"], ["docs", "shell"])
+        self.assertFalse(plan["snap"]["used"])
+        self.assertEqual(plan["snap"]["order"], ["docs", "shell"])
+        self.assertIn("не перестановку", plan["snap"]["reason"])
+
     def test_snap_sees_only_ready_candidates_and_policy_metadata(self) -> None:
         shell, docs = self.two_lane_channels()
         closed = channel(
@@ -1664,6 +1695,50 @@ class SnapPriorityWiringTest(MergeTrainTestCase):
         self.assertEqual(plan["snap"]["order"], ["chan-2", "chan-1", "chan-0"])
         self.assertEqual(plan["selected"], ["chan-2", "chan-1"])
         self.assertEqual(len(self.app.posts), 2)
+
+    def test_per_lane_gate_caps_lane_when_dispatch_budget_is_larger(self) -> None:
+        # Дискриминирующий тест per-lane гейта: две lane, у A (shell) capacity
+        # 2 и ТРИ готовых кандидата, у B (docs) -- один. dispatch_limit = 4,
+        # поэтому внешний лимит сам по себе выбрал бы 3 из A; ровно 2 из A
+        # может дать только проверка selected_lane_counts >= lane_capacity.
+        shas = [HEAD_SHA, OTHER_SHA, "d" * 40]
+        shell = [
+            channel(
+                f"a-{index}",
+                repository=self.REPO,
+                pr=index + 1,
+                head_ref=f"manual/a-{index}",
+            )
+            for index in range(3)
+        ]
+        docs = channel(
+            "b-0",
+            repository="free-autonomy-harness/fah-docs",
+            pr=9,
+            head_ref="manual/b-0",
+        )
+        for policy, sha in zip(shell, shas):
+            self.setup_channel(policy, sha=sha)
+        self.setup_channel(docs)
+        manifest = self.write_manifest(*shell, docs)
+        code, stdout, stderr = self.run_with_snap(
+            manifest,
+            lambda state, ids, expected_out=None: list(ids),
+            {mt.LANE_CONCURRENCY_ENV: "2"},
+        )
+        self.assertEqual(code, 0, stderr)
+        plan = json.loads(stdout)
+        self.assertEqual(
+            plan["lane_capacity"],
+            {
+                self.REPO: 2,
+                "free-autonomy-harness/fah-docs": 2,
+            },
+        )
+        self.assertEqual(plan["snap"]["order"], ["a-0", "a-1", "a-2", "b-0"])
+        self.assertEqual(plan["selected"], ["a-0", "a-1", "b-0"])
+        self.assertNotIn("a-2", plan["selected"])
+        self.assertEqual(len(self.app.posts), 3)
 
     def test_snap_order_cannot_bypass_pr_dedup(self) -> None:
         first = channel("first", repository=self.REPO, pr=1)
