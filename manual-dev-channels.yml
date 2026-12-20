@@ -8273,9 +8273,9 @@ channels:
       - tests/test_safe_exit.py
 
   fah-manage-settings-143:
-    # Verified head 0e080684e96164cc9579b2599de551928bfaae32; native test=success
-    # mergeable_state=unstable; added 2026-12-20 for free-autonomy-harness/fah-manage-settings#143
-    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    # verified live at dispatch; merger re-checks exact head
+    # native test enforced live by the merger, no audit SHA claimed (self channel)
+    # added 2026-12-20 for free-autonomy-harness/fah-manage-settings#143
     enabled: true
     repository: free-autonomy-harness/fah-manage-settings
     base_ref: main
