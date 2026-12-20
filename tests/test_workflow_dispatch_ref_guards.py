@@ -5,9 +5,9 @@
 guard разрешает dispatch только с refs/heads/main; `schedule` и
 `repository_dispatch` всегда приходят на default branch и не блокируются.
 
-`manual-dev-merge.yml` намеренно БЕЗ такого guard'а (BY-DESIGN): его
-dispatch-ветка policy-PR и есть штатный вход (channel_id + exact
-expected_head_sha), а периметр заморожен manual-dev-channels.yml.
+`manual-dev-merge.yml` тоже под общим guard'ом: dispatch всегда идёт с
+ref=main, а ветка policy-PR передаётся только input'ом `policy_ref` и
+читается через contents API как данные (сам workflow из неё не исполняется).
 """
 from __future__ import annotations
 
@@ -40,6 +40,7 @@ GUARDED_JOBS = {
     "harness-edit-merge.yml": "merge",
     "kernel-merge.yml": "merge",
     "manage.yml": "apply",
+    "manual-dev-merge.yml": "merge",
     "repo-new.yml": "bootstrap",
     "spec-merge.yml": "merge",
 }
@@ -55,8 +56,9 @@ TRIGGERS = {
     "spec-merge.yml": {"workflow_dispatch"},
 }
 
-# BY-DESIGN: dispatch с policy-ветки PR — штатный вход manual-dev-merge.
-BY_DESIGN = {"manual-dev-merge.yml"}
+# BY-DESIGN-исключений больше нет: manual-dev-merge получает policy-ветку
+# только input'ом policy_ref, поэтому его secret-job под тем же guard'ом.
+BY_DESIGN: set[str] = set()
 
 # (event, ref, ожидается ли запуск job'а). Schedule и repository_dispatch
 # всегда идут с default branch, поэтому ref у них только main.
@@ -140,10 +142,9 @@ class DispatchRefGuardTest(unittest.TestCase):
                         f"{wf.name}:{job_name}: App-token шаг вне ref-guard'а",
                     )
 
-    def test_manual_dev_merge_ref_guard_is_by_design_exemption(self) -> None:
+    def test_manual_dev_merge_ref_guard_matches_common_guard(self) -> None:
         job = _job("manual-dev-merge.yml", "merge")
-        self.assertNotEqual(_if_expression(job.get("if")), _if_expression(GUARD))
-        self.assertNotIn("github.ref", str(job.get("if") or ""))
+        self.assertEqual(_if_expression(job.get("if")), _if_expression(GUARD))
         self.assertTrue(_app_token_steps(job), "тест устарел: у job'а больше нет App token")
 
 
