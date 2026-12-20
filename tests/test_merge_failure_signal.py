@@ -246,18 +246,26 @@ class ClassifyTest(unittest.TestCase):
             ),
             ("meta-review unavailable после единственного повтора", None, "retryable"),
         )
-        for reason, status, expected in cases:
-            with self.subTest(reason=reason):
-                self.assertEqual(
-                    mdm.classify_merge_failure(reason, http_status=status), expected
-                )
+        # Snap выключен: классификация ниже -- именно детерминированный
+        # fallback, а не сетевой вызов decision_model.
+        with mock.patch.dict(os.environ, {"HARNESS_SNAP_DECISIONS": "0"}):
+            for reason, status, expected in cases:
+                with self.subTest(reason=reason):
+                    self.assertEqual(
+                        mdm.classify_merge_failure(reason, http_status=status), expected
+                    )
 
     def test_status_fallback_without_markers(self) -> None:
-        self.assertEqual(mdm.classify_merge_failure("boom", http_status=503), "retryable")
-        self.assertEqual(mdm.classify_merge_failure("boom", http_status=429), "retryable")
-        self.assertEqual(mdm.classify_merge_failure("boom", http_status=401), "owner")
-        # pause 403 -- infra, не owner: это нечитаемая инфраструктурная переменная.
-        self.assertEqual(mdm.classify_merge_failure("boom", http_status=403), "infra")
+        with mock.patch.dict(os.environ, {"HARNESS_SNAP_DECISIONS": "0"}):
+            self.assertEqual(
+                mdm.classify_merge_failure("boom", http_status=503), "retryable"
+            )
+            self.assertEqual(
+                mdm.classify_merge_failure("boom", http_status=429), "retryable"
+            )
+            self.assertEqual(mdm.classify_merge_failure("boom", http_status=401), "owner")
+            # pause 403 -- infra, не owner: нечитаемая инфраструктурная переменная.
+            self.assertEqual(mdm.classify_merge_failure("boom", http_status=403), "infra")
 
     def test_snap_choice_wins_and_sees_only_masked_state(self) -> None:
         calls: dict = {}
@@ -309,8 +317,24 @@ class ClassifyTest(unittest.TestCase):
             "infra",
         )
 
+    def test_default_decide_used_when_snap_available(self) -> None:
+        # Связка с реальным клиентом: без этого теста удаление вызова
+        # _default_decide() оставило бы весь Snap-путь мёртвым незамеченным.
+        decide = lambda state, questions: {  # noqa: E731
+            "error_class": {"choice": "owner", "confidence": 0.9}
+        }
+        with mock.patch.dict(
+            os.environ, {"HARNESS_SNAP_DECISIONS": "1"}
+        ), mock.patch.object(mdm, "_default_decide", return_value=decide):
+            self.assertEqual(
+                mdm.classify_merge_failure("boom", http_status=500), "owner"
+            )
+
     def test_kill_switch_skips_snap(self) -> None:
+        calls: list[dict] = []
+
         def decide(state: dict, questions: list[dict]) -> dict:
+            calls.append(state)
             raise AssertionError("Snap must not be called")
 
         with mock.patch.dict(os.environ, {"HARNESS_SNAP_DECISIONS": "0"}):
@@ -318,6 +342,9 @@ class ClassifyTest(unittest.TestCase):
                 mdm.classify_merge_failure("таймаут", decide_fn=decide),
                 "retryable",
             )
+        # Ошибка decide проглочена fallback'ом, поэтому мало проверить класс:
+        # kill-switch обязан не дать вызвать Snap вообще.
+        self.assertEqual(calls, [])
 
 
 class SignalTest(unittest.TestCase):
@@ -537,6 +564,23 @@ class MainArtifactTest(unittest.TestCase):
         signal = payload["merge_failure_signal"]
         self.assertEqual(signal["error_class"], "infra")
         self.assertIn("cancelled", signal["reason_masked"])
+        assert_no_issue_mutation(self, gh)
+
+    def test_failure_with_empty_output_is_infra_signal(self) -> None:
+        # Completed failure без output -- сбой workflow, а НЕ замечание к
+        # содержанию: review-fix spec не строится, merge-failure signal -- да.
+        gh = FakeGH(
+            review_runs_after_dispatch=[
+                review_run(conclusion="failure", output={})
+            ]
+        )
+        code, payload, _, _ = self.run_main(gh)
+
+        self.assertEqual(code, 1)
+        self.assertNotIn("review_fix_spec", payload)
+        signal = payload["merge_failure_signal"]
+        self.assertEqual(signal["error_class"], "infra")
+        self.assertIn("meta_review", signal["checked"])
         assert_no_issue_mutation(self, gh)
 
     def test_pause_enabled_is_owner_class(self) -> None:
