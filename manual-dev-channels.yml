@@ -7917,3 +7917,201 @@ channels:
     allowed_paths:
       - manual-dev-channels.yml
       - tests/test_manual_dev_merge.py
+
+  fah-work-81:
+    # Verified head e5d0a47f728380714709d63dc4f8e9d5ee33dccf; native test=success
+    # mergeable_state=clean; added 2026-12-20 for free-autonomy-harness/fah-work#81
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-work
+    base_ref: main
+    head_ref: feat/task-runner-template
+    pr: 81
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - .github/workflows/task-runner.yml
+      - scripts/task_spec.py
+      - tests/test_task_spec.py
+
+  fah-work-82:
+    # Verified head 3308081de9356d50cc5952e9a6635d91c6c1102c; native test=success
+    # mergeable_state=clean; added 2026-12-20 for free-autonomy-harness/fah-work#82
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-work
+    base_ref: main
+    head_ref: feat/review-fix-runner
+    pr: 82
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - scripts/review_fix_run.py
+      - tests/test_review_fix_run.py
+
+  fah-work-83:
+    # Verified head 0ea77b09b63df509e932c52d1380f033200de6ae; native test=success
+    # mergeable_state=clean; added 2026-12-20 for free-autonomy-harness/fah-work#83
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-work
+    base_ref: main
+    head_ref: feat/assembler-layer
+    pr: 83
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - scripts/assembler_layer.py
+      - tests/test_assembler_layer.py
+
+  fah-work-84:
+    # Verified head 03047cc930e7e8d5de24603ac4421fe6b3480466; native test=success
+    # mergeable_state=clean; added 2026-12-20 for free-autonomy-harness/fah-work#84
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-work
+    base_ref: main
+    head_ref: test/review-fix-e2e
+    pr: 84
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - tests/test_review_fix_e2e.py
+
+  fah-core-380:
+    # Verified head ace4f21e2e722e1633fdf018f3c815b1c5be3df6; native test=success
+    # mergeable_state=blocked; added 2026-12-20 for free-autonomy-harness/fah-core#380
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-core
+    base_ref: main
+    head_ref: fix/ab-compare-evidence
+    pr: 380
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - scripts/ab_download_reports.py
+      - tests/test_ab_download_reports.py
+
+  fah-core-377:
+    # Verified head 2ab5a61a9d8b7d87d48b8d1fd0d57c1e593909d3; native test=success
+    # mergeable_state=blocked; added 2026-12-20 for free-autonomy-harness/fah-core#377
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-core
+    base_ref: main
+    head_ref: fix/p43-finished-semantics
+    pr: 377
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - scripts/progress_check.py
+      - tests/test_progress_check.py
+
+  fah-core-378:
+    # Verified head 92aec77e09749f75e90a88828e7fffb705037d1f; native test=success
+    # mergeable_state=blocked; added 2026-12-20 for free-autonomy-harness/fah-core#378
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-core
+    base_ref: main
+    head_ref: fix/verify-pr-failure-artifact
+    pr: 378
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - scripts/verify_pr.py
+      - tests/test_verify_pr.py
+
+  fah-verify-42:
+    # Verified head c2ddf8255aadb802457a1659220f5423192d6a3c; native test=success,verify=success
+    # mergeable_state=clean; added 2026-12-20 for free-autonomy-harness/fah-verify#42
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-verify
+    base_ref: main
+    head_ref: feat/review-key-order
+    pr: 42
+    native_checks: [test, verify]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - .github/workflows/meta-review.yml
+      - README.md
+      - fah.config.yml
+      - scripts/nvidia_key.py
+      - tests/test_meta_review_workflow.py
+      - tests/test_nvidia_key.py
+
+  fah-verify-43:
+    # Verified head 5904a0b2a29407f66c0e771598a2daf325c9d8d9; native test=success,verify=success
+    # mergeable_state=clean; added 2026-12-20 for free-autonomy-harness/fah-verify#43
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-verify
+    base_ref: main
+    head_ref: feat/meta-review-task-kind
+    pr: 43
+    native_checks: [test, verify]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - scripts/meta_review_task.py
+      - tests/test_meta_review_task.py
+
+  fah-manage-settings-139:
+    # Verified head aa0ec16db6925090101b8006a5810e3345c1fa8a; native test=success
+    # mergeable_state=clean; added 2026-12-20 for free-autonomy-harness/fah-manage-settings#139
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-manage-settings
+    base_ref: main
+    head_ref: feat/channel-gen-pr3
+    pr: 139
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - .github/workflows/ci.yml
+      - scripts/channel_gen.py
+      - tests/test_channel_gen.py
+      - tests/test_ci_workflow.py
+
+  fah-manage-settings-132:
+    # Verified head 768a9380b706afb1e54dd44909f85de0badf28b8; native test=success
+    # mergeable_state=clean; added 2026-12-20 for free-autonomy-harness/fah-manage-settings#132
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-manage-settings
+    base_ref: main
+    head_ref: feat/kernel-post-merge-selftest
+    pr: 132
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - scripts/kernel_merge.py
+      - tests/test_kernel_merge.py
+      - tests/test_kernel_post_selftest.py
+
+  fah-docs-38:
+    # Verified head 115df91e43ce5e71563c0e6443cf5dba29312882; native docs=success
+    # mergeable_state=clean; added 2026-12-20 for free-autonomy-harness/fah-docs#38
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-docs
+    base_ref: main
+    head_ref: docs/verify-guide-triggers-app-identity
+    pr: 38
+    native_checks: [docs]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - guides/agent-guide-verify.md
