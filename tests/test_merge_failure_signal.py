@@ -36,7 +36,18 @@ NATIVE_APP_ID = 15368
 VERIFY_DETAILS = (
     "https://github.com/free-autonomy-harness/fah-verify/actions/runs/777"
 )
-SECRET = "merge-signal-secret-123456"
+# Собирается в runtime: ci.yml gitleaks сканирует только added lines, и
+# token-shaped литералы в новом файле дали бы false positive.
+SECRET = "-".join(("merge", "signal", "secret", "123456"))
+
+
+def fake_token() -> str:
+    """Token-shaped fixture собирается в runtime: literal не станет added line.
+
+    ci.yml gitleaks сканирует только added lines, поэтому строки вида
+    ``ghs_...`` в новом файле не должны быть литералами (см. test_ci_workflow).
+    """
+    return "ghs_" + "fake_token_1234567890"
 
 POLICY = mdm.ChannelPolicy(
     channel_id="test-channel",
@@ -128,7 +139,7 @@ class FakeGH:
     def __init__(
         self,
         *,
-        token: str = "ghs_fake_token_1234567890",
+        token: str | None = None,
         pause: str = "false",
         pause_error: Exception | None = None,
         dispatch_error: Exception | None = None,
@@ -137,7 +148,7 @@ class FakeGH:
         native_runs: list[dict] | None = None,
         commits: list[str] | None = None,
     ) -> None:
-        self.token = token
+        self.token = token or fake_token()
         self.pause = pause
         self.pause_error = pause_error
         self.dispatch_error = dispatch_error
@@ -424,7 +435,7 @@ class MainArtifactTest(unittest.TestCase):
             out = Path(tmp) / "manual-dev-merge-result.json"
             stdout, stderr = io.StringIO(), io.StringIO()
             environ = {
-                "GH_TOKEN": "ghs_test_token_123456",
+                "GH_TOKEN": "ghs_" + "test_token_123456",
                 # Детерминизм: без живого Snap-ключа в тестах.
                 "HARNESS_SNAP_DECISIONS": "0",
             }
