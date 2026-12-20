@@ -987,9 +987,10 @@ def merge_kernel_pr(
 # сутки: сломанный main живёт тихо. После успешного merge запускаем быстрый
 # детерминированный selftest на merge-коммите и:
 #   success   → оставляем merge;
-#   failure   → pause + revert merge-коммита (revert-ветка → PR → admin merge);
-#   timeout / selftest недоступен / revert не удался → fail-closed: pause,
-#               явная ошибка, ненулевой exit (никакого тихого продолжения).
+#   failure / timed_out → pause + revert merge-коммита (revert-ветка → PR → admin merge);
+#   timeout / cancelled / skipped / прочий inconclusive conclusion / selftest
+#               недоступен / revert не удался → fail-closed: pause, явная
+#               ошибка, ненулевой exit (никакого тихого продолжения, без revert).
 SELFTEST_WORKFLOW = "selftest.yml"
 SELFTEST_WORKFLOW_REF = "main"
 DEFAULT_SELFTEST_REPO = DEFAULT_REPO
@@ -1246,6 +1247,7 @@ def revert_merge_commit(
             title=f"Revert kernel merge {merge_sha[:12]}",
             message=reason,
         )
+        cleanup_warnings: list[str] = []
         if not data.get("merged"):
             # Последний шанс: прямой push revert-коммита в main (admin
             # bypass). Если и это не вышло — состояние main не исправлено.
@@ -1261,12 +1263,27 @@ def revert_merge_commit(
                     f"не удался: {_short_git(direct)}"
                 )
             data = {"merged": True, "sha": revert_sha, "direct_push": True}
+            # Revert-PR не мержился: закрыть его и удалить ветку, иначе
+            # ручной merge открытого PR откатит revert (двойной revert).
+            try:
+                gh.patch(f"/repos/{repo}/pulls/{pr_number}", {"state": "closed"})
+            except Exception as exc:  # noqa: BLE001 — main уже исправлен
+                cleanup_warnings.append(
+                    f"revert-PR #{pr_number} не закрыт: {exc}"
+                )
+            try:
+                gh.delete_branch(repo, branch)
+            except Exception as exc:  # noqa: BLE001
+                cleanup_warnings.append(f"ветка {branch} не удалена: {exc}")
+            if cleanup_warnings:
+                data["cleanup_warnings"] = cleanup_warnings
         return {
             "reverted": True,
             "revert_sha": str(data.get("sha") or revert_sha),
             "revert_pr": pr_number,
             "branch": branch,
             "merge": data,
+            "cleanup_warnings": cleanup_warnings,
         }
     finally:
         shutil.rmtree(workdir, ignore_errors=True)
@@ -1282,14 +1299,27 @@ def _post_merge_comment(result: dict[str, Any], *, merge_sha: str) -> str:
         lines.append("- Selftest: success — main остаётся как есть.")
     elif result.get("reverted"):
         revert = result.get("revert") or {}
+        merge = revert.get("merge") or {}
+        if merge.get("direct_push"):
+            revert_line = (
+                f"- Revert: прямой push в main (revert-PR "
+                f"#{revert.get('revert_pr')} не смержен), "
+                f"SHA `{revert.get('revert_sha')}`."
+            )
+        else:
+            revert_line = (
+                f"- Revert: PR #{revert.get('revert_pr')} смержен, "
+                f"SHA `{revert.get('revert_sha')}`."
+            )
         lines.extend(
             [
                 "- Selftest: FAILED — main сломан после merge.",
-                f"- Revert: PR #{revert.get('revert_pr')} смержен, "
-                f"SHA `{revert.get('revert_sha')}`.",
+                revert_line,
                 "- `HARNESS_PAUSED=true`: дальнейшие merge ждут человека.",
             ]
         )
+        for warning in revert.get("cleanup_warnings") or []:
+            lines.append(f"- ПРЕДУПРЕЖДЕНИЕ revert: {warning}")
     else:
         lines.extend(
             [
@@ -1364,7 +1394,9 @@ def run_post_merge_selftest(
 
     def pause() -> None:
         try:
-            set_repo_variable(gh, selftest_repo, HARD_PAUSE_VARIABLE, "true")
+            # Пауза kernel-merge читается из repo (kill switch того репо, чьи
+            # PR мержим), а не из selftest_repo, где только гоняется selftest.
+            set_repo_variable(gh, repo, HARD_PAUSE_VARIABLE, "true")
             result["paused"] = True
         except Exception as exc:  # noqa: BLE001 — не отменяет revert
             result["pause_error"] = str(exc)
@@ -1422,8 +1454,15 @@ def run_post_merge_selftest(
             f"post-merge selftest timeout ({int(effective_wait)}с): main не "
             "доказан, revert не делаю"
         )
+    if conclusion not in {"failure", "timed_out"}:
+        # cancelled/skipped/stale/neutral/action_required/startup_failure/
+        # unknown: поломка main не доказана → fail-closed без revert.
+        return finish_fail_closed(
+            f"post-merge selftest: conclusion={conclusion} не доказывает "
+            "поломку main, revert не делаю"
+        )
 
-    # Настоящий провал selftest: main сломан → pause + revert.
+    # Настоящий провал selftest (failure/timed_out): main сломан → pause + revert.
     result["reason"] = f"post-merge selftest провален: conclusion={conclusion}"
     pause()
     try:

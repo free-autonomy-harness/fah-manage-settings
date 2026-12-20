@@ -49,6 +49,8 @@ class PostFakeGH:
         self.variable_patches: list[tuple[str, dict]] = []
         self.variable_posts: list[dict] = []
         self.pr_posts: list[dict] = []
+        self.pr_patches: list[tuple[str, dict]] = []
+        self.deleted_branches: list[tuple[str, str]] = []
         self.merge_calls: list[tuple[str, dict]] = []
         self.patch_error: Exception | None = None
         self.merge_response: dict = {"merged": True, "sha": REVERT_MERGE_SHA}
@@ -107,12 +109,18 @@ class PostFakeGH:
         raise AssertionError(f"unexpected POST {path}")
 
     def patch(self, path: str, data: dict | None = None):
+        if re.search(r"/pulls/\d+$", path):
+            self.pr_patches.append((path, data or {}))
+            return {"state": (data or {}).get("state")}
         if "/actions/variables/" in path:
             if self.patch_error is not None:
                 raise self.patch_error
             self.variable_patches.append((path, data or {}))
             return data
         raise AssertionError(f"unexpected PATCH {path}")
+
+    def delete_branch(self, repo: str, branch: str) -> None:
+        self.deleted_branches.append((repo, branch))
 
     def put(self, path: str, data: dict | None = None):
         if path.endswith("/merge"):
@@ -282,6 +290,32 @@ class PostMergePolicyTest(unittest.TestCase):
         self.assertTrue(result["fail_closed"])
         patches["_mocks"]["revert"].assert_not_called()
         self.assertTrue(result["paused"])
+
+    def test_inconclusive_conclusion_fail_closed_without_revert(self) -> None:
+        # cancelled/skipped/stale/neutral/... не доказывают поломку main:
+        # pause + fail-closed, но НЕ revert.
+        for conclusion in (
+            "cancelled",
+            "skipped",
+            "stale",
+            "neutral",
+            "action_required",
+            "startup_failure",
+            "unknown",
+        ):
+            with self.subTest(conclusion=conclusion):
+                gh = PostFakeGH()
+                patches = policy_patches(conclusion=(conclusion, {}))
+                result = self._run(gh, patches)
+                self.assertFalse(result["ok"])
+                self.assertFalse(result["reverted"])
+                self.assertTrue(result["fail_closed"])
+                self.assertIn(conclusion, result["reason"])
+                patches["_mocks"]["revert"].assert_not_called()
+                self.assertTrue(result["paused"])
+                patches["_mocks"]["pause"].assert_called_once_with(
+                    gh, REPO, km.HARD_PAUSE_VARIABLE, "true"
+                )
 
     def test_dispatch_error_fail_closed(self) -> None:
         gh = PostFakeGH()
@@ -455,6 +489,58 @@ class RevertTest(unittest.TestCase):
             result = self._revert(gh, git)
         self.assertTrue(result["reverted"])
         self.assertTrue(result["merge"].get("direct_push"))
+
+    def test_pr_merge_failed_direct_push_closes_pr_and_deletes_branch(self) -> None:
+        gh = PostFakeGH()
+        git = FakeGit()
+        with mock.patch.object(
+            km, "merge_pr", return_value={"merged": False, "message": "blocked"}
+        ):
+            result = self._revert(gh, git)
+        self.assertTrue(result["reverted"])
+        # PR не мержился: он закрыт, ветка удалена, двойного revert не будет.
+        self.assertEqual(
+            gh.pr_patches,
+            [(f"/repos/{REPO}/pulls/42", {"state": "closed"})],
+        )
+        self.assertEqual(len(gh.deleted_branches), 1)
+        deleted_repo, deleted_branch = gh.deleted_branches[0]
+        self.assertEqual(deleted_repo, REPO)
+        self.assertTrue(
+            deleted_branch.startswith(
+                f"{km.REVERT_BRANCH_PREFIX}{MERGE_SHA[:12]}-"
+            )
+        )
+        self.assertEqual(result["cleanup_warnings"], [])
+
+    def test_direct_push_comment_does_not_claim_pr_merged(self) -> None:
+        body = km._post_merge_comment(
+            {
+                "reverted": True,
+                "revert": {
+                    "revert_pr": 42,
+                    "revert_sha": REVERT_MERGE_SHA,
+                    "merge": {"merged": True, "direct_push": True},
+                },
+            },
+            merge_sha=MERGE_SHA,
+        )
+        self.assertIn("прямой push", body)
+        self.assertNotIn("PR #42 смержен", body)
+
+    def test_merged_revert_comment_says_pr_merged(self) -> None:
+        body = km._post_merge_comment(
+            {
+                "reverted": True,
+                "revert": {
+                    "revert_pr": 42,
+                    "revert_sha": REVERT_MERGE_SHA,
+                    "merge": {"merged": True},
+                },
+            },
+            merge_sha=MERGE_SHA,
+        )
+        self.assertIn("PR #42 смержен", body)
 
     def test_pr_merge_and_direct_push_failed_fail_closed(self) -> None:
         gh = PostFakeGH()
