@@ -14,16 +14,18 @@ main, сам merge) остаются внутри ``scripts/manual_dev_merge.py`
 только решает, стоит ли будить merger, и не создаёт собственных статусов.
 
 Планирование по полосам: у ``manual-dev-merge`` concurrency group
-``manage-manual-dev-merge-<lane>``, поэтому разные repository идут
-параллельно, а новый queued run в той же полосе отменяет предыдущий
-pending. Train читает run-name активных runs
-(``manual-dev-merge <lane> <channel_id> <sha>``) и за цикл диспатчит не
-больше одного канала в каждую СВОБОДНУЮ lane: готовые каналы разных
-repository стартуют одновременно, один repository остаётся
-последовательным. Active run без распознаваемого lane (старый workflow
-без run-name) консервативно блокирует ВСЕ lane, чтобы не отменить его
-pending. Следующий цикл запускается событием завершения merger'а или
-cron-watchdog'ом.
+``manage-manual-dev-merge-<lane>`` (cancel-in-progress: false), поэтому
+разные repository идут параллельно, а runs одной полосы выполняются
+последовательно. Train читает run-name активных runs
+(``manual-dev-merge <lane> <channel_id> <sha>``) и за цикл диспатчит в
+каждую lane не больше ``HARNESS_MERGER_LANE_CONCURRENCY`` каналов
+(default 1 -- прежнее поведение): готовые каналы разных repository
+стартуют одновременно, а в одном repository при лимите 2 второй PR
+встаёт в очередь полосы, пока первый run ещё active. Один и тот же
+PR/head SHA за цикл не диспатчится дважды. Active run без
+распознаваемого lane (старый workflow без run-name) консервативно
+блокирует ВСЕ lane. Следующий цикл запускается событием завершения
+merger'а или cron-watchdog'ом.
 
 Режимы запуска (workflow ``merge-train.yml``):
 
@@ -53,9 +55,9 @@ cron-watchdog'ом.
    missing при известном mapping -- dispatch producer'а вместо merger'а,
    pending/failure/неизвестное состояние -- skip, mapping None или
    недоступная protection без mapping -- честный skip с причиной;
-8. в lane канала нет active (queued/in_progress) run'а
-   ``manual-dev-merge``; active run без распознаваемого lane блокирует
-   все lane (консервативно);
+8. в lane канала меньше ``HARNESS_MERGER_LANE_CONCURRENCY`` active
+   (queued/in_progress) runs ``manual-dev-merge`` (default 1); active run
+   без распознаваемого lane блокирует все lane (консервативно);
 9. по истории runs с этим ``expected_head_sha`` нет уже merged/success
    dispatch'а и нет нерассмотренного failure; повтор разрешён только после
    unavailable или одного failure до meta-review в пределах лимита;
@@ -72,8 +74,10 @@ cron-watchdog'ом.
 Никаких direct merge/force/самодельных check-run'ов: мутирующие операции --
 ``POST .../manual-dev-merge.yml/dispatches`` и (только когда required
 producer-статуса нет) ``POST <repo>/actions/workflows/<producer>/dispatches``.
-За прогон выполняется не более одного dispatch на lane: producer и merger
-одного канала взаимоисключающие, разные lane независимы.
+За прогон на lane выполняется не больше dispatch'ей, чем позволяет лимит
+``HARNESS_MERGER_LANE_CONCURRENCY`` (default 1): producer и merger одного
+канала взаимоисключающие, разные PR одной lane -- только при лимите > 1,
+разные lane независимы.
 
 Два клиента (least privilege, App установки не хватает на reads):
 
@@ -109,6 +113,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
@@ -167,6 +172,16 @@ DEFAULT_RUN_HISTORY = 30
 DEFAULT_WAIT_TIMEOUT = 1800.0
 DEFAULT_POLL_INTERVAL = 15.0
 
+# Лимит одновременных dispatch'ей merger'а на одну lane (= repository канала).
+# Это декларативная конфигурация, а не константа поведения: значение читается
+# из env HARNESS_MERGER_LANE_CONCURRENCY (workflow передаёт repository
+# variable). Default 1 -- прежнее поведение: одна lane, один dispatch за цикл.
+# При 2 второй PR того же repository встаёт в очередь полосы, пока первый run
+# ещё active: concurrency group merger'а с cancel-in-progress: false выполняет
+# runs полосы последовательно и не отменяет их.
+LANE_CONCURRENCY_ENV = "HARNESS_MERGER_LANE_CONCURRENCY"
+DEFAULT_LANE_CONCURRENCY = 1
+
 # Default branch: единственный ref, с которого разрешён ручной
 # workflow_dispatch train'а, и единственный ref для dispatch'а merger'а.
 # Dispatch с любой другой ветки/tag исполняет workflow и скрипт из этого ref'а
@@ -178,6 +193,33 @@ DEFAULT_BRANCH_REF = f"refs/heads/{DEFAULT_BRANCH}"
 
 class MergeTrainError(RuntimeError):
     """Fail-closed ошибка конфигурации/состояния train'а."""
+
+
+def merger_lane_concurrency(env: Mapping[str, str] | None = None) -> int:
+    """Лимит одновременных merger-dispatch'ей на lane из env (default 1).
+
+    Пустое значение -- штатный default (переменная не задана). Мусор, 0 и
+    отрицательное число не роняют train: безопасный default 1 + warning в
+    stderr, чтобы ошибка конфигурации была видна в логе, а не тихо меняла
+    поведение.
+    """
+    source = os.environ if env is None else env
+    raw = str(source.get(LANE_CONCURRENCY_ENV) or "").strip()
+    if not raw:
+        return DEFAULT_LANE_CONCURRENCY
+    try:
+        value = int(raw, 10)
+    except ValueError:
+        value = 0
+    if value < 1:
+        print(
+            f"merge_train: WARNING {LANE_CONCURRENCY_ENV}={raw!r} "
+            "некорректен (нужно целое число >= 1) — используется "
+            f"default {DEFAULT_LANE_CONCURRENCY}",
+            file=sys.stderr,
+        )
+        return DEFAULT_LANE_CONCURRENCY
+    return value
 
 
 # ------------------------------------------------------------------- policy
@@ -641,30 +683,47 @@ def parse_run_lane(run: dict[str, Any]) -> str | None:
 class LaneOccupancy:
     """Занятость полос merger'а по активным runs.
 
-    ``lanes`` -- casefold'нутые lane распознанных активных runs (регистр
-    сравниваем без учёта: merger различает ``Owner/Repo`` как другую полосу,
-    и train не должен считать такую полосу свободной). ``block_all`` --
-    есть активный run без распознаваемого lane: старый workflow без
-    run-name, ручной запуск с alias-формой и т.п. Такой run мог занять
-    любую реальную полосу, а новый queued run в той же полосе отменяет его
-    pending, поэтому безопасный default -- блокировать все lane.
+    ``active_lanes`` -- casefold'нутые lane распознанных активных runs, по
+    элементу на КАЖДЫЙ run: их число и есть занятость полосы, поэтому лимит
+    ``HARNESS_MERGER_LANE_CONCURRENCY`` сравнивается с count, а не с
+    булевым «занята». Регистр сравниваем без учёта: merger различает
+    ``Owner/Repo`` как другую полосу, и train не должен считать такую
+    полосу свободной. ``block_all`` -- есть активный run без
+    распознаваемого lane: старый workflow без run-name, ручной запуск с
+    alias-формой и т.п. Такой run мог занять любую реальную полосу,
+    поэтому безопасный default -- считать все lane исчерпанными.
 
     ``truncated`` -- список runs неполон (лимит страниц API): старые
-    active runs могли не попасть в выборку. Доказать, что lane свободна,
-    нельзя, поэтому это тоже блокирует все lane (fail-closed).
+    active runs могли не попасть в выборку. Доказать, что в lane есть
+    ёмкость, нельзя, поэтому это тоже блокирует все lane (fail-closed).
     """
 
-    lanes: frozenset[str] = frozenset()
+    active_lanes: tuple[str, ...] = ()
     block_all: bool = False
     run_ids: tuple[int, ...] = ()
     truncated: bool = False
 
-    def is_busy(self, lane: str) -> bool:
-        return (
-            self.block_all
-            or self.truncated
-            or lane.casefold() in self.lanes
-        )
+    @property
+    def lanes(self) -> frozenset[str]:
+        """Занятые lane без кратности -- для плана и причин."""
+        return frozenset(self.active_lanes)
+
+    def lane_count(self, lane: str) -> int:
+        folded = lane.casefold()
+        return sum(1 for active in self.active_lanes if active == folded)
+
+    def remaining(self, lane: str, limit: int = 1) -> int:
+        """Сколько ещё dispatch'ей в lane допустимо при лимите.
+
+        При неполном списке runs или нераспознанном active run'е -- 0:
+        доказать наличие ёмкости нельзя (fail-closed).
+        """
+        if self.block_all or self.truncated:
+            return 0
+        return max(0, max(1, limit) - self.lane_count(lane))
+
+    def is_busy(self, lane: str, *, limit: int = 1) -> bool:
+        return self.remaining(lane, limit) <= 0
 
 
 def lane_occupancy(
@@ -674,7 +733,7 @@ def lane_occupancy(
 
     ``truncated`` приходит от неполной выборки runs и блокирует все lane.
     """
-    lanes: set[str] = set()
+    active_lanes: list[str] = []
     run_ids: list[int] = []
     block_all = False
     for run in runs:
@@ -687,8 +746,10 @@ def lane_occupancy(
         if lane is None:
             block_all = True
         else:
-            lanes.add(lane.casefold())
-    return LaneOccupancy(frozenset(lanes), block_all, tuple(run_ids), truncated)
+            active_lanes.append(lane.casefold())
+    return LaneOccupancy(
+        tuple(active_lanes), block_all, tuple(run_ids), truncated
+    )
 
 
 def lane_busy_reason(lane: str, occupancy: LaneOccupancy) -> str:
@@ -1521,6 +1582,8 @@ def dispatch_merger(
     gh_read: Any,
     repo: str,
     decision: Decision,
+    *,
+    lane_limit: int = DEFAULT_LANE_CONCURRENCY,
 ) -> dict[str, Any]:
     """Ровно один workflow_dispatch; перед ним повторно проверяется lane.
 
@@ -1530,7 +1593,9 @@ def dispatch_merger(
 
     Повторная проверка -- только по СВОЕЙ lane канала: активность в других
     полосах не мешает (они идут параллельно), а активный run без
-    распознаваемого lane по-прежнему блокирует все.
+    распознаваемого lane по-прежнему блокирует все. ``lane_limit`` --
+    декларированный лимит одновременных dispatch'ей полосы (default 1):
+    при 2 один active run в lane не отменяет второй dispatch на ДРУГОЙ PR.
     """
     lane = str(decision.repository or "").strip()
     if not lane:
@@ -1542,7 +1607,7 @@ def dispatch_merger(
         gh_read, repo, MERGER_WORKFLOW_FILE
     )
     occupancy = lane_occupancy(runs, truncated=not complete)
-    if occupancy.is_busy(lane):
+    if occupancy.is_busy(lane, limit=lane_limit):
         return {
             "dispatched": False,
             "busy": True,
@@ -1711,15 +1776,18 @@ def run_train(
     которое GITHUB_TOKEN не может обслужить). Смешивать клиентов нельзя:
     App не имеет checks/statuses, а GITHUB_TOKEN не имеет actions: write.
     """
+    lane_concurrency = merger_lane_concurrency()
     plan: dict[str, Any] = {
         "mode": mode,
         "event": event.as_dict(),
         "exclude_head_sha": "",
         "operator_gate": {},
+        "lane_concurrency": lane_concurrency,
         "busy_lanes": [],
         "lanes_blocked_all": False,
         "active_merger_run_ids": [],
         "free_lanes": [],
+        "lane_capacity": {},
         "decisions": [],
         "selected": [],
         "dispatched": None,
@@ -1850,12 +1918,20 @@ def run_train(
     if not channel_ids:
         emit()
         return 0
-    # Ёмкость цикла = число СВОБОДНЫХ lane среди оцениваемых каналов: одна
-    # lane -- не больше одного dispatch (мержер в одной полосе последователен).
+    # Ёмкость цикла по lane = лимит полосы минус уже active runs в ней. Лимит
+    # -- декларативная конфигурация (HARNESS_MERGER_LANE_CONCURRENCY, default
+    # 1), а не константа: при 1 это прежнее «одна lane -- один dispatch».
+    candidate_lanes = {
+        channels[channel_id].repository.casefold()
+        for channel_id in channel_ids
+    }
+    lane_capacity = {
+        lane: occupancy.remaining(lane, lane_concurrency)
+        for lane in candidate_lanes
+    }
+    plan["lane_capacity"] = dict(sorted(lane_capacity.items()))
     free_lanes = {
-        lane
-        for lane in (channels[channel_id].repository for channel_id in channel_ids)
-        if not occupancy.is_busy(lane)
+        lane for lane, capacity in lane_capacity.items() if capacity > 0
     }
     plan["free_lanes"] = sorted(free_lanes)
     if not free_lanes:
@@ -1880,7 +1956,7 @@ def run_train(
             )
         emit()
         return 0
-    dispatch_limit = len(free_lanes)
+    dispatch_limit = sum(lane_capacity.values())
     if args.wait:
         # --wait ждёт terminal-результат каждого dispatch'а: параллелить его
         # нельзя, поэтому wait-режим остаётся строго одним dispatch'ем.
@@ -1888,8 +1964,9 @@ def run_train(
     protection_cache: dict[tuple[str, str], tuple[str, ...] | None] = {}
     decisions: list[Decision] = []
     selected: list[Decision] = []
-    selected_lanes: set[str] = set()
-    selected_targets: set[tuple[str, str]] = set()
+    selected_lane_counts: dict[str, int] = {}
+    selected_prs: set[tuple[str, str]] = set()
+    selected_heads: set[tuple[str, str]] = set()
     # GITHUB_TOKEN привязан к repository этого job'а: чужой repository может
     # ответить 403/404. Это не повод валить весь train -- канал пропускается
     # с явной причиной в плане, остальные каналы продолжают обрабатываться.
@@ -1924,18 +2001,20 @@ def run_train(
         decisions.append(decision)
         if not decision.dispatches or len(selected) >= dispatch_limit:
             continue
-        # Один dispatch на lane за цикл: второй queued run в той же полосе
-        # отменил бы pending первого. Занятая lane и lane, уже выбранная в
-        # этом цикле, пропускаются; один SHA не диспатчится дважды.
-        if occupancy.is_busy(decision.repository):
+        # Лимит полосы: active runs + уже выбранные в этом цикле. При лимите
+        # 2 второй dispatch в ту же lane допустим, но только на ДРУГОЙ
+        # PR/head: exact-SHA гейт и последовательность внутри PR сохраняются.
+        lane = decision.repository.casefold()
+        if selected_lane_counts.get(lane, 0) >= lane_capacity.get(lane, 0):
             continue
-        if decision.repository.casefold() in selected_lanes:
+        if (lane, str(decision.pr)) in selected_prs:
             continue
-        if (decision.repository.casefold(), decision.head_sha) in selected_targets:
+        if (lane, decision.head_sha) in selected_heads:
             continue
         selected.append(decision)
-        selected_lanes.add(decision.repository.casefold())
-        selected_targets.add((decision.repository.casefold(), decision.head_sha))
+        selected_lane_counts[lane] = selected_lane_counts.get(lane, 0) + 1
+        selected_prs.add((lane, str(decision.pr)))
+        selected_heads.add((lane, decision.head_sha))
     plan["unreadable"] = unreadable
     plan["decisions"] = [decision.as_dict() for decision in decisions]
     plan["ready"] = [
@@ -1979,7 +2058,13 @@ def run_train(
         if chosen.action == "dispatch_producer":
             dispatched = dispatch_producer(gh, chosen)
         else:
-            dispatched = dispatch_merger(gh, gh_read, args.repo, chosen)
+            dispatched = dispatch_merger(
+                gh,
+                gh_read,
+                args.repo,
+                chosen,
+                lane_limit=lane_concurrency,
+            )
             previous_run_ids = set(dispatched.pop("previous_run_ids", []))
             if dispatched.get("dispatched") and args.wait:
                 waited = wait_for_merger_run(
