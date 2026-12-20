@@ -44,6 +44,17 @@
    Для ``policy_ref != main`` git/ref перечитывается ещё раз прямо перед
    merge и обязан по-прежнему указывать на head PR.
 
+На meta-review reject/failure merger не только отказывает merge, но и
+формирует masked task-спеку ``review-fix-spec`` для следующего агентского
+прогона на ветке PR: exact head, masked title/summary/пункты, запрет
+повторять тот же SHA, cap два сигнала на PR (прежние reject-вердикты
+reviewer App по коммитам PR считаются read-only).  Issue для этого не
+резолвится, не комментируется и не получает лейблов; спеку несёт результат
+прогона (artifact ``manual-dev-merge-result.json`` и stdout-лог).  Прямой
+запуск агента на ветке без issue сейчас не поддерживается (``fah-work``
+``agent.yml`` требует issue), поэтому merger ничего не запускает и ничего
+не мутирует, а ошибка остаётся fail-closed с причиной в тексте.
+
 Процесс не поддерживает FORCE, rebase, issue labels/close/delete и произвольный
 repository.  Неизвестный или disabled канал всегда отклоняется.
 
@@ -92,6 +103,9 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
+# Единственный redaction-хелпер manage-репо: masked-спека meta-review проходит
+# через него, поэтому значение секрета не попадает ни в artifact, ни в лог.
+from decision_model import _redact as redact_secret_value  # noqa: E402
 from gh import GitHub, GitHubError  # noqa: E402
 from review_stream_dispatch import (  # noqa: E402
     select_review_stream,
@@ -124,6 +138,37 @@ MAX_FILE_PAGES = 40
 # textual patch (большой текстовый файл).  Лимит совпадает с практическим
 # пределом contents payload и не даёт раздуть проверку произвольным blob.
 MAX_TEXT_BLOB_BYTES = 1_048_576
+
+# Review-fix: на meta-review reject merger формирует masked task-спеку для
+# следующего агентского прогона на ветке PR.  Issue не резолвится, не
+# комментируется и не получает лейблов: сигнал живёт в результате прогона
+# (artifact manual-dev-merge-result.json + stdout-лог).  Cap -- два сигнала на
+# PR: считаются прежние reject-вердикты reviewer App по коммитам PR (read-only,
+# никакого отдельного состояния не вводится).
+REVIEW_FIX_SPEC_VERSION = 1
+REVIEW_FIX_MAX_SIGNALS = 2
+REVIEW_FIX_SUMMARY_LIMIT = 2000
+REVIEW_FIX_MAX_POINTS = 20
+REVIEW_FIX_MAX_COMMIT_PAGES = 10
+REVIEW_FIX_INSTRUCTION = (
+    "Тот же SHA не повторять: следующий прогон должен учесть пункты "
+    "meta-review и дать новый head."
+)
+# Токен-паттерны маскируются независимо от env: check-run summary может нести
+# секрет, которого нет в окружении этого процесса.
+_MASK_PATTERNS = (
+    (re.compile(r"github_pat_[A-Za-z0-9_]{20,}"), "***"),
+    (re.compile(r"gh[pousr]_[A-Za-z0-9]{20,}"), "***"),
+    (re.compile(r"sk-[A-Za-z0-9_-]{16,}"), "***"),
+    (re.compile(r"nvapi-[A-Za-z0-9_-]{16,}"), "***"),
+    (re.compile(r"AKIA[0-9A-Z]{16}"), "***"),
+    (re.compile(r"xox[baprs]-[A-Za-z0-9-]{10,}"), "***"),
+    (re.compile(r"(https?://)[^/\s:@]+:[^/\s@]+@"), r"\1***@"),
+)
+# Имена env-переменных с секретами: значение маскируется целиком.
+_SECRET_ENV_RE = re.compile(
+    r"(?i)(?:^|_)(?:token|secret|password|passwd|credential|api_?key|private_?key)(?:$|_)"
+)
 
 CHANNEL_ID_RE = re.compile(r"^[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?$")
 REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
@@ -178,6 +223,11 @@ CHANNEL_KEYS = frozenset(
 
 class ManualDevMergeError(RuntimeError):
     """Fail-closed отказ: merge не должен выполняться."""
+
+    # Review-fix спека, подготовленная к reject-пути: main переносит её в
+    # итоговый JSON-результат (artifact), даже когда merge-функция бросила
+    # исключение и её локальный result потерян.
+    review_fix_spec: dict[str, Any] | None = None
 
 
 class PauseUnknownError(ManualDevMergeError):
@@ -1655,6 +1705,248 @@ def review_verdict(
     ), latest
 
 
+# --------------------------------------------------------------- review-fix
+def _secret_values(gh: Any) -> list[str]:
+    """Значения секретов, которые нельзя печатать: токен клиента + env.
+
+    Сами значения никуда не пишутся: список живёт только в памяти и
+    используется для маскирования текста.  Длинные значения уходят первыми,
+    чтобы вложенный секрет не остался частично после замены короткого.
+    """
+    values: set[str] = set()
+    token = str(getattr(gh, "token", "") or "")
+    if token:
+        values.add(token)
+    for name, value in os.environ.items():
+        if not value or len(value) < 8:
+            continue
+        if _SECRET_ENV_RE.search(name):
+            values.add(value)
+    return sorted(values, key=len, reverse=True)
+
+
+def _mask_review_text(text: str, secrets: list[str]) -> str:
+    """Redact известных секретов и типовых токен-форм из текста meta-review."""
+    out = str(text or "")
+    for secret in secrets:
+        out = redact_secret_value(out, secret)
+    for pattern, replacement in _MASK_PATTERNS:
+        out = pattern.sub(replacement, out)
+    return out
+
+
+def _truncate_review_text(
+    text: str, limit: int = REVIEW_FIX_SUMMARY_LIMIT
+) -> str:
+    if len(text) <= limit:
+        return text
+    return text[: limit - 3].rstrip() + "..."
+
+
+def _review_fix_points(summary: str) -> list[str]:
+    """Reject-пункты: bullet/numbered строки masked-summary, иначе вся сводка."""
+    points: list[str] = []
+    for line in summary.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if (
+            stripped.startswith(("- ", "* ", "• "))
+            or re.match(r"^\d+[.)]\s+", stripped)
+        ):
+            points.append(stripped)
+    if not points and summary.strip():
+        points = [summary.strip()]
+    return points[:REVIEW_FIX_MAX_POINTS]
+
+
+def _list_pr_commit_shas(gh: Any, policy: ChannelPolicy) -> list[str]:
+    """SHA коммитов PR (read-only; для подсчёта прежних сигналов)."""
+    shas: list[str] = []
+    page = 1
+    while page <= REVIEW_FIX_MAX_COMMIT_PAGES:
+        data = gh.get(
+            f"/repos/{policy.repository}/pulls/{policy.pr}/commits"
+            f"?per_page=100&page={page}"
+        ) or []
+        if not isinstance(data, list):
+            raise ManualDevMergeError(
+                "GitHub вернул неожиданный payload коммитов PR"
+            )
+        for item in data:
+            if not isinstance(item, dict):
+                continue
+            sha = str(item.get("sha") or "")
+            if SHA_RE.fullmatch(sha) and sha not in shas:
+                shas.append(sha)
+        if len(data) < 100:
+            break
+        page += 1
+    return shas
+
+
+def _prior_reject_signals(
+    gh: Any,
+    policy: ChannelPolicy,
+    reviewer_app_id: int,
+    current_run_id: int,
+) -> int:
+    """Сколько reject-вердиктов reviewer App уже было у PR до текущего run.
+
+    Дубли одного check run не считаются (``seen``), текущий run исключён.
+    Ошибка чтения любого шага -- исключение: вызывающий решает, что сигнал
+    не формируется, но reject-ошибка merger'а от этого не меняется.
+    """
+    seen: set[int] = set()
+    count = 0
+    for sha in _list_pr_commit_shas(gh, policy):
+        for run in list_check_runs(
+            gh, policy.repository, sha, REVIEW_CHECK_NAME
+        ):
+            run_id = _run_id(run)
+            if run_id <= 0 or run_id in seen or run_id == current_run_id:
+                continue
+            seen.add(run_id)
+            if str(run.get("head_sha") or "") != sha:
+                continue
+            if _run_app_id(run) != reviewer_app_id:
+                continue
+            if _review_is_reject(run):
+                count += 1
+    return count
+
+
+def build_review_fix_spec(
+    policy: ChannelPolicy,
+    head_sha: str,
+    review_run: dict[str, Any],
+    *,
+    prior_signals: int,
+    secrets: list[str],
+) -> dict[str, Any]:
+    """Masked task-спека для следующего прогона на ветке PR (issue не нужен).
+
+    Содержит exact head, masked title/summary/points, ordinal и cap.  Текст
+    всегда проходит redaction и обрезается: artifact не должен нести ни
+    секретов, ни неограниченной простыни ревью.
+    """
+    title, summary = _review_output_texts(review_run)
+    masked_title = _truncate_review_text(
+        _mask_review_text(title, secrets).strip()
+    )
+    masked_summary = _truncate_review_text(
+        _mask_review_text(summary, secrets).strip()
+    )
+    ordinal = max(0, int(prior_signals)) + 1
+    capped = ordinal > REVIEW_FIX_MAX_SIGNALS
+    return {
+        "version": REVIEW_FIX_SPEC_VERSION,
+        "kind": "review-fix-spec",
+        "emitted": True,
+        "repo": policy.repository,
+        "pr": policy.pr,
+        "head_sha": head_sha,
+        "head_ref": policy.head_ref,
+        "review_run_id": _run_id(review_run),
+        # Канон task-spec: downstream-потребитель (core) ждёт ``details_url``;
+        # source-поле check run'а называется так же, маппинг не нужен.
+        "details_url": str(review_run.get("details_url") or ""),
+        "title": masked_title,
+        "summary": masked_summary,
+        "points": _review_fix_points(masked_summary),
+        "signal_ordinal": ordinal,
+        "cap": REVIEW_FIX_MAX_SIGNALS,
+        "capped": capped,
+        "instruction": REVIEW_FIX_INSTRUCTION,
+        # spec-only: issue-less режима agent.yml пока нет, поэтому merger
+        # ничего не запускает и ничего не мутирует.
+        "action": "cap-reached" if capped else "spec-only",
+    }
+
+
+def maybe_emit_review_fix_spec(
+    gh: Any,
+    policy: ChannelPolicy,
+    head_sha: str,
+    review_run: dict[str, Any] | None,
+    result: dict[str, Any],
+    *,
+    reviewer_app_id: int,
+) -> dict[str, Any] | None:
+    """Best-effort: на reject собрать спеку; только чтения, ноль мутаций.
+
+    No-op для approve, unavailable и failure без замечаний (пустые
+    title/summary).  При достигнутом cap сигнал не формируется: возвращается
+    None, а в ``result`` остаётся только короткая отметка ``emitted: false``
+    (summary/points/details не сохраняются).  Любая ошибка подготовки не
+    превращает reject в другую ошибку: она пишется в ``result``, а сигнал
+    просто не формируется.
+    """
+    if not isinstance(review_run, dict) or not _review_is_reject(review_run):
+        return None
+    title, summary = _review_output_texts(review_run)
+    if not title.strip() and not summary.strip():
+        return None
+    try:
+        secrets = _secret_values(gh)
+        prior = _prior_reject_signals(
+            gh, policy, reviewer_app_id, _run_id(review_run)
+        )
+        spec = build_review_fix_spec(
+            policy,
+            head_sha,
+            review_run,
+            prior_signals=prior,
+            secrets=secrets,
+        )
+    except Exception as exc:  # noqa: BLE001 -- reject остаётся reject'ом
+        result["review_fix_spec"] = {
+            "emitted": False,
+            "error": f"{type(exc).__name__}: {str(exc)[:200]}",
+        }
+        return None
+    if spec.get("capped"):
+        result["review_fix_spec"] = {
+            "emitted": False,
+            "capped": True,
+            "cap": REVIEW_FIX_MAX_SIGNALS,
+            "signal_ordinal": spec["signal_ordinal"],
+        }
+        return None
+    result["review_fix_spec"] = spec
+    return spec
+
+
+def _review_fix_error_suffix(signal: dict[str, Any] | None) -> str:
+    """Хвост к reject-ошибке по записи ``review_fix_spec`` из результата."""
+    if not isinstance(signal, dict):
+        return ""
+    if signal.get("capped"):
+        return (
+            f"; review-fix cap {REVIEW_FIX_MAX_SIGNALS} на PR исчерпан: "
+            "новый сигнал не формируется, нужен разбор владельцем"
+        )
+    if not signal.get("emitted"):
+        return ""
+    return (
+        f"; review-fix spec сохранена (head {signal.get('head_sha')}, "
+        f"пунктов {len(signal.get('points') or [])}, masked): "
+        f"{REVIEW_FIX_INSTRUCTION} Прямой агентский прогон на ветке без issue "
+        "пока не поддерживается (fah-work agent.yml требует issue) — "
+        "спека лежит в результате прогона"
+    )
+
+
+def _reject_error(
+    reason: str, signal: dict[str, Any] | None
+) -> ManualDevMergeError:
+    """Reject-ошибка merger'а; спека переносится только когда она emitted."""
+    error = ManualDevMergeError(reason + _review_fix_error_suffix(signal))
+    if isinstance(signal, dict) and signal.get("emitted"):
+        error.review_fix_spec = signal
+    return error
+
+
 def dispatch_meta_review(
     gh: Any,
     policy: ChannelPolicy,
@@ -1875,7 +2167,15 @@ def merge_manual_dev_pr(
             )
             result["review"] = cached_reason
             result["review_run_id"] = _run_id(cached_latest)
-            raise ManualDevMergeError(cached_reason)
+            maybe_emit_review_fix_spec(
+                gh,
+                policy,
+                head_sha,
+                cached_latest,
+                result,
+                reviewer_app_id=reviewer_app_id,
+            )
+            raise _reject_error(cached_reason, result.get("review_fix_spec"))
 
     # Выбор потока ревью (схема владельца 2026-12-17): свободный поток с
     # наименьшим номером по live active meta-review runs. Сбой API —
@@ -1951,7 +2251,15 @@ def merge_manual_dev_pr(
                 f"повтор {_review_run_ref(review_run)}); merge запрещён"
             )
     if not ok:
-        raise ManualDevMergeError(reason)
+        maybe_emit_review_fix_spec(
+            gh,
+            policy,
+            head_sha,
+            review_run,
+            result,
+            reviewer_app_id=reviewer_app_id,
+        )
+        raise _reject_error(reason, result.get("review_fix_spec"))
     result["review_run_id"] = _run_id(review_run or {})
 
     # TOCTOU pass: re-read every mutable gate immediately before merge.
@@ -1998,8 +2306,17 @@ def merge_manual_dev_pr(
     )
     result["review"] = review_reason
     if not review_ok:
-        raise ManualDevMergeError(
-            f"fresh meta-review перестал быть валидным перед merge: {review_reason}"
+        maybe_emit_review_fix_spec(
+            gh,
+            policy,
+            final_sha,
+            final_review,
+            result,
+            reviewer_app_id=reviewer_app_id,
+        )
+        raise _reject_error(
+            f"fresh meta-review перестал быть валидным перед merge: {review_reason}",
+            result.get("review_fix_spec"),
         )
     result["review_run_id"] = _run_id(final_review or {})
 
@@ -2174,6 +2491,10 @@ def main(argv: list[str] | None = None) -> int:
     except ManualDevMergeError as exc:
         result["merged"] = False
         result["reason"] = str(exc)
+        # Спека собрана в merge-функции, чей локальный result потерян из-за
+        # исключения: переносим её в итоговый artifact.
+        if exc.review_fix_spec is not None:
+            result["review_fix_spec"] = exc.review_fix_spec
         print(f"manual_dev_merge: {exc}", file=sys.stderr)
     except Exception as exc:  # noqa: BLE001 — unexpected error is also fail-closed
         result["merged"] = False
