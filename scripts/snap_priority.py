@@ -8,12 +8,15 @@ Merge-train последовательный: за прогон он будит 
 
 Контракт::
 
-    rank_ready(state, candidate_ids, decide_fn=None) -> list[str] | None
+    rank_ready(state, candidate_ids, decide_fn=None, *,
+               expected_out=None) -> list[str] | None
 
 * ``None`` -- Snap выключен/недоступен/ответ не прошёл пороги. Вызывающий
   (merge_train) обязан сохранить свой детерминированный порядок.
 * список -- ТОЛЬКО перестановка ``candidate_ids``: множество на выходе равно
   входному, ничего не добавляется и не теряется.
+* ``expected_out`` -- необязательный audit-словарь ``{channel_id: E}``: это
+  не решение, а наблюдаемость для плана merge-train.
 
 ``state`` -- policy-метаданные каналов, БЕЗ SHA/title/body/токенов::
 
@@ -268,7 +271,11 @@ def _expected(probabilities: Sequence[float]) -> float:
     return sum(level * probability for level, probability in enumerate(probabilities))
 
 
-def _rank_from_answers(answers: Any, ids: Sequence[str]) -> list[str] | None:
+def _rank_from_answers(
+    answers: Any,
+    ids: Sequence[str],
+    expected_out: dict[str, float] | None = None,
+) -> list[str] | None:
     if not isinstance(answers, Mapping):
         return None
     expected_names = [f"priority_{index}" for index in range(len(ids))]
@@ -287,6 +294,10 @@ def _rank_from_answers(answers: Any, ids: Sequence[str]) -> list[str] | None:
             return None
         scored.append((_expected(probabilities), channel_id))
     scored.sort(key=lambda item: (-item[0], item[1]))
+    if expected_out is not None:
+        # Audit-оценки E отдаются и при fallback по margin: вызывающий видит,
+        # что Snap ответил, но разрыв оказался слишком мал для смены порядка.
+        expected_out.update({channel_id: score for score, channel_id in scored})
     margin = scored[0][0] - scored[1][0]
     if margin + MARGIN_EPSILON < SNAP_PRIORITY_MIN_MARGIN:
         return None
@@ -301,12 +312,19 @@ def rank_ready(
     state: Any,
     candidate_ids: Iterable[str],
     decide_fn: DecideFn | None = None,
+    *,
+    expected_out: dict[str, float] | None = None,
 ) -> list[str] | None:
     """Приоритет готовых каналов через Snap или None для deterministic fallback.
 
     ``state`` -- policy-метаданные каналов (см. STATE_FIELDS), ``candidate_ids``
     -- готовые каналы. ``decide_fn(state, questions)`` подменяется в тестах;
     без него используется ленивый клиент Snap из core-checkout.
+
+    ``expected_out`` -- необязательный audit-словарь: при валидном ответе Snap
+    заполняется ``{channel_id: E}`` (ожидаемая оценка), не влияя на контракт
+    возврата. Это только наблюдаемость: решение принимается по возвращённому
+    порядку, а не по audit'у.
     """
     ids = _candidate_ids(candidate_ids)
     if ids is None or _kill_switch():
@@ -322,4 +340,4 @@ def rank_ready(
         answers = decide(policy_state, questions)
     except Exception:  # noqa: BLE001 - недоступность Snap = fallback, не падение
         return None
-    return _rank_from_answers(answers, ids)
+    return _rank_from_answers(answers, ids, expected_out)

@@ -154,6 +154,56 @@ class RankReadyTest(unittest.TestCase):
         }
         self.assertIsNone(sp.rank_ready(self.state, list(specs), decide_fn=make_decide(specs)))
 
+    def test_expected_out_collects_scores_on_rank(self) -> None:
+        specs = {
+            "chan-a": probs(0.05, 0.15, 0.8),
+            "chan-b": probs(0.7, 0.2, 0.1),
+            "chan-c": probs(0.1, 0.4, 0.5),
+        }
+        expected: dict[str, float] = {}
+        result = sp.rank_ready(
+            self.state,
+            list(specs),
+            decide_fn=make_decide(specs),
+            expected_out=expected,
+        )
+        self.assertEqual(result, ["chan-a", "chan-c", "chan-b"])
+        self.assertEqual(set(expected), {"chan-a", "chan-b", "chan-c"})
+        self.assertAlmostEqual(expected["chan-a"], 1.75)
+        self.assertAlmostEqual(expected["chan-c"], 1.4)
+        self.assertAlmostEqual(expected["chan-b"], 0.4)
+
+    def test_expected_out_keeps_scores_when_margin_falls_back(self) -> None:
+        # Audit E заполняется и при fallback по margin: видно, что Snap
+        # ответил, но разрыв слишком мал для смены порядка.
+        specs = {
+            "chan-a": probs(0.25, 0.0, 0.75),
+            "chan-b": probs(0.3, 0.0, 0.7),
+        }
+        expected: dict[str, float] = {}
+        self.assertIsNone(
+            sp.rank_ready(
+                self.state,
+                list(specs),
+                decide_fn=make_decide(specs),
+                expected_out=expected,
+            )
+        )
+        self.assertAlmostEqual(expected["chan-a"], 1.5)
+        self.assertAlmostEqual(expected["chan-b"], 1.4)
+
+    def test_expected_out_stays_empty_on_garbage(self) -> None:
+        expected: dict[str, float] = {}
+        self.assertIsNone(
+            sp.rank_ready(
+                self.state,
+                ["chan-a", "chan-b"],
+                decide_fn=lambda state, questions: {"priority_0": "nope"},
+                expected_out=expected,
+            )
+        )
+        self.assertEqual(expected, {})
+
     def test_margin_at_threshold_is_accepted(self) -> None:
         # E(a)=1.7, E(b)=1.5 -> margin ровно 0.2
         specs = {

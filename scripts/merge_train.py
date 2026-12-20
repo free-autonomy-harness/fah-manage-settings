@@ -79,6 +79,14 @@ producer-статуса нет) ``POST <repo>/actions/workflows/<producer>/dispa
 канала взаимоисключающие, разные PR одной lane -- только при лимите > 1,
 разные lane независимы.
 
+Snap-приоритизация порядка готовых каналов: decision-слой
+``scripts/snap_priority.py`` (SubQ Snap) может переставить ПОРЯДОК готовых
+кандидатов (decisions с dispatch). Это только перестановка: множество
+кандидатов сохраняется, а лимиты lane/dispatch и дедуп PR/head применяются к
+его порядку независимо. Snap недоступен, ответ не прошёл пороги или
+``HARNESS_SNAP_DECISIONS=0`` -- остаётся детерминированный порядок channel_id;
+план всегда несёт audit ``snap`` (used/reason/order/expected).
+
 Два клиента (least privilege, App установки не хватает на reads):
 
 * ``gh`` -- App-токен ``MANAGE_APP_ID``: ТОЛЬКО POST dispatch'ей. App имеет
@@ -124,6 +132,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import manual_dev_merge as mdm  # noqa: E402
+import snap_priority  # noqa: E402
 from gh import GitHub, GitHubError  # noqa: E402
 
 OWNER = "free-autonomy-harness"
@@ -1576,6 +1585,108 @@ def evaluate_channel(
     )
 
 
+# ---------------------------------------------------------------- snap priority
+def snap_kill_switch(env: Mapping[str, str] | None = None) -> bool:
+    """HARNESS_SNAP_DECISIONS=0 выключает Snap-слой (контракт snap_priority)."""
+    source = os.environ if env is None else env
+    return str(source.get(snap_priority.KILL_SWITCH_ENV, "")).strip() == "0"
+
+
+def snap_state(
+    policy: mdm.ChannelPolicy, *, lane_remaining: int
+) -> dict[str, Any]:
+    """Policy-метаданные канала для Snap: без SHA/title/body/токенов.
+
+    ``files`` -- декларированная policy-зона канала (allowed_paths), а не
+    список файлов PR: Snap видит policy, а не содержимое ветки.
+    """
+    return {
+        "channel_id": policy.channel_id,
+        "repository": policy.repository,
+        "pr": policy.pr,
+        "base_ref": policy.base_ref,
+        "head_ref": policy.head_ref,
+        "issue": policy.issue,
+        "lane_remaining": lane_remaining,
+        "files": list(policy.allowed_paths) if policy.allowed_paths else [],
+    }
+
+
+def snap_prioritize(
+    ready: list[Decision],
+    channels: Mapping[str, mdm.ChannelPolicy],
+    lane_capacity: Mapping[str, int],
+    *,
+    env: Mapping[str, str] | None = None,
+) -> tuple[list[Decision], dict[str, Any]]:
+    """Переставить готовые решения Snap'ом; вернуть ``(порядок, audit)``.
+
+    Snap -- только decision-слой ПОРЯДКА: результат обязан быть перестановкой
+    кандидатов, ничего не добавляется и не теряется. Жёсткие гейты
+    (dispatch_limit, lane_capacity, дедуп PR/head) применяются после, к его
+    порядку, поэтому Snap не может выдать больше dispatch'ей, чем разрешено.
+
+    Недоступность клиента, исключение, мусорный ответ или kill-switch
+    ``HARNESS_SNAP_DECISIONS=0`` возвращают прежний детерминированный порядок
+    (channel_id). Audit не содержит секретов: только id каналов и E-оценки.
+    """
+    ids = [decision.channel_id for decision in ready]
+    audit: dict[str, Any] = {
+        "used": False,
+        "reason": "",
+        "order": list(ids),
+        "expected": {},
+    }
+    if not ids:
+        audit["reason"] = "нет готовых кандидатов"
+        return ready, audit
+    if snap_kill_switch(env):
+        audit["reason"] = f"kill-switch {snap_priority.KILL_SWITCH_ENV}=0"
+        return ready, audit
+    if len(ids) < snap_priority.MIN_SNAP_CANDIDATES:
+        audit["reason"] = (
+            "кандидатов меньше "
+            f"{snap_priority.MIN_SNAP_CANDIDATES} -- Snap не спрашивается"
+        )
+        return ready, audit
+    state = {
+        decision.channel_id: snap_state(
+            channels[decision.channel_id],
+            lane_remaining=lane_capacity.get(decision.repository.casefold(), 0),
+        )
+        for decision in ready
+    }
+    expected: dict[str, float] = {}
+    try:
+        order = snap_priority.rank_ready(state, ids, expected_out=expected)
+    except Exception as exc:  # noqa: BLE001 -- Snap не имеет права ронять train
+        audit["reason"] = (
+            f"Snap недоступен ({type(exc).__name__}: {str(exc)[:200]}) -- "
+            "оставлен детерминированный порядок"
+        )
+        return ready, audit
+    audit["expected"] = {
+        channel_id: expected[channel_id] for channel_id in sorted(expected)
+    }
+    if order is None:
+        audit["reason"] = (
+            "Snap недоступен или ответ не прошёл пороги -- "
+            "оставлен детерминированный порядок"
+        )
+        return ready, audit
+    if len(set(order)) != len(ids) or sorted(order) != sorted(ids):
+        audit["reason"] = (
+            "Snap вернул не перестановку кандидатов -- "
+            "оставлен детерминированный порядок"
+        )
+        return ready, audit
+    by_id = {decision.channel_id: decision for decision in ready}
+    audit["used"] = True
+    audit["reason"] = "Snap переставил порядок готовых каналов"
+    audit["order"] = list(order)
+    return [by_id[channel_id] for channel_id in order], audit
+
+
 # ------------------------------------------------------------------ actions
 def dispatch_merger(
     gh: Any,
@@ -1788,6 +1899,12 @@ def run_train(
         "active_merger_run_ids": [],
         "free_lanes": [],
         "lane_capacity": {},
+        "snap": {
+            "used": False,
+            "reason": "не оценивалось",
+            "order": [],
+            "expected": {},
+        },
         "decisions": [],
         "selected": [],
         "dispatched": None,
@@ -1963,10 +2080,6 @@ def run_train(
         dispatch_limit = min(dispatch_limit, 1)
     protection_cache: dict[tuple[str, str], tuple[str, ...] | None] = {}
     decisions: list[Decision] = []
-    selected: list[Decision] = []
-    selected_lane_counts: dict[str, int] = {}
-    selected_prs: set[tuple[str, str]] = set()
-    selected_heads: set[tuple[str, str]] = set()
     # GITHUB_TOKEN привязан к repository этого job'а: чужой repository может
     # ответить 403/404. Это не повод валить весь train -- канал пропускается
     # с явной причиной в плане, остальные каналы продолжают обрабатываться.
@@ -1999,8 +2112,22 @@ def run_train(
             )
             continue
         decisions.append(decision)
-        if not decision.dispatches or len(selected) >= dispatch_limit:
-            continue
+
+    # Snap -- только порядок готовых кандидатов (перестановка). Все жёсткие
+    # гейты ниже применяются к его порядку независимо, поэтому Snap не может
+    # ни добавить dispatch, ни обойти лимиты lane/dispatch и дедуп PR/head.
+    ready = [decision for decision in decisions if decision.dispatches]
+    ordered_ready, plan["snap"] = snap_prioritize(
+        ready, channels, lane_capacity
+    )
+
+    selected: list[Decision] = []
+    selected_lane_counts: dict[str, int] = {}
+    selected_prs: set[tuple[str, str]] = set()
+    selected_heads: set[tuple[str, str]] = set()
+    for decision in ordered_ready:
+        if len(selected) >= dispatch_limit:
+            break
         # Лимит полосы: active runs + уже выбранные в этом цикле. При лимите
         # 2 второй dispatch в ту же lane допустим, но только на ДРУГОЙ
         # PR/head: exact-SHA гейт и последовательность внутри PR сохраняются.
