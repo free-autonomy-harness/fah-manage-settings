@@ -55,6 +55,14 @@ reviewer App по коммитам PR считаются read-only).  Issue дл
 ``agent.yml`` требует issue), поэтому merger ничего не запускает и ничего
 не мутирует, а ошибка остаётся fail-closed с причиной в тексте.
 
+Сбой merge-контура вне content reject (pause/403, dispatch error, workflow
+error, таймаут без вердикта, неизвестный канал) issue тоже не создаёт и не
+мутирует: в результат прогона кладётся структурированный
+``merge-failure-signal`` (``error_class`` infra/retryable/owner, masked
+reason, пройденные этапы).  Классификация -- Snap ``decide()``, при его
+недоступности детерминированный fallback по маркерам.  Создание
+unconfirmed issue по этому сигналу -- задача core-стороны.
+
 Процесс не поддерживает FORCE, rebase, issue labels/close/delete и произвольный
 repository.  Неизвестный или disabled канал всегда отклоняется.
 
@@ -96,7 +104,7 @@ import time
 import urllib.parse
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import yaml
 
@@ -153,6 +161,49 @@ REVIEW_FIX_MAX_COMMIT_PAGES = 10
 REVIEW_FIX_INSTRUCTION = (
     "Тот же SHA не повторять: следующий прогон должен учесть пункты "
     "meta-review и дать новый head."
+)
+# Merge-failure signal: при сбое merge-контура (НЕ content reject) merger
+# кладёт в результат структурированный сигнал для core-стороны: та решает,
+# создавать ли unconfirmed issue.  Здесь нет ни одного issues API вызова --
+# merger только эмитит данные (artifact + stdout), ничего не мутируя.
+MERGE_FAILURE_SIGNAL_KIND = "merge-failure-signal"
+MERGE_FAILURE_SIGNAL_VERSION = 1
+MERGE_FAILURE_CLASSES = ("infra", "retryable", "owner")
+MERGE_FAILURE_REASON_LIMIT = 2000
+# Snap -- только суждение: низкая confidence или значение вне объявленных
+# классов отбрасываются детерминированным fallback'ом.
+MERGE_FAILURE_SNAP_MIN_CONFIDENCE = 0.4
+MERGE_FAILURE_SNAP_TIMEOUT = 15.0
+SNAP_DECISIONS_KILL_SWITCH = "HARNESS_SNAP_DECISIONS"
+
+# Детерминированный fallback-классификатор: подстроки masked reason'а.
+# Owner-маркеры проверяются первыми и специфичнее retryable: сообщение о
+# включённом pause может нести слово "unavailable" про target-переменную.
+_OWNER_MARKERS = (
+    "pause включ",  # HARNESS_PAUSED=true: снимает владелец
+    "harness_paused=true",
+    "disabled",  # канал выключен
+    "unknown channel",  # нет записи в frozen policy
+    "не совпадает с repository",  # lane другой полосы
+    "gh_token не задан",
+    "--reviewer-app-id",
+    "--manage-app-id",
+    "app ids",
+    "policy_ref",
+    "небезопасн",  # path/ref/channel_id
+    "duplicate",
+    "owner",
+)
+_RETRYABLE_MARKERS = (
+    "таймаут",
+    "timeout",
+    "timed out",
+    "unavailable",
+    "rate limit",
+    "network",
+    "connection",
+    "ещё не завершён",
+    "не завершён",
 )
 # Токен-паттерны маскируются независимо от env: check-run summary может нести
 # секрет, которого нет в окружении этого процесса.
@@ -228,6 +279,9 @@ class ManualDevMergeError(RuntimeError):
     # итоговый JSON-результат (artifact), даже когда merge-функция бросила
     # исключение и её локальный result потерян.
     review_fix_spec: dict[str, Any] | None = None
+    # True только для reject по содержанию meta-review: такому сбою уже
+    # соответствует review-fix spec, отдельный merge-failure signal не нужен.
+    content_reject: bool = False
 
 
 class PauseUnknownError(ManualDevMergeError):
@@ -1665,6 +1719,14 @@ def _review_run_ref(run: dict[str, Any]) -> str:
     )
 
 
+def _record_review_run(result: dict[str, Any], run: dict[str, Any] | None) -> None:
+    """Записать id/url последнего рассмотренного meta-review run в результат."""
+    if not isinstance(run, dict):
+        return
+    result["review_run_id"] = _run_id(run)
+    result["review_details_url"] = str(run.get("details_url") or "")
+
+
 def review_verdict(
     runs: list[dict[str, Any]],
     head_sha: str,
@@ -1942,9 +2004,278 @@ def _reject_error(
 ) -> ManualDevMergeError:
     """Reject-ошибка merger'а; спека переносится только когда она emitted."""
     error = ManualDevMergeError(reason + _review_fix_error_suffix(signal))
+    error.content_reject = True
     if isinstance(signal, dict) and signal.get("emitted"):
         error.review_fix_spec = signal
     return error
+
+
+def _is_content_reject_run(run: dict[str, Any] | None) -> bool:
+    """Reject именно по содержанию: failure-вердикт с непустыми замечаниями.
+
+    Пустой output -- сбой workflow, а не замечание к содержимому PR: такому
+    сбою соответствует merge-failure signal, а не review-fix spec.
+    """
+    if not isinstance(run, dict) or not _review_is_reject(run):
+        return False
+    title, summary = _review_output_texts(run)
+    return bool(title.strip() or summary.strip())
+
+
+# ---------------------------------------------------------- merge-failure
+# Сигнал сбоя merge-контура (не content reject).  Поля фиксированы схемой:
+# kind/version, PR-контекст, merger run (run_id/details_url), error_class,
+# masked reason и уже пройденные этапы.  Никаких issues API вызовов здесь
+# нет: создание unconfirmed issue -- задача core-стороны (U3).
+DecideFn = Callable[[dict[str, Any], list[dict[str, Any]]], Any]
+
+
+def _http_status(error: BaseException) -> int | None:
+    """HTTP status из cause-цепочки (GitHubError/PauseUnknownError) или None."""
+    seen: set[int] = set()
+    current: BaseException | None = error
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        status = getattr(current, "status", None)
+        if isinstance(status, int) and not isinstance(status, bool):
+            return status
+        current = current.__cause__ or current.__context__
+    return None
+
+
+def checked_stages(result: dict[str, Any]) -> list[str]:
+    """Этапы merge-контура, уже пройденные к моменту сбоя (по полям result).
+
+    Стабильные метки для downstream triage: список строится по фактическим
+    ключам результата, а не по тексту ошибки.
+    """
+    stages: list[str] = []
+    if result.get("policy_ref"):
+        stages.append("policy_ref")
+    if result.get("repo") and result.get("pr"):
+        stages.append("channel")
+    if result.get("head_sha"):
+        stages.append("head_sha")
+    if "pause_source" in result:
+        stages.append("pause")
+    if "files" in result:
+        stages.append("files")
+    if "native_checks" in result:
+        stages.append("native_checks")
+    if result.get("meta_review_dispatched"):
+        stages.append("meta_review_dispatch")
+    if "review" in result:
+        stages.append("meta_review")
+    if (
+        result.get("merge_attempted")
+        or "merge_message" in result
+        or "merge_sha" in result
+    ):
+        stages.append("merge")
+    return stages
+
+
+def _error_class_question() -> list[dict[str, Any]]:
+    return [
+        {
+            "name": "error_class",
+            "type": "choice",
+            "instructions": (
+                "Сбой доверенного merger'а manual-channel PR; reason уже "
+                "masked. Классифицируй причину: infra = сломалась "
+                "инфраструктура/мердж-система (dispatch, workflow, "
+                "нечитаемый pause, кривой payload) и нужен разбор; "
+                "retryable = тот же прогон можно безопасно повторить "
+                "(таймаут, 429/5xx, сеть); owner = нужно действие владельца "
+                "(HARNESS_PAUSED, политика канала, права/токен, конфигурация)."
+            ),
+            "criteria": list(MERGE_FAILURE_CLASSES),
+        }
+    ]
+
+
+def _default_decide() -> DecideFn | None:
+    """Ленивый ``decide()`` из decision_model; None, если модуль недоступен."""
+    try:
+        import decision_model
+    except Exception:  # noqa: BLE001 - нет клиента = deterministic fallback
+        return None
+
+    def decide(state: dict[str, Any], questions: list[dict[str, Any]]) -> Any:
+        return decision_model.decide(
+            state, questions, timeout=MERGE_FAILURE_SNAP_TIMEOUT
+        )
+
+    return decide
+
+
+def _snap_error_class(
+    state: dict[str, Any], *, decide_fn: DecideFn | None = None
+) -> str | None:
+    """Snap-решение error_class или None (недоступен/неуверен/мусор)."""
+    if os.environ.get(SNAP_DECISIONS_KILL_SWITCH, "").strip() == "0":
+        return None
+    decide = decide_fn if decide_fn is not None else _default_decide()
+    if decide is None:
+        return None
+    try:
+        answers = decide(dict(state), _error_class_question())
+    except Exception:  # noqa: BLE001 - недоступность Snap = fallback, не падение
+        return None
+    if not isinstance(answers, dict):
+        return None
+    answer = answers.get("error_class")
+    if not isinstance(answer, dict):
+        return None
+    choice = answer.get("choice")
+    if choice not in MERGE_FAILURE_CLASSES:
+        return None
+    confidence = answer.get("confidence")
+    if isinstance(confidence, bool) or not isinstance(confidence, (int, float)):
+        return None
+    if float(confidence) < MERGE_FAILURE_SNAP_MIN_CONFIDENCE:
+        return None
+    return str(choice)
+
+
+def _fallback_error_class(reason: str, *, http_status: int | None) -> str:
+    """Детерминированная классификация по маркерам, если Snap недоступен."""
+    text = str(reason or "").casefold()
+    if any(marker in text for marker in _OWNER_MARKERS):
+        return "owner"
+    if any(marker in text for marker in _RETRYABLE_MARKERS):
+        return "retryable"
+    if http_status == 401:
+        return "owner"
+    if http_status == 429 or (
+        http_status is not None and 500 <= http_status <= 599
+    ):
+        return "retryable"
+    # pause 403/404, dispatch 4xx, workflow error, кривой payload: infra.
+    return "infra"
+
+
+def classify_merge_failure(
+    reason: str,
+    *,
+    http_status: int | None = None,
+    stage: str = "",
+    decide_fn: DecideFn | None = None,
+) -> str:
+    """``error_class`` для merge-failure signal: Snap, иначе fallback.
+
+    Snap получает только masked reason, HTTP status и метку этапа -- без
+    SHA/token/issue-полей.  Ответ Snap принимается лишь для объявленных
+    классов и при confidence не ниже порога.
+    """
+    state = {
+        "reason_masked": str(reason or ""),
+        "http_status": http_status,
+        "stage": stage or "start",
+    }
+    snap = _snap_error_class(state, decide_fn=decide_fn)
+    if snap is not None:
+        return snap
+    return _fallback_error_class(state["reason_masked"], http_status=http_status)
+
+
+def _content_reject(error: BaseException, result: dict[str, Any]) -> bool:
+    """Content reject уже несёт review-fix spec: сигнал для него не нужен."""
+    if bool(getattr(error, "content_reject", False)):
+        return True
+    spec = getattr(error, "review_fix_spec", None)
+    if isinstance(spec, dict) and spec.get("emitted"):
+        return True
+    record = result.get("review_fix_spec")
+    return isinstance(record, dict) and bool(
+        record.get("emitted") or record.get("capped")
+    )
+
+
+def _merger_run_context() -> tuple[int, str]:
+    """``(run_id, details_url)`` текущего merger-прогона из GitHub Actions env."""
+    raw_run = os.environ.get("GITHUB_RUN_ID", "").strip()
+    run_id = int(raw_run) if raw_run.isdigit() else 0
+    server = os.environ.get("GITHUB_SERVER_URL", "").strip().rstrip("/")
+    repo = os.environ.get("GITHUB_REPOSITORY", "").strip()
+    details_url = (
+        f"{server}/{repo}/actions/runs/{run_id}"
+        if run_id > 0 and server and repo
+        else ""
+    )
+    return run_id, details_url
+
+
+def build_merge_failure_signal(
+    error: BaseException,
+    result: dict[str, Any],
+    *,
+    secrets: list[str] | None = None,
+    decide_fn: DecideFn | None = None,
+) -> dict[str, Any] | None:
+    """Структурированный сигнал сбоя merge-контура (кроме content reject).
+
+    Content reject уже несёт ``review-fix-spec`` -- для него возвращается
+    None.  Для остальных сбоев (infra/retryable/owner) -- словарь фиксированной
+    схемы; issue не создаётся и не мутируется, сигнал живёт только в
+    результате прогона (artifact + stdout).  reason проходит тот же redaction
+    и обрезку, что и review-fix spec.
+    """
+    if _content_reject(error, result):
+        return None
+    raw_reason = str(result.get("reason") or error or type(error).__name__)
+    reason_masked = _truncate_review_text(
+        _mask_review_text(raw_reason, list(secrets or [])).strip(),
+        MERGE_FAILURE_REASON_LIMIT,
+    )
+    checked = checked_stages(result)
+    http_status = _http_status(error)
+    run_id, details_url = _merger_run_context()
+    pr_raw = result.get("pr")
+    pr = (
+        int(pr_raw)
+        if isinstance(pr_raw, int) and not isinstance(pr_raw, bool) and pr_raw > 0
+        else 0
+    )
+    return {
+        "kind": MERGE_FAILURE_SIGNAL_KIND,
+        "version": MERGE_FAILURE_SIGNAL_VERSION,
+        "repo": str(result.get("repo") or ""),
+        "pr": pr,
+        "head_sha": str(result.get("head_sha") or ""),
+        "run_id": run_id,
+        "details_url": details_url,
+        "error_class": classify_merge_failure(
+            reason_masked,
+            http_status=http_status,
+            stage=checked[-1] if checked else "start",
+            decide_fn=decide_fn,
+        ),
+        "reason_masked": reason_masked,
+        "checked": checked,
+    }
+
+
+def attach_merge_failure_signal(
+    result: dict[str, Any],
+    error: BaseException,
+    *,
+    gh: Any = None,
+    decide_fn: DecideFn | None = None,
+) -> dict[str, Any] | None:
+    """Best-effort: положить сигнал в result; сбой подготовки не меняет ошибку."""
+    try:
+        signal = build_merge_failure_signal(
+            error,
+            result,
+            secrets=_secret_values(gh),
+            decide_fn=decide_fn,
+        )
+    except Exception:  # noqa: BLE001 - исходная ошибка merger'а важнее сигнала
+        return None
+    if signal is not None:
+        result["merge_failure_signal"] = signal
+    return signal
 
 
 def dispatch_meta_review(
@@ -2059,6 +2390,7 @@ def merge_manual_dev_pr(
     lane: str = "",
     policy_ref: str = DEFAULT_POLICY_REF,
     policy_ref_sha: str | None = None,
+    result: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Выполнить полный fail-closed manual-channel merge.
 
@@ -2067,6 +2399,11 @@ def merge_manual_dev_pr(
     ``policy_ref != main`` SHA обязан совпадать с head PR -- и на первом
     снимке, и повторно по свежему git/ref перед merge: policy, прочитанная с
     другого коммита, не может авторизовать merge (TOCTOU).
+
+    ``result``: необязательный внешний dict (artifact-контекст main'а).
+    Функция пишет в него по ходу гейтов, поэтому даже при исключении в нём
+    остаются validated head/repo/pr, pause, files, native и review -- из них
+    строится merge-failure signal.  Без аргумента создаётся новый dict.
     """
     # Lane проверяется ДО любых GitHub-вызовов и мутаций: чужая полоса
     # означала бы параллельный merge того же repository.
@@ -2084,18 +2421,22 @@ def merge_manual_dev_pr(
             "REVIEWER_APP_ID не должен совпадать с MANAGE_APP_ID"
         )
 
-    result: dict[str, Any] = {
-        "mode": "manual-dev-merge",
-        "channel_id": policy.channel_id,
-        "repo": policy.repository,
-        "pr": policy.pr,
-        "lane": lane,
-        "policy_ref": normalize_policy_ref(policy_ref),
-        "policy_ref_sha": policy_ref_sha,
-        "expected_head_sha": expected_head_sha,
-        "merged": False,
-        "paused": False,
-    }
+    if result is None:
+        result = {}
+    result.update(
+        {
+            "mode": "manual-dev-merge",
+            "channel_id": policy.channel_id,
+            "repo": policy.repository,
+            "pr": policy.pr,
+            "lane": lane,
+            "policy_ref": normalize_policy_ref(policy_ref),
+            "policy_ref_sha": policy_ref_sha,
+            "expected_head_sha": expected_head_sha,
+            "merged": False,
+            "paused": False,
+        }
+    )
 
     # Initial scope/snapshot.  `blocked` is expected here because the fresh
     # meta-review has not been dispatched yet; it never permits merge by itself.
@@ -2166,7 +2507,7 @@ def merge_manual_dev_pr(
                 "после исправления причин reject"
             )
             result["review"] = cached_reason
-            result["review_run_id"] = _run_id(cached_latest)
+            _record_review_run(result, cached_latest)
             maybe_emit_review_fix_spec(
                 gh,
                 policy,
@@ -2244,6 +2585,7 @@ def merge_manual_dev_pr(
         )
         result["review"] = reason
         if not ok and review_run is not None and _review_is_unavailable(review_run):
+            _record_review_run(result, review_run)
             raise ManualDevMergeError(
                 reason
                 + "; meta-review unavailable после единственного повтора "
@@ -2251,6 +2593,7 @@ def merge_manual_dev_pr(
                 f"повтор {_review_run_ref(review_run)}); merge запрещён"
             )
     if not ok:
+        _record_review_run(result, review_run)
         maybe_emit_review_fix_spec(
             gh,
             policy,
@@ -2259,8 +2602,12 @@ def merge_manual_dev_pr(
             result,
             reviewer_app_id=reviewer_app_id,
         )
-        raise _reject_error(reason, result.get("review_fix_spec"))
-    result["review_run_id"] = _run_id(review_run or {})
+        # Reject по содержанию несёт review-fix spec; таймаут, pending или
+        # сбой workflow -- инфраструктурный сигнал, а не content reject.
+        if _is_content_reject_run(review_run):
+            raise _reject_error(reason, result.get("review_fix_spec"))
+        raise ManualDevMergeError(reason)
+    _record_review_run(result, review_run)
 
     # TOCTOU pass: re-read every mutable gate immediately before merge.
     final_pr = get_pr(gh, policy)
@@ -2306,6 +2653,7 @@ def merge_manual_dev_pr(
     )
     result["review"] = review_reason
     if not review_ok:
+        _record_review_run(result, final_review)
         maybe_emit_review_fix_spec(
             gh,
             policy,
@@ -2314,11 +2662,15 @@ def merge_manual_dev_pr(
             result,
             reviewer_app_id=reviewer_app_id,
         )
-        raise _reject_error(
-            f"fresh meta-review перестал быть валидным перед merge: {review_reason}",
-            result.get("review_fix_spec"),
+        if _is_content_reject_run(final_review):
+            raise _reject_error(
+                f"fresh meta-review перестал быть валидным перед merge: {review_reason}",
+                result.get("review_fix_spec"),
+            )
+        raise ManualDevMergeError(
+            f"fresh meta-review перестал быть валидным перед merge: {review_reason}"
         )
-    result["review_run_id"] = _run_id(final_review or {})
+    _record_review_run(result, final_review)
 
     # TOCTOU: policy-ветка читалась по exact SHA, но могла сдвинуться после
     # этого чтения.  Непосредственно перед merge перечитываем git/ref и
@@ -2342,6 +2694,7 @@ def merge_manual_dev_pr(
         ),
     }
     try:
+        result["merge_attempted"] = True
         data = gh.put(
             f"/repos/{policy.repository}/pulls/{policy.pr}/merge", payload
         ) or {}
@@ -2434,6 +2787,9 @@ def main(argv: list[str] | None = None) -> int:
         "merged": False,
         "paused": False,
     }
+    # Клиент может не создаться (нет GH_TOKEN): signal-путь обязан работать
+    # и в этом случае, сканируя только env-секреты.
+    gh: Any = None
     try:
         policy_ref = normalize_policy_ref(args.policy_ref)
         result["policy_ref"] = policy_ref
@@ -2475,6 +2831,8 @@ def main(argv: list[str] | None = None) -> int:
             raise ManualDevMergeError(
                 "--reviewer-app-id совпадает с --manage-app-id"
             )
+        # result передаётся в merge: на сбое в нём остаются пройденные гейты
+        # (head/pause/files/native/review), из которых строится сигнал.
         result = merge_manual_dev_pr(
             gh,
             policy,
@@ -2487,6 +2845,7 @@ def main(argv: list[str] | None = None) -> int:
             lane=args.lane,
             policy_ref=policy_ref,
             policy_ref_sha=policy_ref_sha,
+            result=result,
         )
     except ManualDevMergeError as exc:
         result["merged"] = False
@@ -2495,10 +2854,14 @@ def main(argv: list[str] | None = None) -> int:
         # исключения: переносим её в итоговый artifact.
         if exc.review_fix_spec is not None:
             result["review_fix_spec"] = exc.review_fix_spec
+        # Content reject уже несёт review-fix spec; для остальных сбоев --
+        # структурированный сигнал (issue не создаётся и не мутируется).
+        attach_merge_failure_signal(result, exc, gh=gh)
         print(f"manual_dev_merge: {exc}", file=sys.stderr)
     except Exception as exc:  # noqa: BLE001 — unexpected error is also fail-closed
         result["merged"] = False
         result["reason"] = f"{type(exc).__name__}: {str(exc)[:400]}"
+        attach_merge_failure_signal(result, exc, gh=gh)
         print(f"manual_dev_merge: ошибка: {result['reason']}", file=sys.stderr)
 
     _write_result(args.out, result)
