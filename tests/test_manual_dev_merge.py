@@ -608,244 +608,49 @@ class ManifestTest(unittest.TestCase):
         # A-31 (2026-12-20, policy batch) добавляет 25 каналов из evidence
         # docs/plan/evidence/policy_channels_batch_2026-12-20.md + self-134
         # → ровно 161 enabled.
+        # Live cleanup wave 34 (PR #117): every channel whose PR is
+        # merged/closed is disabled (records kept); of duplicate enabled
+        # channels on one PR only the exact allowed_paths match stays on.
         self.assertEqual(
             {cid for cid, p in POLICIES.items() if p.enabled},
             {
-                # core-260/262 закрыты → P5 cleanup; fah-verify-17 merged → P6;
-                # core-298 superseded split-стеком → P8 cleanup;
-                # core-272, fah-console-40 merged → P10 cleanup;
-                # core-308 merged → P11 cleanup
-                "core-282",
-                "fah-work-28",
-                "oauth-worker-tool-7",
-                # 3 still-open из policy#60 (остальные merged → P4/P9/P11/P14 cleanup)
-                "core-265",
-                # fah-console-34 merged → P21 cleanup
-                # P3: shell-26/27/28, console-35 и verify-23 merged → P9 cleanup; verify-19 → P16
-                "fah-work-22",
-                # still-open каналы P8 (core-312/316/317 merged → P11/P14; core-318 → P16)
-                "fah-core-313",
-                # 1 still-open канал P9 (319/29/25 merged → P11 cleanup)
-                "fah-work-45",
-                # 1 канал P11
-                "fah-docs-30",
-                # 2 канала P12 (self-74, fah-core-326 merged → P12/P14; fah-core-193 → P16)
-                "fah-manage-settings-75",
-                # 3 канала P13 wave 13 (fah-verify-27 merged → P16)
-                "fah-manage-settings-77",
-                # self-79 выключен P14 (merged)
-                # 25 каналов P14 wave 14 (78/81/33/271/309 merged → P16;
-                # fah-verify-21/fah-work-52 merged → P17)
-                "fah-verify-26",
-                "fah-work-43",
-                "fah-work-44",
-                "fah-work-46",
-                "fah-work-47",
-                "fah-work-48",
-                "fah-work-51",
-                "fah-manage-settings-58",
-                # fah-console-38/41 merged → P21 cleanup
-                "fah-connection-8",
-                "fah-connection-9",
-                "fah-shell-32",
-                "fah-shell-34",
-                "fah-shell-35",
-                "fah-shell-36",
-                "fah-work-53",
-                "fah-work-54",
-                "fah-verify-12",
-                "fah-core-269",
-                # self-82 disabled in P15 (merged wave 14), kept for audit
-                # self-83 disabled in P16 (merged wave 15), kept for audit
-                # 3 канала P15 wave 15 (fah-core-297 merged → P16)
-                "fah-core-329",
-                "fah-shell-37",
-                "fah-verify-28",
-                # 12 каналов P16 wave 16 (84/87/89 merged → P17 cleanup)
-                "fah-core-331",
-                "fah-work-55",
-                "fah-verify-29",
-                "fah-manage-settings-85",
-                "fah-shell-39",
-                # fah-console-42 merged → P21 cleanup
-                "fah-core-334",
-                "fah-manage-settings-86",
-                "fah-manage-settings-88",
-                "fah-core-336",
-                # self-83 merged → P16 cleanup
-                # self-89: wave 16 self channel (disabled in P17), kept for audit
-                # self-92: this policy PR's self channel
-                # self-94: this policy PR's self channel
-                # self-96: this policy PR's self channel
-                # 3 канала P17 wave 17
-                "fah-shell-38",
-                "fah-core-325",
-                "fah-manage-settings-65",
-                "fah-shell-22",
-                # self-93: this policy PR's self channel
-                "fah-docs-31",
-                # self-95: this policy PR's self channel
-                "fah-work-57",
-                "fah-work-58",
-                "fah-core-338",
-                "fah-core-339",
-                # self-97: this policy PR's self channel
-                # P21 wave 21
-                "fah-verify-30",
-                # self-98: this policy PR's self channel
-                "fah-manage-settings-98",
-                # P22 wave 22
-                # self-99: this policy PR's self channel
-                "fah-shell-40",
-                "fah-work-59",
-                "fah-verify-31",
-                "fah-manage-settings-99",
-                # P23 wave 23
-                # self-100: this policy PR's self channel
-                "fah-core-341",
-                "fah-console-43",
-                "fah-shell-41",
-                "fah-manage-settings-100",
-                # P24 wave 24
-                "fah-core-346",
-                "fah-core-347",
-                "fah-core-348",
-                "fah-core-349",
-                "fah-core-350",
-                "fah-core-332",
-                # self-101: this policy PR's self channel
-                "fah-manage-settings-101",
-                # P25 wave 25
-                "fah-core-351",
-                "fah-core-352",
-                "fah-core-353",
-                # self-102: this policy PR's self channel
-                "fah-manage-settings-102",
-                # self-105: dev-oauth rename fix self channel
-                "fah-manage-settings-105",
-                # P27 wave 27
-                "fah-connection-10",
-                "fah-core-355",
-                "fah-core-356",
-                # self-106: this policy PR's self channel
-                "fah-manage-settings-106",
-                # self-108: this policy PR's self channel
-                "fah-manage-settings-108",
-                # P29 wave 29
-                "fah-core-270",
-                "fah-core-357",
-                # self-109: this policy PR's self channel
-                "fah-manage-settings-109",
-                # P30 wave 30
-                "fah-core-359",
-                # self-110: this policy PR's self channel
-                "fah-manage-settings-110",
-                # fah-proxy#1: first fah-proxy channel on the merger circuit
-                "fah-proxy-1",
-                # self-104: this policy PR's self channel
-                "fah-manage-settings-104",
-                # P31 wave 31 (reduced: 358/360/361 deferred to a separate wave)
-                "fah-core-362",
-                "fah-connection-11",
-                # self-112: this policy PR's self channel
-                "fah-manage-settings-112",
-                # P32 wave 32 (stacked on wave 31)
-                "fah-core-365",
-                "fah-core-366",
-                "fah-work-61",
-                "fah-manage-settings-113",
-                "fah-core-358",
-                "fah-core-360",
-                "fah-core-361",
-                "fah-docs-32",
-                # self-115: this policy PR's self channel
-                "fah-manage-settings-115",
-                # wave 33: parallel merge-train lanes (#111)
-                "fah-manage-settings-111b",
-                # self-116: this policy PR's self channel
-                "fah-manage-settings-116",
-                # wave 36: 11 channels + self-120 (fah-core-313 suffix deferred: E-DUP)
-                "fah-core-320",
-                "fah-core-369",
-                "fah-core-370",
-                "fah-work-62",
-                "fah-work-63",
-                "fah-work-66",
-                "fah-shell-42",
-                "fah-shell-43",
-                "fah-verify-32",
-                "fah-verify-34",
-                "fah-connection-12",
-                # self-120: this policy PR's self channel
-                "fah-manage-settings-120",
-                "fah-manage-settings-121",
-                "fah-manage-settings-122",
-                # PR#107 channel: owner-only App token scope + cron merge-train
-                "fah-manage-settings-107",
-                # self-123: this policy PR's self channel
-                "fah-manage-settings-123",
-                # wave 37: live queue (6 channels)
-                "fah-core-371",
-                "fah-work-65",
-                "fah-work-67",
-                "fah-shell-44",
-                "fah-docs-33",
-                "fah-manage-settings-114",
-                # self-124: this policy PR's self channel
-                "fah-manage-settings-124",
-                "fah-manage-settings-125",
-                "fah-manage-settings-126",
-                "fah-manage-settings-127",
-                "fah-manage-settings-128",
-                # fah-core-313c: suffix record for fah-core#313 (live 14-path set)
-                "fah-core-313c",
-                # self-129: this policy PR's self channel
-                "fah-manage-settings-129",
-                "fah-core-341b",
-                "fah-core-366b",
-                "fah-core-375",
-                "fah-manage-settings-135",
-                "fah-manage-settings-136",
-                # P35 wave 35: suffix records for drifted allowed_paths
-                # (fah-core-313b убран: #313 merged, main уже несёт
-                # fah-core-313c с идентичными полями) + self-118.
-                "fah-verify-30b",
-                "fah-work-55b",
-                "fah-core-352b",
-                "fah-manage-settings-118",
-                # A-31 policy batch (2026-12-20): 25 channels
-                "fah-core-374",
-                "fah-core-373",
-                "fah-core-368",
-                "fah-core-364",
-                "fah-work-73",
-                "fah-work-72",
-                "fah-work-71",
-                "fah-work-70",
-                "fah-work-69",
-                "fah-work-68",
-                "fah-work-64",
-                "fah-verify-36",
-                "fah-verify-35",
-                "fah-verify-33",
-                "fah-shell-47",
-                "fah-shell-46",
-                "fah-shell-45",
-                "fah-connection-16",
-                "fah-connection-15",
-                "fah-connection-14",
                 "fah-connection-13",
-                "fah-docs-36",
-                "fah-docs-35",
-                "fah-docs-34",
+                "fah-connection-14",
+                "fah-connection-15",
+                "fah-connection-16",
                 "fah-console-46",
-                "fah-manage-settings-134",
+                "fah-core-320",
+                "fah-core-336",
+                "fah-core-364",
+                "fah-core-366b",
+                "fah-core-368",
+                "fah-core-373",
+                "fah-core-374",
+                "fah-core-375",
+                "fah-docs-34",
+                "fah-docs-35",
+                "fah-docs-36",
+                "fah-manage-settings-117",
+                "fah-shell-45",
+                "fah-shell-46",
+                "fah-shell-47",
+                "fah-verify-26",
+                "fah-verify-33",
+                "fah-verify-35",
+                "fah-verify-36",
+                "fah-work-64",
+                "fah-work-68",
+                "fah-work-69",
+                "fah-work-70",
+                "fah-work-71",
+                "fah-work-72",
+                "fah-work-73",
             },
         )
 
     def test_required_channels_and_frozen_policy_are_exact(self) -> None:
-        self.assertEqual(len(POLICIES), 435)
-        self.assertEqual(sum(1 for policy in POLICIES.values() if policy.enabled), 161)
+        self.assertEqual(len(POLICIES), 436)
+        self.assertEqual(sum(1 for policy in POLICIES.values() if policy.enabled), 31)
         self.assertEqual(
             set(POLICIES),
             {
@@ -1341,6 +1146,7 @@ class ManifestTest(unittest.TestCase):
                 "fah-docs-34",
                 "fah-console-46",
                 "fah-manage-settings-134",
+                "fah-manage-settings-117",
             },
         )
         # P4 cleanup: merged-enabled channels are audit records now.
@@ -3435,7 +3241,8 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual(len(core281.allowed_paths or ()), 4)
 
         core282 = POLICIES["core-282"]
-        self.assertTrue(core282.enabled)
+        # Cleanup wave 34 (PR #117): PR #282 closed -> audit record.
+        self.assertFalse(core282.enabled)
         self.assertEqual(core282.repository, "free-autonomy-harness/fah-core")
         self.assertEqual(core282.base_ref, "main")
         self.assertEqual(core282.head_ref, "prep/core-docs-removal-final")
@@ -3959,7 +3766,8 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual(len(work31.allowed_paths or ()), 4)
 
         work28 = POLICIES["fah-work-28"]
-        self.assertTrue(work28.enabled)
+        # Cleanup wave 34 (PR #117): PR #28 merged -> audit record.
+        self.assertFalse(work28.enabled)
         self.assertEqual(work28.repository, "free-autonomy-harness/fah-work")
         self.assertEqual(work28.base_ref, "main")
         self.assertEqual(work28.head_ref, "feat/freellmapi-runner-step")
@@ -4040,7 +3848,8 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual(len(core290.allowed_paths or ()), 7)
 
         oauth7 = POLICIES["oauth-worker-tool-7"]
-        self.assertTrue(oauth7.enabled)
+        # Cleanup wave 34 (PR #117): PR #7 merged -> audit record.
+        self.assertFalse(oauth7.enabled)
         self.assertEqual(oauth7.repository, "free-autonomy-harness/dev-oauth")
         self.assertEqual(oauth7.base_ref, "main")
         self.assertEqual(oauth7.head_ref, "feat/exchange-rate-limit")
@@ -4811,7 +4620,8 @@ class ManifestTest(unittest.TestCase):
         )
         self.assertEqual(len(core_312.allowed_paths or ()), 2)
         core_313 = POLICIES["fah-core-313"]
-        self.assertTrue(core_313.enabled)
+        # Cleanup wave 34 (PR #117): PR #313 merged -> audit record.
+        self.assertFalse(core_313.enabled)
         self.assertEqual(core_313.repository, "free-autonomy-harness/fah-core")
         self.assertEqual(core_313.base_ref, "main")
         self.assertEqual(core_313.head_ref, "feat/depends-on-gate")
@@ -5136,7 +4946,8 @@ class ManifestTest(unittest.TestCase):
         # P9 existing-channel update: live Files API still equals this exact
         # 26-file allow-list on the verified head.
         work_22 = POLICIES["fah-work-22"]
-        self.assertTrue(work_22.enabled)
+        # Cleanup wave 34 (PR #117): PR #22 merged -> audit record.
+        self.assertFalse(work_22.enabled)
         self.assertEqual(work_22.repository, "free-autonomy-harness/fah-work")
         self.assertEqual(work_22.base_ref, "main")
         self.assertEqual(work_22.head_ref, "fix/work-workflows-review")
@@ -5195,7 +5006,8 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual(len(core_319.allowed_paths or ()), 2)
 
         work_45 = POLICIES["fah-work-45"]
-        self.assertTrue(work_45.enabled)
+        # Cleanup wave 34 (PR #117): PR #45 merged -> audit record.
+        self.assertFalse(work_45.enabled)
         self.assertEqual(work_45.repository, "free-autonomy-harness/fah-work")
         self.assertEqual(work_45.base_ref, "main")
         self.assertEqual(work_45.head_ref, "fix/t74-test-user-guard")
@@ -5383,7 +5195,8 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual(len(core_264.allowed_paths or ()), 4)
 
         docs_30 = POLICIES["fah-docs-30"]
-        self.assertTrue(docs_30.enabled)
+        # Cleanup wave 34 (PR #117): PR #30 merged -> audit record.
+        self.assertFalse(docs_30.enabled)
         self.assertEqual(docs_30.repository, "free-autonomy-harness/fah-docs")
         self.assertEqual(docs_30.base_ref, "main")
         self.assertEqual(docs_30.head_ref, "docs/t80-owner-touch-inventory")
@@ -5475,7 +5288,8 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual(len(work_50.allowed_paths or ()), 2)
 
         manage_75 = POLICIES["fah-manage-settings-75"]
-        self.assertTrue(manage_75.enabled)
+        # Cleanup wave 34 (PR #117): PR #75 merged -> audit record.
+        self.assertFalse(manage_75.enabled)
         self.assertEqual(
             manage_75.repository, "free-autonomy-harness/fah-manage-settings"
         )
