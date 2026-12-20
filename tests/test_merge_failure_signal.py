@@ -379,8 +379,16 @@ class SignalTest(unittest.TestCase):
         self.assertIn("***", signal["reason_masked"])
 
     def test_unknown_context_is_empty_not_crash(self) -> None:
+        # Пустой run-контекст: в CI GITHUB_RUN_ID задан, поэтому поля явно
+        # обнуляются -- тест не зависит от окружения runner'а.
         with mock.patch.dict(
-            os.environ, {"HARNESS_SNAP_DECISIONS": "0"}, clear=False
+            os.environ,
+            {
+                "GITHUB_RUN_ID": "",
+                "GITHUB_SERVER_URL": "",
+                "GITHUB_REPOSITORY": "",
+                "HARNESS_SNAP_DECISIONS": "0",
+            },
         ):
             signal = mdm.build_merge_failure_signal(
                 mdm.ManualDevMergeError("boom"), {}
