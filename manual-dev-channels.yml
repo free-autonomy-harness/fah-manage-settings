@@ -7214,9 +7214,7 @@ channels:
       - tests/test_merge_train.py
 
   fah-manage-settings-135:
-    # Verified head 3b9e267f2d8c79d717db274a2535e89addc1ca24; native test=queued
-    # mergeable_state=unstable; added 2026-12-20 for free-autonomy-harness/fah-manage-settings#135
-    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    # Self-channel; head checked live by merger via expected_head_sha
     enabled: true
     repository: free-autonomy-harness/fah-manage-settings
     base_ref: main
