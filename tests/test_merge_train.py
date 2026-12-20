@@ -225,6 +225,16 @@ def unavailable_run(run_id: int = 101, sha: str = HEAD_SHA) -> dict:
     )
 
 
+def success_run(run_id: int = 102, sha: str = HEAD_SHA) -> dict:
+    return review_run(
+        run_id=run_id,
+        sha=sha,
+        conclusion="success",
+        title="meta-review: approved",
+        summary="Verdict: `approve`",
+    )
+
+
 def check_runs_handler(runs_by_name: dict[str, list[dict]]):
     def handler(path: str) -> dict:
         query = parse_qs(urlparse(path).query)
@@ -327,6 +337,7 @@ class MergeTrainTestCase(unittest.TestCase):
                 "GITHUB_EVENT_NAME": "",
                 "GITHUB_REF": "refs/heads/main",
                 mt.LANE_CONCURRENCY_ENV: "",
+                mt.UNAVAILABLE_RETRIES_ENV: "",
             },
         )
         patcher.start()
@@ -445,6 +456,8 @@ class MergeTrainTestCase(unittest.TestCase):
         merged: bool = False,
         status: str = "completed",
         meta_review_dispatched: bool = True,
+        review_run_id: int = 0,
+        review_unavailable_run_id: int = 0,
     ) -> None:
         artifact_url = (
             f"https://api.github.com/repos/{MANAGE_REPO}/actions/artifacts/{run_id}/zip"
@@ -461,13 +474,16 @@ class MergeTrainTestCase(unittest.TestCase):
                 ]
             },
         )
-        self.reader.downloads[artifact_url] = artifact_zip(
-            {
-                "expected_head_sha": sha,
-                "merged": merged,
-                "meta_review_dispatched": meta_review_dispatched,
-            }
-        )
+        result = {
+            "expected_head_sha": sha,
+            "merged": merged,
+            "meta_review_dispatched": meta_review_dispatched,
+        }
+        if review_run_id:
+            result["review_run_id"] = review_run_id
+        if review_unavailable_run_id:
+            result["review_unavailable_run_id"] = review_unavailable_run_id
+        self.reader.downloads[artifact_url] = artifact_zip(result)
         runs = self._runs_payload()
         runs.append(
             {
@@ -539,6 +555,7 @@ class MergeTrainTestCase(unittest.TestCase):
         pause_value: str = "false",
         exclude: str = "",
         runs: list[dict] | None = None,
+        max_unavailable_retries: int = mt.DEFAULT_MAX_UNAVAILABLE_RETRIES,
     ) -> mt.Decision:
         history = mt.RunHistory(
             self.reader, MANAGE_REPO, runs or [], limit=len(runs or [])
@@ -550,6 +567,7 @@ class MergeTrainTestCase(unittest.TestCase):
             manage_app_id=MANAGE_APP_ID,
             pause_value=pause_value,
             history=history,
+            max_unavailable_retries=max_unavailable_retries,
             exclude_head_sha=exclude,
         )
 
@@ -1051,6 +1069,39 @@ class LaneConcurrencyConfigTest(unittest.TestCase):
                 self.assertEqual(value, mt.DEFAULT_LANE_CONCURRENCY)
                 self.assertIn("WARNING", stderr.getvalue())
                 self.assertIn(mt.LANE_CONCURRENCY_ENV, stderr.getvalue())
+
+
+# ------------------------------------------- unavailable retries config
+class UnavailableRetriesConfigTest(unittest.TestCase):
+    def test_unset_or_empty_means_default(self) -> None:
+        self.assertEqual(mt.max_unavailable_retries({}), 2)
+        self.assertEqual(
+            mt.max_unavailable_retries({mt.UNAVAILABLE_RETRIES_ENV: ""}), 2
+        )
+        self.assertEqual(
+            mt.max_unavailable_retries({mt.UNAVAILABLE_RETRIES_ENV: "   "}), 2
+        )
+
+    def test_non_negative_value_is_used(self) -> None:
+        self.assertEqual(
+            mt.max_unavailable_retries({mt.UNAVAILABLE_RETRIES_ENV: "3"}), 3
+        )
+        # 0 -- повторы выключены, тоже валидная политика.
+        self.assertEqual(
+            mt.max_unavailable_retries({mt.UNAVAILABLE_RETRIES_ENV: " 0 "}), 0
+        )
+
+    def test_invalid_values_fall_back_to_default_with_warning(self) -> None:
+        for raw in ("garbage", "-1", "2.5"):
+            with self.subTest(raw=raw):
+                stderr = io.StringIO()
+                with redirect_stderr(stderr):
+                    value = mt.max_unavailable_retries(
+                        {mt.UNAVAILABLE_RETRIES_ENV: raw}
+                    )
+                self.assertEqual(value, mt.DEFAULT_MAX_UNAVAILABLE_RETRIES)
+                self.assertIn("WARNING", stderr.getvalue())
+                self.assertIn(mt.UNAVAILABLE_RETRIES_ENV, stderr.getvalue())
 
 
 # ----------------------------------------------------------- runs listing
@@ -2141,6 +2192,192 @@ class IdempotencyTest(MergeTrainTestCase):
         self.add_run(903, OTHER_SHA, conclusion="failure", merged=False)
         decision = self.evaluate(policy, runs=self._runs_payload())
         self.assertTrue(decision.dispatch)
+
+
+# ------------------------------------ unavailable retry cap and recovery
+class UnavailableRetryResetTest(MergeTrainTestCase):
+    def test_exhausted_limit_skips_capped_channel(self) -> None:
+        policy = channel()
+        self.setup_channel(
+            policy, review_runs=[unavailable_run(101), unavailable_run(102)]
+        )
+        decision = self.evaluate(policy)
+        self.assertFalse(decision.dispatch)
+        self.assertIn("лимит", decision.reason)
+
+    def test_new_head_sha_resets_counter(self) -> None:
+        policy = channel()
+        self.setup_channel(
+            policy, review_runs=[unavailable_run(101), unavailable_run(102)]
+        )
+        self.assertFalse(self.evaluate(policy).dispatch)
+        # PR переехал на новый head: check run'ы старого SHA не считаются.
+        self.setup_channel(policy, sha=OTHER_SHA)
+        decision = self.evaluate(policy)
+        self.assertTrue(decision.dispatch)
+        self.assertEqual(decision.head_sha, OTHER_SHA)
+
+    def test_recovery_success_after_unavailable_resets_counter(self) -> None:
+        policy = channel()
+        # Success новее двух unavailable: streak = 0, dispatch снова разрешён.
+        self.setup_channel(
+            policy,
+            review_runs=[
+                unavailable_run(101),
+                unavailable_run(102),
+                success_run(103),
+            ],
+        )
+        decision = self.evaluate(policy)
+        self.assertTrue(decision.dispatch)
+
+    def test_success_between_unavailable_runs_resets_streak(self) -> None:
+        policy = channel()
+        # После success'а только один unavailable: лимит 2 не исчерпан.
+        self.setup_channel(
+            policy,
+            review_runs=[
+                unavailable_run(101),
+                success_run(102),
+                unavailable_run(103),
+            ],
+        )
+        decision = self.evaluate(policy)
+        self.assertTrue(decision.dispatch)
+
+    def test_cached_reject_is_not_reset_by_recovery_fields(self) -> None:
+        policy = channel()
+        self.setup_channel(
+            policy,
+            review_runs=[
+                unavailable_run(101),
+                success_run(102),
+                review_run(run_id=103),
+            ],
+        )
+        self.add_run(
+            905,
+            HEAD_SHA,
+            conclusion="failure",
+            review_run_id=101,
+            review_unavailable_run_id=101,
+        )
+        decision = self.evaluate(policy, runs=self._runs_payload())
+        self.assertFalse(decision.dispatch)
+        self.assertIn("cached meta-review reject", decision.reason)
+
+    def test_env_override_raises_limit(self) -> None:
+        policy = channel()
+        self.setup_channel(
+            policy, review_runs=[unavailable_run(101), unavailable_run(102)]
+        )
+        self.assertFalse(self.evaluate(policy).dispatch)
+        self.assertTrue(
+            self.evaluate(policy, max_unavailable_retries=3).dispatch
+        )
+
+    def test_zero_limit_disables_retries(self) -> None:
+        policy = channel()
+        self.setup_channel(policy, review_runs=[unavailable_run(101)])
+        decision = self.evaluate(policy, max_unavailable_retries=0)
+        self.assertFalse(decision.dispatch)
+        self.assertIn("лимит", decision.reason)
+
+    def test_cli_env_override_is_declarative(self) -> None:
+        policy = channel()
+        self.setup_channel(
+            policy, review_runs=[unavailable_run(101), unavailable_run(102)]
+        )
+        manifest = self.write_manifest(policy)
+        with mock.patch.dict(os.environ, {mt.UNAVAILABLE_RETRIES_ENV: "3"}):
+            code, stdout, stderr = self.run_cli(
+                self.base_argv(manifest) + ["--dry-run"]
+            )
+        self.assertEqual(code, 0, stderr)
+        plan = json.loads(stdout)
+        self.assertEqual(plan["max_unavailable_retries"], 3)
+        self.assertEqual(plan["ready"], [policy.channel_id])
+
+    def test_capped_channel_does_not_reorder_others(self) -> None:
+        capped = channel("aaa", pr=1)
+        ready = channel("bbb", pr=2, head_ref="manual/second")
+        also_capped = channel("ccc", pr=3, head_ref="manual/third")
+        # Разные head SHA: check-runs маршрут у fake GitHub общий на repo+SHA,
+        # иначе последний setup_channel перекрыл бы состояние первых каналов.
+        self.setup_channel(
+            capped,
+            sha="d" * 40,
+            review_runs=[
+                unavailable_run(101, sha="d" * 40),
+                unavailable_run(102, sha="d" * 40),
+            ],
+        )
+        self.setup_channel(ready, sha="e" * 40)
+        self.setup_channel(
+            also_capped,
+            sha="f" * 40,
+            review_runs=[
+                unavailable_run(201, sha="f" * 40),
+                unavailable_run(202, sha="f" * 40),
+            ],
+        )
+        manifest = self.write_manifest(capped, ready, also_capped)
+        code, stdout, stderr = self.run_cli(
+            self.base_argv(manifest) + ["--dry-run"]
+        )
+        self.assertEqual(code, 0, stderr)
+        plan = json.loads(stdout)
+        self.assertEqual(
+            [decision["channel_id"] for decision in plan["decisions"]],
+            ["aaa", "bbb", "ccc"],
+        )
+        self.assertEqual(plan["selected"], ["bbb"])
+
+
+class RecoveryProofHistoryTest(MergeTrainTestCase):
+    def test_fresh_success_allows_retry_after_unavailable_failure(self) -> None:
+        policy = channel()
+        self.setup_channel(
+            policy,
+            review_runs=[
+                unavailable_run(101),
+                unavailable_run(102),
+                success_run(103),
+            ],
+        )
+        self.add_run(
+            905,
+            HEAD_SHA,
+            conclusion="failure",
+            review_run_id=102,
+            review_unavailable_run_id=101,
+        )
+        decision = self.evaluate(policy, runs=self._runs_payload())
+        self.assertTrue(decision.dispatch)
+        self.assertIn("recovery-proof", decision.reason)
+
+    def test_success_already_seen_by_failed_merger_is_not_proof(self) -> None:
+        policy = channel()
+        # Merger уже видел этот success(103) и всё равно упал: повтор того же
+        # cached-состояния не разрешается, нужен новый proof или новый SHA.
+        self.setup_channel(
+            policy,
+            review_runs=[
+                unavailable_run(101),
+                unavailable_run(102),
+                success_run(103),
+            ],
+        )
+        self.add_run(
+            905,
+            HEAD_SHA,
+            conclusion="failure",
+            review_run_id=103,
+            review_unavailable_run_id=101,
+        )
+        decision = self.evaluate(policy, runs=self._runs_payload())
+        self.assertFalse(decision.dispatch)
+        self.assertIn("без нового SHA", decision.reason)
 
 
 # --------------------------------------------------------------- event mode
