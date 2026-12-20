@@ -158,6 +158,10 @@ jobs:
           # отрицательное значение scripts/merge_train.py трактует как 1 с
           # warning в логе.
           HARNESS_MERGER_LANE_CONCURRENCY: ${{ vars.HARNESS_MERGER_LANE_CONCURRENCY }}
+          # Лимит unavailable-повторов meta-review на exact SHA: repository
+          # variable, пусто -> default 2. Считается unavailable-streak после
+          # последнего success; свежий success сбрасывает, cached reject нет.
+          HARNESS_MAX_UNAVAILABLE_RETRIES: ${{ vars.HARNESS_MAX_UNAVAILABLE_RETRIES }}
           APP_SLUG: ${{ steps.app.outputs.app-slug }}
           REVIEWER_APP_ID: ${{ secrets.REVIEWER_APP_ID }}
           MANAGE_APP_ID: ${{ secrets.MANAGE_APP_ID }}

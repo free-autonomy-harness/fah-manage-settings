@@ -48,8 +48,11 @@ merger'а или cron-watchdog'ом.
 5. каждый native check канала -- completed success на exact head SHA от
    App, не являющегося reviewer/merger;
 6. нет cached reject meta-review на exact SHA; ``unavailable`` допускает
-   не более одного автоматического повтора на SHA (лимит
-   ``MAX_UNAVAILABLE_RETRIES`` check run'ов unavailable);
+   ограниченное число автоматических повторов на SHA (лимит
+   ``HARNESS_MAX_UNAVAILABLE_RETRIES``, default 2). Лимит считает
+   unavailable-run'ы подряд после последнего успешного meta-review на exact
+   SHA: свежий success (recovery-proof) сбрасывает счётчик, новый head SHA
+   начинает счёт заново, cached reject не сбрасывает и не ретраится;
 7. required producer commit-statuses (``harness/verify``/``external/verify``,
    которые реально требует live branch protection) на exact SHA в success;
    missing при известном mapping -- dispatch producer'а вместо merger'а,
@@ -166,11 +169,20 @@ MERGER_BOT_ACTOR = "free-autonomy-harness-settings[bot]"
 ACTIVE_STATUSES = frozenset(
     {"queued", "in_progress", "waiting", "pending", "requested"}
 )
-# Сколько unavailable meta-review check run'ов на exact SHA допустимо, прежде
-# чем train перестаёт повторять dispatch. Merger внутри одного run'а делает
-# ровно один повтор после unavailable; два unavailable run'а означают, что
-# этот лимит уже исчерпан, и новый dispatch ничего не изменит.
-MAX_UNAVAILABLE_RETRIES = 2
+# Сколько unavailable meta-review check run'ов ПОДРЯД после последнего
+# успешного meta-review на exact SHA допустимо, прежде чем train перестаёт
+# повторять dispatch. Merger внутри одного run'а делает ровно один повтор
+# после unavailable; два unavailable run'а означают, что этот лимит уже
+# исчерпан, и новый dispatch ничего не изменит.
+#
+# Счётчик не «навсегда»: он считается по check run'ам exact SHA, поэтому
+# новый head SHA начинает с нуля, а свежий success на том же SHA
+# (recovery-proof -- reviewer снова отвечает) сбрасывает unavailable-streak.
+# Cached reject счётчик не сбрасывает: reject не ретраится вообще.
+# Лимит -- декларативная конфигурация (env HARNESS_MAX_UNAVAILABLE_RETRIES,
+# workflow передаёт repository variable), default 2 -- прежнее поведение.
+UNAVAILABLE_RETRIES_ENV = "HARNESS_MAX_UNAVAILABLE_RETRIES"
+DEFAULT_MAX_UNAVAILABLE_RETRIES = 2
 # Один повтор после failure, который merger поставил ДО dispatch'а meta-review
 # (например blocked из-за отсутствующего producer-статуса). После producer
 # success ситуация изменилась, поэтому слепой запрет повтора запер бы PR
@@ -228,6 +240,33 @@ def merger_lane_concurrency(env: Mapping[str, str] | None = None) -> int:
             file=sys.stderr,
         )
         return DEFAULT_LANE_CONCURRENCY
+    return value
+
+
+def max_unavailable_retries(env: Mapping[str, str] | None = None) -> int:
+    """Лимит unavailable-повторов meta-review из env (default 2).
+
+    Пустое значение -- штатный default. ``0`` -- повторы выключены: первый же
+    unavailable останавливает канал. Мусор и отрицательное число не роняют
+    train: безопасный default + warning в stderr, чтобы ошибка конфигурации
+    была видна в логе, а не тихо меняла поведение.
+    """
+    source = os.environ if env is None else env
+    raw = str(source.get(UNAVAILABLE_RETRIES_ENV) or "").strip()
+    if not raw:
+        return DEFAULT_MAX_UNAVAILABLE_RETRIES
+    try:
+        value = int(raw, 10)
+    except ValueError:
+        value = -1
+    if value < 0:
+        print(
+            f"merge_train: WARNING {UNAVAILABLE_RETRIES_ENV}={raw!r} "
+            "некорректен (нужно целое число >= 0) — используется "
+            f"default {DEFAULT_MAX_UNAVAILABLE_RETRIES}",
+            file=sys.stderr,
+        )
+        return DEFAULT_MAX_UNAVAILABLE_RETRIES
     return value
 
 
@@ -789,6 +828,21 @@ class DispatchRecord:
     head_sha: str
     merged: bool
     meta_review_dispatched: bool = False
+    # Последний meta-review run, который видел merger, и первый unavailable
+    # run этого dispatch'а (поля result-artifact'а). По ним train отличает
+    # failure из-за недоступного reviewer'а от прочих: свежий success с
+    # большим id -- recovery-proof, разрешающий один новый dispatch.
+    review_run_id: int = 0
+    review_unavailable_run_id: int = 0
+
+
+def _result_int(result: dict[str, Any], key: str) -> int:
+    """Неотрицательный int из result-artifact; мусор/отсутствие -> 0."""
+    try:
+        value = int(result.get(key) or 0)
+    except (TypeError, ValueError):
+        return 0
+    return value if value > 0 else 0
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -913,6 +967,10 @@ class RunHistory:
                     meta_review_dispatched=bool(
                         result.get("meta_review_dispatched")
                     ),
+                    review_run_id=_result_int(result, "review_run_id"),
+                    review_unavailable_run_id=_result_int(
+                        result, "review_unavailable_run_id"
+                    ),
                 )
             )
         self._records = records
@@ -960,8 +1018,26 @@ def classify_meta_review(
     if not candidates:
         return ReviewState(kind="none", reason="meta-review на exact SHA ещё нет")
     latest = max(candidates, key=mdm._run_id)
+    # Счётчик -- unavailable-run'ы ПОДРЯД после последнего успешного
+    # meta-review на exact SHA. Свежий success -- recovery-proof: reviewer
+    # снова отвечает, и старые unavailable больше не блокируют dispatch.
+    # Reject счётчик не сбрасывает: reject терминален (ветки ниже) и не
+    # ретраится. Новый head SHA считается с нуля автоматически: check run'ы
+    # читаются только для exact SHA.
+    last_success_id = max(
+        (
+            mdm._run_id(run)
+            for run in candidates
+            if str(run.get("status") or "") == "completed"
+            and str(run.get("conclusion") or "") == "success"
+        ),
+        default=0,
+    )
     unavailable_count = sum(
-        1 for run in candidates if mdm._review_is_unavailable(run)
+        1
+        for run in candidates
+        if mdm._review_is_unavailable(run)
+        and mdm._run_id(run) > last_success_id
     )
     status = str(latest.get("status") or "")
     conclusion = str(latest.get("conclusion") or "")
@@ -998,7 +1074,7 @@ def classify_meta_review(
             kind="unavailable",
             reason=(
                 f"meta-review verdict=unavailable (check id={run_id}); "
-                f"unavailable runs на SHA: {unavailable_count}"
+                f"unavailable подряд после последнего success: {unavailable_count}"
             ),
             unavailable_count=unavailable_count,
             run_id=run_id,
@@ -1403,6 +1479,7 @@ def evaluate_channel(
     manage_app_id: int,
     pause_value: str | None,
     history: RunHistory,
+    max_unavailable_retries: int = DEFAULT_MAX_UNAVAILABLE_RETRIES,
     exclude_head_sha: str = "",
     protection_cache: dict[tuple[str, str], tuple[str, ...] | None] | None = None,
     pause_fallback_gh: Any | None = None,
@@ -1489,12 +1566,12 @@ def evaluate_channel(
         return _skip(policy, review.reason, head_sha)
     if (
         review.kind == "unavailable"
-        and review.unavailable_count >= MAX_UNAVAILABLE_RETRIES
+        and review.unavailable_count >= max_unavailable_retries
     ):
         return _skip(
             policy,
             review.reason
-            + f"; лимит автоматических повторов исчерпан ({MAX_UNAVAILABLE_RETRIES})",
+            + f"; лимит автоматических повторов исчерпан ({max_unavailable_retries})",
             head_sha,
         )
 
@@ -1544,6 +1621,21 @@ def evaluate_channel(
         if latest.conclusion == "failure":
             if review.kind == "unavailable":
                 retry_note = "; повтор после meta-review unavailable (в пределах лимита)"
+            elif (
+                review.kind == "success"
+                and latest.review_unavailable_run_id > 0
+                and review.run_id
+                > max(latest.review_run_id, latest.review_unavailable_run_id)
+            ):
+                # Recovery-proof: success появился ПОСЛЕ последнего review,
+                # который видел упавший merger (тот падал из-за unavailable).
+                # Это новый факт, а не повтор cached-состояния: ровно один
+                # dispatch на каждый свежий success, reject сюда не попадает.
+                retry_note = (
+                    "; повтор после recovery-proof meta-review success "
+                    f"(check id={review.run_id} новее review, который видел "
+                    f"упавший merger)"
+                )
             else:
                 pre_review_failures = [
                     record
@@ -1888,12 +1980,14 @@ def run_train(
     App не имеет checks/statuses, а GITHUB_TOKEN не имеет actions: write.
     """
     lane_concurrency = merger_lane_concurrency()
+    unavailable_retries = max_unavailable_retries()
     plan: dict[str, Any] = {
         "mode": mode,
         "event": event.as_dict(),
         "exclude_head_sha": "",
         "operator_gate": {},
         "lane_concurrency": lane_concurrency,
+        "max_unavailable_retries": unavailable_retries,
         "busy_lanes": [],
         "lanes_blocked_all": False,
         "active_merger_run_ids": [],
@@ -2094,6 +2188,7 @@ def run_train(
                 manage_app_id=manage_app_id,
                 pause_value=pause_value,
                 history=history,
+                max_unavailable_retries=unavailable_retries,
                 exclude_head_sha=plan["exclude_head_sha"],
                 protection_cache=protection_cache,
                 pause_fallback_gh=gh,
