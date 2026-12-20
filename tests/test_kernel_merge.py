@@ -1274,6 +1274,10 @@ class MiscTest(unittest.TestCase):
             "--pr", "7",
             "--issue", "51",
             "--review-app-id", str(REVIEW_APP_ID),
+            # Post-merge selftest проверяется отдельно
+            # (tests/test_kernel_post_selftest.py): здесь FakeGH не умеет
+            # actions-эндпоинты, а merge-финализация — предмет этого теста.
+            "--no-post-merge-selftest",
         ]
         gh = FakeGH()
         with mock.patch.dict("os.environ", {"GH_TOKEN": "t"}, clear=False), \

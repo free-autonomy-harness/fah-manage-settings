@@ -44,6 +44,16 @@ check run ``meta-review`` на новом head (``--review-wait-seconds``, defau
 или недоступный dispatch (403/404) → merge отклоняется с комментарием
 (fail-closed).
 
+После успешного merge запускается быстрый post-merge selftest на merge-коммите
+(dispatch ``core / selftest`` в fah-core, ``mode=fast``, ``ref=<merge SHA>``):
+
+* success → merge остаётся;
+* failure → ``HARNESS_PAUSED=true`` + revert merge-коммита (revert-ветка →
+  PR → admin merge; при невозможности PR-merge — прямой push revert'а);
+* timeout / selftest недоступен / revert не удался → fail-closed:
+  ``HARNESS_PAUSED=true`` (best effort), явная ошибка, exit code 4; никакого
+  тихого продолжения.
+
 Actor-гейт живёт в workflow (manual — только ``HARNESS_OPERATOR``, automatic —
 ``free-autonomy-harness-bot[bot]``), как в harness-edit-merge.
 """
@@ -53,7 +63,10 @@ import argparse
 import json
 import os
 import re
+import shutil
+import subprocess
 import sys
+import tempfile
 import time
 import urllib.parse
 from pathlib import Path
@@ -969,6 +982,473 @@ def merge_kernel_pr(
     return result
 
 
+# ------------------------------------------- post-merge selftest / auto-revert
+# Kernel merge делает код live сразу, а полный `core / selftest` идёт раз в
+# сутки: сломанный main живёт тихо. После успешного merge запускаем быстрый
+# детерминированный selftest на merge-коммите и:
+#   success   → оставляем merge;
+#   failure   → pause + revert merge-коммита (revert-ветка → PR → admin merge);
+#   timeout / selftest недоступен / revert не удался → fail-closed: pause,
+#               явная ошибка, ненулевой exit (никакого тихого продолжения).
+SELFTEST_WORKFLOW = "selftest.yml"
+SELFTEST_WORKFLOW_REF = "main"
+DEFAULT_SELFTEST_REPO = DEFAULT_REPO
+DEFAULT_SELFTEST_WAIT_SECONDS = 600.0
+DEFAULT_SELFTEST_POLL_SECONDS = 10.0
+SELFTEST_RUN_LOOKUP_SECONDS = 120.0
+FULL_SELFTEST_FALLBACK_WAIT_SECONDS = 1200.0
+REVERT_BRANCH_PREFIX = "harness/revert-"
+EXIT_POST_MERGE_FAILED = 4
+
+
+def _short_git(proc: Any, limit: int = 500) -> str:
+    text = f"{getattr(proc, 'stdout', '') or ''}\n{getattr(proc, 'stderr', '') or ''}"
+    return text.strip()[-limit:]
+
+
+def list_selftest_runs(
+    gh: Any, repo: str, *, event: str = "workflow_dispatch", per_page: int = 30
+) -> list[dict[str, Any]]:
+    """Последние запуски workflow ``selftest.yml`` (новейшие первыми у GitHub)."""
+    workflow = urllib.parse.quote(SELFTEST_WORKFLOW, safe="")
+    data = gh.get(
+        f"/repos/{repo}/actions/workflows/{workflow}/runs"
+        f"?event={urllib.parse.quote(event, safe='')}&per_page={int(per_page)}"
+    ) or {}
+    if not isinstance(data, dict):
+        raise KernelMergeError("GitHub вернул неожиданный payload runs selftest")
+    runs = data.get("workflow_runs") or []
+    if not isinstance(runs, list):
+        raise KernelMergeError("GitHub вернул неожиданный payload runs selftest")
+    return [run for run in runs if isinstance(run, dict)]
+
+
+def dispatch_selftest(gh: Any, repo: str, *, ref: str) -> tuple[int, str]:
+    """Запустить post-merge selftest; вернуть (baseline run id, режим).
+
+    Baseline снимается ДО dispatch, чтобы потом выбрать именно свой запуск
+    (id больше baseline), а не чужой ручной. Fast-режим — это ``mode=fast``
+    и явный ``ref`` проверяемого SHA. Если workflow ещё не умеет входы
+    (GitHub 422), запускаем полный selftest без inputs: это медленнее, но
+    не тихий пропуск проверки. Любая другая ошибка dispatch'а фатальна.
+    """
+    runs = list_selftest_runs(gh, repo)
+    baseline = max((int(run.get("id") or 0) for run in runs), default=0)
+    path = f"/repos/{repo}/actions/workflows/{SELFTEST_WORKFLOW}/dispatches"
+    try:
+        gh.post(
+            path,
+            {"ref": SELFTEST_WORKFLOW_REF, "inputs": {"mode": "fast", "ref": ref}},
+        )
+        return baseline, "fast"
+    except GitHubError as exc:
+        if exc.status != 422:
+            raise KernelMergeError(
+                f"dispatch {SELFTEST_WORKFLOW} в {repo} не удался "
+                f"(GitHub {exc.status}): {str(exc.body)[:200]}"
+            ) from exc
+    try:
+        gh.post(path, {"ref": SELFTEST_WORKFLOW_REF})
+    except GitHubError as exc:
+        raise KernelMergeError(
+            f"dispatch {SELFTEST_WORKFLOW} в {repo} не удался "
+            f"(GitHub {exc.status}): {str(exc.body)[:200]}"
+        ) from exc
+    return baseline, "full-fallback"
+
+
+def wait_for_selftest_run(
+    gh: Any, repo: str, *, after_id: int, timeout: float, poll: float
+) -> dict[str, Any]:
+    """Дождаться запуска selftest с id > after_id (fail-closed по таймауту)."""
+    deadline = time.monotonic() + max(0.0, timeout)
+    while True:
+        runs = [
+            run
+            for run in list_selftest_runs(gh, repo)
+            if int(run.get("id") or 0) > after_id
+            and str(run.get("head_branch") or SELFTEST_WORKFLOW_REF)
+            in (SELFTEST_WORKFLOW_REF, "")
+        ]
+        if runs:
+            return min(runs, key=lambda run: int(run.get("id") or 0))
+        if time.monotonic() >= deadline:
+            raise KernelMergeError(
+                f"не найден запуск {SELFTEST_WORKFLOW} в {repo} после dispatch "
+                f"(id > {after_id}) за {int(timeout)}с"
+            )
+        time.sleep(max(0.2, poll))
+
+
+def wait_for_selftest_conclusion(
+    gh: Any, repo: str, run_id: int, *, timeout: float, poll: float
+) -> tuple[str, dict[str, Any]]:
+    """Ждать завершения запуска; таймаут возвращается как ``conclusion=timeout``."""
+    deadline = time.monotonic() + max(0.0, timeout)
+    while True:
+        run = gh.get(f"/repos/{repo}/actions/runs/{run_id}") or {}
+        if not isinstance(run, dict):
+            raise KernelMergeError(
+                f"GitHub вернул неожиданный payload run {run_id}"
+            )
+        if str(run.get("status") or "") == "completed":
+            return str(run.get("conclusion") or "unknown"), run
+        if time.monotonic() >= deadline:
+            return "timeout", run
+        time.sleep(max(0.2, poll))
+
+
+def set_repo_variable(gh: Any, repo: str, name: str, value: str) -> None:
+    """Выставить repo variable (create при 404); ошибка = KernelMergeError."""
+    body = {"name": name, "value": value}
+    try:
+        gh.patch(f"/repos/{repo}/actions/variables/{name}", body)
+        return
+    except GitHubError as exc:
+        if exc.status != 404:
+            raise KernelMergeError(
+                f"не удалось выставить {name}={value!r} в {repo}: "
+                f"GitHub {exc.status}"
+            ) from exc
+    try:
+        gh.post(f"/repos/{repo}/actions/variables", body)
+    except GitHubError as exc:
+        raise KernelMergeError(
+            f"не удалось создать {name}={value!r} в {repo}: GitHub {exc.status}"
+        ) from exc
+
+
+def _default_git_runner(
+    cmd: list[str], *, cwd: Path, env: dict[str, str]
+) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        cmd, cwd=str(cwd), env=env, capture_output=True, text=True, check=False
+    )
+
+
+def revert_merge_commit(
+    gh: Any,
+    repo: str,
+    merge_sha: str,
+    *,
+    token: str,
+    reason: str,
+    git_runner: Any = None,
+) -> dict[str, Any]:
+    """Откатить merge-коммит: revert-ветка → PR → admin merge.
+
+    Fail-closed: любой сбой (clone, конфликт revert, push, создание PR,
+    merge revert-PR и запасной прямой push) — KernelMergeError. Токен в
+    аргументы git не попадает: только через GIT_ASKPASS + env.
+    """
+    if not re.fullmatch(r"[0-9a-fA-F]{40}", str(merge_sha or "")):
+        raise KernelMergeError(f"revert: некорректный merge SHA {merge_sha!r}")
+    if not str(token or "").strip():
+        raise KernelMergeError("revert: нет admin-токена для отката")
+    git_runner = git_runner or _default_git_runner
+    workdir = Path(tempfile.mkdtemp(prefix="kernel-revert-"))
+    target = workdir / "fah-core"
+    try:
+        askpass = workdir / "askpass.sh"
+        askpass.write_text(
+            "#!/bin/sh\n"
+            'case "$1" in\n'
+            "  *sername*) printf %s x-access-token ;;\n"
+            '  *) printf %s "$GIT_TOKEN" ;;\n'
+            "esac\n",
+            encoding="utf-8",
+        )
+        askpass.chmod(0o700)
+        env = dict(os.environ)
+        env.update(
+            {
+                "GIT_ASKPASS": str(askpass),
+                "GIT_TOKEN": token,
+                "GIT_TERMINAL_PROMPT": "0",
+            }
+        )
+
+        clone = git_runner(
+            ["git", "clone", "--quiet", f"https://github.com/{repo}.git", str(target)],
+            cwd=workdir,
+            env=env,
+        )
+        if clone.returncode != 0:
+            raise KernelMergeError(
+                f"revert: git clone {repo} не удался: {_short_git(clone)}"
+            )
+        checkout = git_runner(["git", "checkout", "--quiet", "main"], cwd=target, env=env)
+        if checkout.returncode != 0:
+            raise KernelMergeError(
+                f"revert: git checkout main не удался: {_short_git(checkout)}"
+            )
+        revert = git_runner(
+            ["git", "revert", "--no-edit", merge_sha], cwd=target, env=env
+        )
+        if revert.returncode != 0:
+            # Squash-merge коммит имеет одного родителя, merge-коммит —
+            # двух: сначала обычный revert, затем mainline -m 1.
+            git_runner(["git", "revert", "--abort"], cwd=target, env=env)
+            revert = git_runner(
+                ["git", "revert", "-m", "1", "--no-edit", merge_sha],
+                cwd=target,
+                env=env,
+            )
+        if revert.returncode != 0:
+            git_runner(["git", "revert", "--abort"], cwd=target, env=env)
+            raise KernelMergeError(
+                f"revert: git revert {merge_sha[:12]} не удался "
+                f"(конфликт?): {_short_git(revert)}"
+            )
+        head = git_runner(["git", "rev-parse", "HEAD"], cwd=target, env=env)
+        revert_sha = str(getattr(head, "stdout", "") or "").strip()
+        if head.returncode != 0 or not re.fullmatch(r"[0-9a-f]{40}", revert_sha):
+            raise KernelMergeError(
+                "revert: не удалось получить SHA revert-коммита"
+            )
+        branch = f"{REVERT_BRANCH_PREFIX}{merge_sha[:12]}-{int(time.time())}"
+        push = git_runner(
+            ["git", "push", "origin", f"HEAD:refs/heads/{branch}"],
+            cwd=target,
+            env=env,
+        )
+        if push.returncode != 0:
+            raise KernelMergeError(
+                f"revert: git push ветки {branch} не удался: {_short_git(push)}"
+            )
+        try:
+            pr = gh.post(
+                f"/repos/{repo}/pulls",
+                {
+                    "title": f"Revert kernel merge {merge_sha[:12]}",
+                    "head": branch,
+                    "base": "main",
+                    "body": (
+                        "Автоматический revert kernel merge.\n\n"
+                        f"Причина: {reason}\n\n"
+                        f"Исходный merge: {merge_sha}"
+                    ),
+                },
+            ) or {}
+        except Exception as exc:  # noqa: BLE001 — fail-closed
+            raise KernelMergeError(
+                f"revert: не удалось создать revert-PR: {exc}"
+            ) from exc
+        pr_number = int(pr.get("number") or 0) if isinstance(pr, dict) else 0
+        if pr_number <= 0:
+            raise KernelMergeError("revert: GitHub не вернул номер revert-PR")
+        data = merge_pr(
+            gh,
+            repo,
+            pr_number,
+            head_sha=revert_sha,
+            method="squash",
+            title=f"Revert kernel merge {merge_sha[:12]}",
+            message=reason,
+        )
+        if not data.get("merged"):
+            # Последний шанс: прямой push revert-коммита в main (admin
+            # bypass). Если и это не вышло — состояние main не исправлено.
+            direct = git_runner(
+                ["git", "push", "origin", f"{revert_sha}:refs/heads/main"],
+                cwd=target,
+                env=env,
+            )
+            if direct.returncode != 0:
+                raise KernelMergeError(
+                    f"revert: revert-PR #{pr_number} не смержен "
+                    f"({data.get('message') or 'нет ответа'}) и прямой push "
+                    f"не удался: {_short_git(direct)}"
+                )
+            data = {"merged": True, "sha": revert_sha, "direct_push": True}
+        return {
+            "reverted": True,
+            "revert_sha": str(data.get("sha") or revert_sha),
+            "revert_pr": pr_number,
+            "branch": branch,
+            "merge": data,
+        }
+    finally:
+        shutil.rmtree(workdir, ignore_errors=True)
+
+
+def _post_merge_comment(result: dict[str, Any], *, merge_sha: str) -> str:
+    lines = [
+        "## manage / kernel-merge: post-merge selftest",
+        "",
+        f"- Merge SHA: `{merge_sha or '?'}`",
+    ]
+    if result.get("ok"):
+        lines.append("- Selftest: success — main остаётся как есть.")
+    elif result.get("reverted"):
+        revert = result.get("revert") or {}
+        lines.extend(
+            [
+                "- Selftest: FAILED — main сломан после merge.",
+                f"- Revert: PR #{revert.get('revert_pr')} смержен, "
+                f"SHA `{revert.get('revert_sha')}`.",
+                "- `HARNESS_PAUSED=true`: дальнейшие merge ждут человека.",
+            ]
+        )
+    else:
+        lines.extend(
+            [
+                "- Selftest: FAIL-CLOSED.",
+                f"- Причина: {result.get('reason') or '?'}",
+                "- `HARNESS_PAUSED=true` (если удалось): нужен человек.",
+            ]
+        )
+    if result.get("pause_error"):
+        lines.append(f"- ОШИБКА pause: {result['pause_error']}")
+    if result.get("revert_error"):
+        lines.append(f"- ОШИБКА revert: {result['revert_error']}")
+    lines.append("")
+    return "\n".join(lines)
+
+
+def _notify_post_merge(
+    gh: Any,
+    repo: str,
+    *,
+    pr_number: int,
+    issue_number: int,
+    issue_repo: str,
+    body: str,
+) -> list[str]:
+    warnings: list[str] = []
+    if pr_number > 0:
+        try:
+            comment_on_pr(gh, repo, pr_number, body)
+        except Exception as exc:  # noqa: BLE001 — уведомление best-effort
+            warnings.append(f"cannot comment PR #{pr_number}: {exc}")
+    if issue_number > 0:
+        try:
+            gh.post(
+                f"/repos/{issue_repo or repo}/issues/{issue_number}/comments",
+                {"body": body},
+            )
+        except Exception as exc:  # noqa: BLE001
+            warnings.append(f"cannot comment issue #{issue_number}: {exc}")
+    return warnings
+
+
+def run_post_merge_selftest(
+    gh: Any,
+    repo: str,
+    merge_sha: str,
+    *,
+    pr_number: int = 0,
+    issue_number: int = 0,
+    issue_repo: str = "",
+    selftest_repo: str = "",
+    admin_token: str = "",
+    wait_seconds: float = DEFAULT_SELFTEST_WAIT_SECONDS,
+    poll_seconds: float = DEFAULT_SELFTEST_POLL_SECONDS,
+    lookup_seconds: float = SELFTEST_RUN_LOOKUP_SECONDS,
+) -> dict[str, Any]:
+    """Selftest на merge-коммите + revert/fail-closed по результату.
+
+    Возвращает отчёт; ``fail_closed=True`` означает, что main не доказан
+    исправленным и нужен человек (pause выставлен, если удалось).
+    """
+    selftest_repo = selftest_repo or DEFAULT_SELFTEST_REPO
+    result: dict[str, Any] = {
+        "attempted": True,
+        "ok": False,
+        "reverted": False,
+        "fail_closed": False,
+        "paused": False,
+        "repo": selftest_repo,
+        "merge_sha": merge_sha,
+    }
+
+    def pause() -> None:
+        try:
+            set_repo_variable(gh, selftest_repo, HARD_PAUSE_VARIABLE, "true")
+            result["paused"] = True
+        except Exception as exc:  # noqa: BLE001 — не отменяет revert
+            result["pause_error"] = str(exc)
+
+    def finish_fail_closed(reason: str) -> dict[str, Any]:
+        result["fail_closed"] = True
+        result["reason"] = reason
+        pause()
+        result["notify_warnings"] = _notify_post_merge(
+            gh,
+            repo,
+            pr_number=pr_number,
+            issue_number=issue_number,
+            issue_repo=issue_repo,
+            body=_post_merge_comment(result, merge_sha=merge_sha),
+        )
+        return result
+
+    if not merge_sha:
+        return finish_fail_closed("post-merge selftest: нет merge SHA")
+
+    try:
+        baseline, mode = dispatch_selftest(gh, selftest_repo, ref=merge_sha)
+    except Exception as exc:  # noqa: BLE001
+        return finish_fail_closed(f"post-merge selftest не запущен: {exc}")
+    result["mode"] = mode
+    effective_wait = (
+        wait_seconds
+        if mode == "fast"
+        else max(wait_seconds, FULL_SELFTEST_FALLBACK_WAIT_SECONDS)
+    )
+    try:
+        run = wait_for_selftest_run(
+            gh,
+            selftest_repo,
+            after_id=baseline,
+            timeout=min(lookup_seconds, effective_wait),
+            poll=poll_seconds,
+        )
+        run_id = int(run.get("id") or 0)
+        result["run_id"] = run_id
+        result["run_url"] = str(run.get("html_url") or "")
+        conclusion, _final = wait_for_selftest_conclusion(
+            gh, selftest_repo, run_id, timeout=effective_wait, poll=poll_seconds
+        )
+        result["conclusion"] = conclusion
+    except Exception as exc:  # noqa: BLE001
+        return finish_fail_closed(f"post-merge selftest: {exc}")
+
+    if conclusion == "success":
+        result["ok"] = True
+        return result
+    if conclusion == "timeout":
+        return finish_fail_closed(
+            f"post-merge selftest timeout ({int(effective_wait)}с): main не "
+            "доказан, revert не делаю"
+        )
+
+    # Настоящий провал selftest: main сломан → pause + revert.
+    result["reason"] = f"post-merge selftest провален: conclusion={conclusion}"
+    pause()
+    try:
+        result["revert"] = revert_merge_commit(
+            gh,
+            repo,
+            merge_sha,
+            token=admin_token,
+            reason=str(result["reason"]),
+        )
+        result["reverted"] = True
+    except Exception as exc:  # noqa: BLE001
+        result["revert_error"] = str(exc)
+        result["fail_closed"] = True
+    result["notify_warnings"] = _notify_post_merge(
+        gh,
+        repo,
+        pr_number=pr_number,
+        issue_number=issue_number,
+        issue_repo=issue_repo,
+        body=_post_merge_comment(result, merge_sha=merge_sha),
+    )
+    return result
+
+
 def _comment_body(reason: str, *, repo: str, pr_number: int, merged: bool = False) -> str:
     verdict = "merge выполнен" if merged else "merge не выполнен"
     return "\n".join(
@@ -1039,6 +1519,20 @@ def main(argv: list[str] | None = None) -> int:
                              f"(default {int(DEFAULT_REVIEW_WAIT_SECONDS)})")
     parser.add_argument("--review-poll-interval", type=float, default=DEFAULT_REVIEW_POLL_SECONDS,
                         help="интервал опроса check run meta-review после dispatch")
+    parser.add_argument("--selftest-repo", default=DEFAULT_SELFTEST_REPO,
+                        help="репозиторий, где живёт core / selftest "
+                             f"(default {DEFAULT_SELFTEST_REPO})")
+    parser.add_argument("--selftest-wait-seconds", type=float,
+                        default=DEFAULT_SELFTEST_WAIT_SECONDS,
+                        help="сколько ждать post-merge selftest "
+                             f"(default {int(DEFAULT_SELFTEST_WAIT_SECONDS)})")
+    parser.add_argument("--selftest-poll-interval", type=float,
+                        default=DEFAULT_SELFTEST_POLL_SECONDS,
+                        help="интервал опроса запуска selftest")
+    parser.add_argument("--no-post-merge-selftest", dest="post_merge_selftest",
+                        action="store_false",
+                        help="явно отключить post-merge selftest (по умолчанию включён)")
+    parser.set_defaults(post_merge_selftest=True)
     parser.add_argument("--out", default="", help="куда писать JSON-результат")
     args = parser.parse_args(argv)
 
@@ -1049,6 +1543,10 @@ def main(argv: list[str] | None = None) -> int:
     if args.issue_repo and not VERIFY_REPO_RE.fullmatch(args.issue_repo.strip()):
         parser.error(
             f"issue-repo {args.issue_repo!r} некорректен (ожидается owner/repo)"
+        )
+    if not VERIFY_REPO_RE.fullmatch(str(args.selftest_repo or "").strip()):
+        parser.error(
+            f"selftest-repo {args.selftest_repo!r} некорректен (ожидается owner/repo)"
         )
 
     try:
@@ -1123,11 +1621,37 @@ def main(argv: list[str] | None = None) -> int:
     if notes:
         result["rebase_notes"] = notes
 
+    # Post-merge selftest: только после реально состоявшегося merge.
+    # already_merged не проверяем повторно (merge SHA неизвестен/устарел).
+    if (
+        result.get("merged")
+        and not result.get("already_merged")
+        and args.post_merge_selftest
+    ):
+        post = run_post_merge_selftest(
+            gh,
+            args.repo,
+            str(result.get("sha") or ""),
+            pr_number=args.pr,
+            issue_number=args.issue,
+            issue_repo=args.issue_repo.strip(),
+            selftest_repo=args.selftest_repo.strip(),
+            admin_token=token,
+            wait_seconds=args.selftest_wait_seconds,
+            poll_seconds=args.selftest_poll_interval,
+        )
+        result["post_merge_selftest"] = post
+
     if args.out:
         Path(args.out).write_text(
             json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
         )
     print(json.dumps(result, ensure_ascii=False))
+    post = result.get("post_merge_selftest") or {}
+    if post and not post.get("ok"):
+        # Selftest провален/не доказан: workflow обязан быть красным, даже
+        # если revert удался. Тихого зелёного быть не может.
+        return EXIT_POST_MERGE_FAILED
     if result.get("merged"):
         return 0
     # kill switch — намеренная остановка, а не сбой: отдельный exit code.
