@@ -8287,3 +8287,132 @@ channels:
     allowed_paths:
       - manual-dev-channels.yml
       - tests/test_manual_dev_merge.py
+
+  fah-manage-settings-137:
+    # Verified head cda20855dc0632c6d315211f158de8fe3e6fad5e; native test=success
+    # mergeable_state=clean; added 2026-12-20 for free-autonomy-harness/fah-manage-settings#137
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-manage-settings
+    base_ref: main
+    head_ref: feat/snap-priority-wiring
+    pr: 137
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - scripts/merge_train.py
+      - scripts/snap_priority.py
+      - tests/test_merge_train.py
+      - tests/test_snap_priority.py
+
+  fah-verify-38:
+    # Verified head cfe0aa09f42ec5b2fbefd41f1ca1d449c6beb249; native test=success,verify=success
+    # mergeable_state=clean; added 2026-12-20 for free-autonomy-harness/fah-verify#38
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-verify
+    base_ref: main
+    head_ref: test/profiles-vocabulary-parity
+    pr: 38
+    native_checks: [test, verify]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - tests/fixtures/profiles_vocabulary.json
+      - tests/test_profiles.py
+
+  fah-verify-40:
+    # Verified head a26b95643642edc687a319e54e5fed029239bc80; native test=success,verify=success
+    # mergeable_state=clean; added 2026-12-20 for free-autonomy-harness/fah-verify#40
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-verify
+    base_ref: main
+    head_ref: feat/e3-prompt-code-links
+    pr: 40
+    native_checks: [test, verify]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - review/meta_review_prompt.md
+      - tests/test_meta_review_prompt.py
+
+  fah-verify-37:
+    # Verified head 7b1047e27b3b85e6d62cd78a4ede409fc2713022; native test=success,verify=success
+    # mergeable_state=clean; added 2026-12-20 for free-autonomy-harness/fah-verify#37
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-verify
+    base_ref: main
+    head_ref: docs/t36-remove-verify-agent-guide
+    pr: 37
+    native_checks: [test, verify]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - docs/agent-guide.md
+
+  fah-manage-settings-144:
+    # verified live at dispatch; merger re-checks exact head
+    # native test enforced live by the merger, no audit SHA claimed (self channel)
+    # added 2026-12-20 for free-autonomy-harness/fah-manage-settings#144
+    enabled: true
+    repository: free-autonomy-harness/fah-manage-settings
+    base_ref: main
+    head_ref: chore/policy-batch4-2026-12-20
+    pr: 144
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - manual-dev-channels.yml
+      - tests/test_manual_dev_merge.py
+
+  core-383:
+    # Verified head a213678f862fb050b8f4ed593a7d4283533cc251; native test=success
+    # mergeable_state=blocked; added 2026-12-20 for free-autonomy-harness/fah-core#383
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-core
+    base_ref: main
+    head_ref: feat/unconfirmed-triage
+    pr: 383
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - scripts/unconfirmed_triage.py
+      - tests/test_unconfirmed_triage.py
+
+  core-384:
+    # Verified head 4e1eab198f586969e4da0260d17be51a1e6d6103; native test=success
+    # mergeable_state=blocked; added 2026-12-20 for free-autonomy-harness/fah-core#384
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-core
+    base_ref: main
+    head_ref: feat/core-review-fix-wire
+    pr: 384
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - scripts/dispatch.py
+      - tests/test_dispatch_review_fix.py
+
+  fah-manage-settings-142:
+    # Verified head 827834b5c30a80911e30d1390ab4b24ffc569b68; native test=success
+    # mergeable_state=clean; added 2026-12-20 for free-autonomy-harness/fah-manage-settings#142
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-manage-settings
+    base_ref: main
+    head_ref: feat/merge-failure-signal
+    pr: 142
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - scripts/manual_dev_merge.py
+      - tests/test_merge_failure_signal.py
