@@ -22,7 +22,11 @@ main, сам merge) остаются внутри ``scripts/manual_dev_merge.py`
 (default 1 -- прежнее поведение): готовые каналы разных repository
 стартуют одновременно, а в одном repository при лимите 2 второй PR
 встаёт в очередь полосы, пока первый run ещё active. Один и тот же
-PR/head SHA за цикл не диспатчится дважды. Active run без
+PR/head SHA за цикл не диспатчится дважды. Перед POST dispatch'а канал
+дедуплицируется по channel_id: если для него уже есть active run
+(queued/in_progress/...), повторный dispatch не делается -- lane-лимит
+такой случай не ловит (лимит > 1, гонка двух train-прогонов), а второй run
+после успешного merge падает «PR не open». Active run без
 распознаваемого lane (старый workflow без run-name) консервативно
 блокирует ВСЕ lane. Следующий цикл запускается событием завершения
 merger'а или cron-watchdog'ом.
@@ -800,6 +804,53 @@ def parse_run_lane(run: dict[str, Any]) -> str | None:
         if mdm.REPO_RE.fullmatch(lane):
             return lane
     return None
+
+
+def parse_run_channel(run: dict[str, Any]) -> str | None:
+    """channel_id из run-name ``manual-dev-merge <lane> <channel_id> <sha>``.
+
+    Тот же строгий формат, что у ``parse_run_lane``: префикс и канонический
+    owner/repo вторым токеном. channel_id -- третий токен. None, если
+    run-name не в этом формате (старый run без channel_id): такой run нельзя
+    приписать каналу, и дедуп по каналу его не учитывает.
+    """
+    for key in ("display_title", "name"):
+        title = str(run.get(key) or "").strip()
+        if not title:
+            continue
+        tokens = title.split()
+        if len(tokens) < 3 or tokens[0] != MERGER_RUN_NAME_PREFIX:
+            continue
+        if not mdm.REPO_RE.fullmatch(tokens[1]):
+            continue
+        channel_id = tokens[2]
+        if channel_id:
+            return channel_id
+    return None
+
+
+def channel_occupancy(
+    runs: list[dict[str, Any]],
+) -> dict[str, tuple[int, ...]]:
+    """channel_id -> id активных merger runs этого канала.
+
+    Дедуп по каналу, а не по lane: lane-лимит не мешает двум dispatch'ам
+    одного channel_id (лимит > 1, гонка двух train-прогонов, задержка runs
+    API). Повторный run для уже active канала бесполезен: merger всё равно
+    увидит тот же PR, а после успешного merge второй run падает «PR не open».
+    """
+    active: dict[str, list[int]] = {}
+    for run in runs:
+        if str(run.get("status") or "") not in ACTIVE_STATUSES:
+            continue
+        channel_id = parse_run_channel(run)
+        if channel_id is None:
+            continue
+        run_id = _run_int_id(run)
+        active.setdefault(channel_id, []).append(run_id)
+    return {
+        channel_id: tuple(run_ids) for channel_id, run_ids in active.items()
+    }
 
 
 @dataclass(frozen=True)
@@ -1889,7 +1940,7 @@ def dispatch_merger(
     *,
     lane_limit: int = DEFAULT_LANE_CONCURRENCY,
 ) -> dict[str, Any]:
-    """Ровно один workflow_dispatch; перед ним повторно проверяется lane.
+    """Ровно один workflow_dispatch; перед ним повторно проверяются lane и канал.
 
     ``gh`` -- App-клиент (единственный POST), ``gh_read`` -- GITHUB_TOKEN для
     чтения runs. Возвращает ``previous_run_ids`` для ``--wait``: это run'ы,
@@ -1900,6 +1951,11 @@ def dispatch_merger(
     распознаваемого lane по-прежнему блокирует все. ``lane_limit`` --
     декларированный лимит одновременных dispatch'ей полосы (default 1):
     при 2 один active run в lane не отменяет второй dispatch на ДРУГОЙ PR.
+
+    Дедуп по channel_id: если для этого канала уже есть active
+    (queued/in_progress/...) run merger'а, dispatch не делается -- даже при
+    свободной ёмкости lane. Проверка идёт по тому же runs-снимку
+    непосредственно перед POST, чтобы окно гонки было минимальным.
     """
     lane = str(decision.repository or "").strip()
     if not lane:
@@ -1917,6 +1973,16 @@ def dispatch_merger(
             "busy": True,
             "reason": lane_busy_reason(lane, occupancy) + " — dispatch отменён",
         }
+    channel_run_ids = channel_occupancy(runs).get(decision.channel_id, ())
+    if channel_run_ids:
+        reason = (
+            f"перед dispatch: канал {decision.channel_id} уже имеет active "
+            "merger run(s) "
+            + ", ".join(str(run_id) for run_id in channel_run_ids)
+            + " — dispatch отменён"
+        )
+        print(f"merge_train: {reason}", file=sys.stderr)
+        return {"dispatched": False, "busy": True, "reason": reason}
     previous_run_ids = sorted(
         _run_int_id(run) for run in runs if _run_int_id(run) > 0
     )
