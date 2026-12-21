@@ -7811,13 +7811,11 @@ channels:
       - runbooks/operator-runbook.md
 
   fah-console-46:
-    # Verified head c82fee4daea695adc583fcd448dc0ebc5a7668c1; native test=success;
+    # Verified head 6304a00a198e4628a8d2f688dbffc2276d3fcc81; native test=success;
     # mergeable=true, mergeable_state=clean;
-    # live pulls/46/files == allowed_paths (7 paths).
+    # live pulls/46/files == allowed_paths (4 paths).
     # Policy batch A-31 (2026-12-20): head re-GET live before generation;
     # the trusted merger re-checks the live exact head before dispatch.
-    # policy wave 2026-12-21b: head re-GET; +src/access.fuzz.test.ts,
-    # +src/runs.fuzz.test.ts, +src/access.ts (live PR files).
     enabled: true
     repository: free-autonomy-harness/fah-console
     base_ref: main
@@ -7828,10 +7826,7 @@ channels:
     issue_repo: null
     allowed_paths:
       - app.runs.browser.e2e.ts
-      - src/access.fuzz.test.ts
-      - src/access.ts
       - src/components/RunsSection.tsx
-      - src/runs.fuzz.test.ts
       - src/runs.test.ts
       - src/runs.ts
 
@@ -8455,10 +8450,8 @@ channels:
       - tests/test_manual_dev_merge.py
 
   core-385:
-    # Verified head 3b88c7cfea1c51a55575c8b4c20703994ac19e8d; native test=success
+    # Verified head 10482c444cb98e1d545e7c1a1d899c0e8de48479; native test=success
     # mergeable_state=blocked; added 2026-12-21 for free-autonomy-harness/fah-core#385
-    # policy wave 2026-12-21b: head re-GET; +tests/test_dispatch_slots.py,
-    # +tests/test_workflow_ref_guards.py (live PR 6 files).
     # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
     enabled: true
     repository: free-autonomy-harness/fah-core
@@ -8473,8 +8466,6 @@ channels:
       - scripts/dispatch.py
       - tests/test_dispatch_merge_failure.py
       - tests/test_dispatch_review_fix.py
-      - tests/test_dispatch_slots.py
-      - tests/test_workflow_ref_guards.py
 
   fah-work-86:
     # Verified head 55178c0e867aab8d33d0fcc7602ad6825587f160; native test=success
@@ -8638,6 +8629,49 @@ channels:
       - .github/workflows/merge-train.yml
       - scripts/merge_train.py
       - tests/test_merge_train.py
+
+  core-385b:
+    # Verified head 3b88c7cfea1c51a55575c8b4c20703994ac19e8d; native test=success
+    # mergeable_state=blocked; suffix record for free-autonomy-harness/fah-core#385
+    # (core-385 keeps the main 4-path set; this record matches the live 6-path Files API)
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-core
+    base_ref: main
+    head_ref: feat/merge-failure-dispatch
+    pr: 385
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - .github/workflows/dispatch.yml
+      - scripts/dispatch.py
+      - tests/test_dispatch_merge_failure.py
+      - tests/test_dispatch_review_fix.py
+      - tests/test_dispatch_slots.py
+      - tests/test_workflow_ref_guards.py
+
+  fah-console-46b:
+    # Verified head c82fee4daea695adc583fcd448dc0ebc5a7668c1; native test=success;
+    # mergeable=true, mergeable_state=clean; suffix record for free-autonomy-harness/fah-console#46
+    # (fah-console-46 keeps the main 4-path set; this record matches the live 7-path Files API)
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-console
+    base_ref: main
+    head_ref: c6-runs-operator-e2e
+    pr: 46
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - app.runs.browser.e2e.ts
+      - src/access.fuzz.test.ts
+      - src/access.ts
+      - src/components/RunsSection.tsx
+      - src/runs.fuzz.test.ts
+      - src/runs.test.ts
+      - src/runs.ts
 
   fah-manage-settings-150:
     # verified live at dispatch; merger re-checks exact head
