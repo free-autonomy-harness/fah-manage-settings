@@ -608,6 +608,9 @@ class ManifestTest(unittest.TestCase):
         # A-31 (2026-12-20, policy batch) добавляет 25 каналов из evidence
         # docs/plan/evidence/policy_channels_batch_2026-12-20.md + self-134
         # → ровно 161 enabled.
+        # policy wave 2026-12-21b: добавляет fah-manage-settings-149,
+        # обновляет core-385 (6 файлов) и fah-console-46 (7 файлов),
+        # + self-150 → ровно 208 enabled.
         self.assertEqual(
             {cid for cid, p in POLICIES.items() if p.enabled},
             {
@@ -887,12 +890,13 @@ class ManifestTest(unittest.TestCase):
                 "fah-verify-44",
                 "fah-manage-settings-148",
                 "fah-manage-settings-149",
+                "fah-manage-settings-150",
             },
         )
 
     def test_required_channels_and_frozen_policy_are_exact(self) -> None:
-        self.assertEqual(len(POLICIES), 481)
-        self.assertEqual(sum(1 for policy in POLICIES.values() if policy.enabled), 207)
+        self.assertEqual(len(POLICIES), 482)
+        self.assertEqual(sum(1 for policy in POLICIES.values() if policy.enabled), 208)
         self.assertEqual(
             set(POLICIES),
             {
@@ -1435,6 +1439,7 @@ class ManifestTest(unittest.TestCase):
                 "fah-verify-44",
                 "fah-manage-settings-148",
                 "fah-manage-settings-149",
+                "fah-manage-settings-150",
             },
         )
         # P4 cleanup: merged-enabled channels are audit records now.
