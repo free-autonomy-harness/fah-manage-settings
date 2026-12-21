@@ -1,8 +1,9 @@
 """Выбор потока ревью для dispatch meta-review (схема владельца 2026-12-17).
 
-Все meta-review выполняются в fah-verify через ОДИН NVIDIA API key;
+Все meta-review выполняются в fah-verify через NVIDIA API key;
 параллельные ревью распределяются по декларативным потокам (1: minimax →
-glm, 2: inkling → mistral, 3: kimi, 4: subq → subq-savant-1.4). Источник
+glm, 2: inkling → mistral, 3: kimi, 4: glm на NVIDIA_API_KEY_2; SubQ/Savant
+убран 2026-12-21). Источник
 правды списка потоков и моделей — ``fah-verify: scripts/review_streams.py``
 (``review.streams`` в ``fah.config.yml``).
 
@@ -71,7 +72,7 @@ STREAM_ANCHOR: dict[str, Any] = {
             ],
         },
         {"stream": 3, "models": ["moonshotai/kimi-k3.1-pro"]},
-        {"stream": 4, "models": ["subq/subq-savant-1.4"]},
+        {"stream": 4, "models": ["z-ai/glm-5.3-flash"]},
     ],
 }
 
