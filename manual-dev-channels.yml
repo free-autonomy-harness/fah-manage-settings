@@ -8546,7 +8546,7 @@ channels:
 
   core-387:
     # Verified head 55de5b10209ce335f040c2908cec6ada7c01684e; native test=success
-    # mergeable_state=blocked; added 2026-12-21 for free-autonomy-harness/fah-core#387
+    # mergeable_state=clean; added 2026-12-21 for free-autonomy-harness/fah-core#387
     # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
     enabled: true
     repository: free-autonomy-harness/fah-core
@@ -8577,7 +8577,7 @@ channels:
       - tests/test_meta_review.py
 
   fah-verify-44:
-    # Verified head 66ea35acded296643d06f114f7657a7e854230a6; native test=success,verify=success
+    # Verified head 77cab090042da0ae27eb938dea4cc1b90ddea81e; native test=success,verify=success
     # mergeable_state=clean; added 2026-12-21 for free-autonomy-harness/fah-verify#44
     # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
     enabled: true
@@ -8598,9 +8598,9 @@ channels:
       - tests/test_meta_review.py
 
   fah-manage-settings-148:
-    # Verified head bed320cf269c24fb39b068adf2147b17ade7cae4; native test=queued
-    # mergeable_state=unstable; added 2026-12-21 for free-autonomy-harness/fah-manage-settings#148
-    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    # verified live at dispatch; merger re-checks exact head
+    # native test enforced live by the merger, no audit SHA claimed (self channel)
+    # added 2026-12-21 for free-autonomy-harness/fah-manage-settings#148
     enabled: true
     repository: free-autonomy-harness/fah-manage-settings
     base_ref: main
