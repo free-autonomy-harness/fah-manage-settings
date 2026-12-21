@@ -121,7 +121,7 @@ class StreamAnchorTest(unittest.TestCase):
                         ],
                     },
                     {"stream": 3, "models": ["moonshotai/kimi-k3.1-pro"]},
-                    {"stream": 4, "models": ["subq/subq-savant-1.4"]},
+                    {"stream": 4, "models": ["z-ai/glm-5.3-flash"]},
                 ],
             },
         )
