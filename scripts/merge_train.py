@@ -22,10 +22,23 @@ main, сам merge) остаются внутри ``scripts/manual_dev_merge.py`
 (default 1 -- прежнее поведение): готовые каналы разных repository
 стартуют одновременно, а в одном repository при лимите 2 второй PR
 встаёт в очередь полосы, пока первый run ещё active. Один и тот же
-PR/head SHA за цикл не диспатчится дважды. Active run без
+PR/head SHA за цикл не диспатчится дважды. Перед POST dispatch'а канал
+дедуплицируется по channel_id: если для него уже есть active run
+(queued/in_progress/...), повторный dispatch не делается -- lane-лимит
+такой случай не ловит (лимит > 1, гонка двух train-прогонов), а второй run
+после успешного merge падает «PR не open». Active run без
 распознаваемого lane (старый workflow без run-name) консервативно
 блокирует ВСЕ lane. Следующий цикл запускается событием завершения
 merger'а или cron-watchdog'ом.
+
+Ограниченный self-retry (GitHub коалесцирует частые schedule-запуски, а
+event у train'а только один -- завершение merger'а): если цикл ничего не
+диспатчил, но есть канал в НЕ терминальном состоянии, train ждёт
+``HARNESS_TRAIN_RETRY_INTERVAL_SECONDS`` (default 120) и переоценивает
+только такие каналы, пока не истечёт ``HARNESS_TRAIN_RETRY_BUDGET_SECONDS``
+(default 900; 0 выключает). Терминальные состояния -- PR merged/закрыт,
+pause и SHA, только что обработанный merger'ом. Любой реальный event
+отменяет ожидание (concurrency cancel-in-progress).
 
 Режимы запуска (workflow ``merge-train.yml``):
 
@@ -203,6 +216,25 @@ DEFAULT_POLL_INTERVAL = 15.0
 LANE_CONCURRENCY_ENV = "HARNESS_MERGER_LANE_CONCURRENCY"
 DEFAULT_LANE_CONCURRENCY = 1
 
+# Ограниченный self-retry цикла train'а. GitHub коалесцирует/задерживает
+# частые schedule-запуски (факт: cron */15 реально отдавался раз в ~5 часов),
+# а event-триггер у train'а только один -- завершение merger'а. После
+# skip-only цикла цепочка засыпает: без active merger'а новых событий нет,
+# и очередь стоит до следующего (непредсказуемого) тика. Поэтому пока есть
+# канал в НЕ терминальном состоянии, train вместо выхода ждёт interval
+# секунд и переоценивает только такие каналы, пока не истечёт budget.
+# Любой реальный event отменяет ожидание (concurrency cancel-in-progress),
+# поэтому ожидание никогда не блокирует очередь: оно лишь продлевает
+# цепочку, когда событий нет. Это не «ещё чаще cron»: расписание не
+# трогается, повтор идёт внутри уже запущенного прогона.
+RETRY_BUDGET_ENV = "HARNESS_TRAIN_RETRY_BUDGET_SECONDS"
+DEFAULT_RETRY_BUDGET_SECONDS = 900.0
+RETRY_INTERVAL_ENV = "HARNESS_TRAIN_RETRY_INTERVAL_SECONDS"
+DEFAULT_RETRY_INTERVAL_SECONDS = 120.0
+# Жёсткий кап раундов: защита от замороженных часов/нулевого sleep в тестах.
+# При штатных budget/interval раундов не больше budget/interval.
+MAX_RETRY_ROUNDS = 100
+
 # Default branch: единственный ref, с которого разрешён ручной
 # workflow_dispatch train'а, и единственный ref для dispatch'а merger'а.
 # Dispatch с любой другой ветки/tag исполняет workflow и скрипт из этого ref'а
@@ -267,6 +299,53 @@ def max_unavailable_retries(env: Mapping[str, str] | None = None) -> int:
             file=sys.stderr,
         )
         return DEFAULT_MAX_UNAVAILABLE_RETRIES
+    return value
+
+
+def retry_budget_seconds(env: Mapping[str, str] | None = None) -> float:
+    """Бюджет ожидания self-retry в секундах (default 900; 0 = выключено).
+
+    Пустое значение -- штатный default. ``0`` выключает повтор: прежнее
+    поведение «один цикл и выход». Мусор и отрицательное число не роняют
+    train: безопасный default + warning в stderr.
+    """
+    source = os.environ if env is None else env
+    raw = str(source.get(RETRY_BUDGET_ENV) or "").strip()
+    if not raw:
+        return DEFAULT_RETRY_BUDGET_SECONDS
+    try:
+        value = float(raw)
+    except ValueError:
+        value = -1.0
+    if value < 0:
+        print(
+            f"merge_train: WARNING {RETRY_BUDGET_ENV}={raw!r} "
+            "некорректен (нужно число >= 0) — используется "
+            f"default {DEFAULT_RETRY_BUDGET_SECONDS:.0f}",
+            file=sys.stderr,
+        )
+        return DEFAULT_RETRY_BUDGET_SECONDS
+    return value
+
+
+def retry_interval_seconds(env: Mapping[str, str] | None = None) -> float:
+    """Пауза между раундами self-retry (default 120 c, должна быть > 0)."""
+    source = os.environ if env is None else env
+    raw = str(source.get(RETRY_INTERVAL_ENV) or "").strip()
+    if not raw:
+        return DEFAULT_RETRY_INTERVAL_SECONDS
+    try:
+        value = float(raw)
+    except ValueError:
+        value = 0.0
+    if value <= 0:
+        print(
+            f"merge_train: WARNING {RETRY_INTERVAL_ENV}={raw!r} "
+            "некорректен (нужно число > 0) — используется "
+            f"default {DEFAULT_RETRY_INTERVAL_SECONDS:.0f}",
+            file=sys.stderr,
+        )
+        return DEFAULT_RETRY_INTERVAL_SECONDS
     return value
 
 
@@ -725,6 +804,53 @@ def parse_run_lane(run: dict[str, Any]) -> str | None:
         if mdm.REPO_RE.fullmatch(lane):
             return lane
     return None
+
+
+def parse_run_channel(run: dict[str, Any]) -> str | None:
+    """channel_id из run-name ``manual-dev-merge <lane> <channel_id> <sha>``.
+
+    Тот же строгий формат, что у ``parse_run_lane``: префикс и канонический
+    owner/repo вторым токеном. channel_id -- третий токен. None, если
+    run-name не в этом формате (старый run без channel_id): такой run нельзя
+    приписать каналу, и дедуп по каналу его не учитывает.
+    """
+    for key in ("display_title", "name"):
+        title = str(run.get(key) or "").strip()
+        if not title:
+            continue
+        tokens = title.split()
+        if len(tokens) < 3 or tokens[0] != MERGER_RUN_NAME_PREFIX:
+            continue
+        if not mdm.REPO_RE.fullmatch(tokens[1]):
+            continue
+        channel_id = tokens[2]
+        if channel_id:
+            return channel_id
+    return None
+
+
+def channel_occupancy(
+    runs: list[dict[str, Any]],
+) -> dict[str, tuple[int, ...]]:
+    """channel_id -> id активных merger runs этого канала.
+
+    Дедуп по каналу, а не по lane: lane-лимит не мешает двум dispatch'ам
+    одного channel_id (лимит > 1, гонка двух train-прогонов, задержка runs
+    API). Повторный run для уже active канала бесполезен: merger всё равно
+    увидит тот же PR, а после успешного merge второй run падает «PR не open».
+    """
+    active: dict[str, list[int]] = {}
+    for run in runs:
+        if str(run.get("status") or "") not in ACTIVE_STATUSES:
+            continue
+        channel_id = parse_run_channel(run)
+        if channel_id is None:
+            continue
+        run_id = _run_int_id(run)
+        active.setdefault(channel_id, []).append(run_id)
+    return {
+        channel_id: tuple(run_ids) for channel_id, run_ids in active.items()
+    }
 
 
 @dataclass(frozen=True)
@@ -1417,6 +1543,10 @@ class Decision:
     dispatch_ref: str = ""
     policy_ref: str = ""
     producer: ProducerState | None = None
+    # Терминальное состояние: повтор цикла ничего не изменит (PR merged/
+    # закрыт, pause, SHA только что обработан merger'ом). Не терминальные
+    # решения включают ограниченный self-retry train'а (см. run_train).
+    terminal: bool = False
 
     @property
     def dispatch(self) -> bool:
@@ -1459,6 +1589,7 @@ def _skip(
     head_sha: str = "",
     *,
     producer: ProducerState | None = None,
+    terminal: bool = False,
 ) -> Decision:
     return Decision(
         channel_id=policy.channel_id,
@@ -1468,6 +1599,7 @@ def _skip(
         pr=policy.pr,
         head_sha=head_sha,
         producer=producer,
+        terminal=terminal,
     )
 
 
@@ -1492,18 +1624,23 @@ def evaluate_channel(
     except (mdm.ManualDevMergeError, GitHubError) as exc:
         return _skip(policy, f"PR недоступен: {exc}")
     if pr.get("merged") or pr.get("merged_at"):
-        return _skip(policy, "PR уже merged")
+        return _skip(policy, "PR уже merged", terminal=True)
     state = str(pr.get("state") or "")
     if state != "open":
-        return _skip(policy, f"PR не open (state={state or 'missing'})")
+        return _skip(
+            policy, f"PR не open (state={state or 'missing'})", terminal=True
+        )
     head_sha = str((pr.get("head") or {}).get("sha") or "")
     if not mdm.SHA_RE.fullmatch(head_sha):
-        return _skip(policy, "у PR нет exact 40-символьного head SHA")
+        return _skip(
+            policy, "у PR нет exact 40-символьного head SHA", terminal=True
+        )
     if exclude_head_sha and head_sha == exclude_head_sha:
         return _skip(
             policy,
             f"workflow_run event: SHA {head_sha[:12]} только что обработан merger'ом",
             head_sha,
+            terminal=True,
         )
 
     try:
@@ -1522,7 +1659,12 @@ def evaluate_channel(
             )
         except mdm.PauseUnknownError as exc:
             if not allow_unverified_pause:
-                return _skip(policy, f"pause state неизвестен: {exc}", head_sha)
+                return _skip(
+                    policy,
+                    f"pause state неизвестен: {exc}",
+                    head_sha,
+                    terminal=True,
+                )
             # Train -- планировщик, не гейт: target-переменную не может прочитать
             # ни GITHUB_TOKEN, ни App-токен с ограниченными permissions (403).
             # Единственная точка с нужным токеном -- сам merger, и он проверяет
@@ -1535,9 +1677,19 @@ def evaluate_channel(
             )
             paused, pause_source = False, "unverified (merger re-checks)"
         except mdm.ManualDevMergeError as exc:
-            return _skip(policy, f"pause state неизвестен: {exc}", head_sha)
+            return _skip(
+                policy,
+                f"pause state неизвестен: {exc}",
+                head_sha,
+                terminal=True,
+            )
         if paused:
-            return _skip(policy, f"HARNESS_PAUSED=true ({pause_source})", head_sha)
+            return _skip(
+                policy,
+                f"HARNESS_PAUSED=true ({pause_source})",
+                head_sha,
+                terminal=True,
+            )
 
     try:
         entries = mdm.get_pr_files(gh_read, policy, pr)
@@ -1788,7 +1940,7 @@ def dispatch_merger(
     *,
     lane_limit: int = DEFAULT_LANE_CONCURRENCY,
 ) -> dict[str, Any]:
-    """Ровно один workflow_dispatch; перед ним повторно проверяется lane.
+    """Ровно один workflow_dispatch; перед ним повторно проверяются lane и канал.
 
     ``gh`` -- App-клиент (единственный POST), ``gh_read`` -- GITHUB_TOKEN для
     чтения runs. Возвращает ``previous_run_ids`` для ``--wait``: это run'ы,
@@ -1799,6 +1951,11 @@ def dispatch_merger(
     распознаваемого lane по-прежнему блокирует все. ``lane_limit`` --
     декларированный лимит одновременных dispatch'ей полосы (default 1):
     при 2 один active run в lane не отменяет второй dispatch на ДРУГОЙ PR.
+
+    Дедуп по channel_id: если для этого канала уже есть active
+    (queued/in_progress/...) run merger'а, dispatch не делается -- даже при
+    свободной ёмкости lane. Проверка идёт по тому же runs-снимку
+    непосредственно перед POST, чтобы окно гонки было минимальным.
     """
     lane = str(decision.repository or "").strip()
     if not lane:
@@ -1816,6 +1973,16 @@ def dispatch_merger(
             "busy": True,
             "reason": lane_busy_reason(lane, occupancy) + " — dispatch отменён",
         }
+    channel_run_ids = channel_occupancy(runs).get(decision.channel_id, ())
+    if channel_run_ids:
+        reason = (
+            f"перед dispatch: канал {decision.channel_id} уже имеет active "
+            "merger run(s) "
+            + ", ".join(str(run_id) for run_id in channel_run_ids)
+            + " — dispatch отменён"
+        )
+        print(f"merge_train: {reason}", file=sys.stderr)
+        return {"dispatched": False, "busy": True, "reason": reason}
     previous_run_ids = sorted(
         _run_int_id(run) for run in runs if _run_int_id(run) > 0
     )
@@ -2173,13 +2340,13 @@ def run_train(
         # нельзя, поэтому wait-режим остаётся строго одним dispatch'ем.
         dispatch_limit = min(dispatch_limit, 1)
     protection_cache: dict[tuple[str, str], tuple[str, ...] | None] = {}
-    decisions: list[Decision] = []
     # GITHUB_TOKEN привязан к repository этого job'а: чужой repository может
     # ответить 403/404. Это не повод валить весь train -- канал пропускается
     # с явной причиной в плане, остальные каналы продолжают обрабатываться.
     # Прочие ошибки (сеть, 5xx) по-прежнему фатальны.
     unreadable: dict[str, str] = {}
-    for channel_id in channel_ids:
+
+    def evaluate(channel_id: str) -> Decision | None:
         try:
             decision = evaluate_channel(
                 gh_read,
@@ -2205,38 +2372,100 @@ def run_train(
                 f"канал {channel_id} пропущен ({reason})",
                 file=sys.stderr,
             )
-            continue
-        decisions.append(decision)
+            return None
+        unreadable.pop(channel_id, None)
+        return decision
 
-    # Snap -- только порядок готовых кандидатов (перестановка). Все жёсткие
-    # гейты ниже применяются к его порядку независимо, поэтому Snap не может
-    # ни добавить dispatch, ни обойти лимиты lane/dispatch и дедуп PR/head.
-    ready = [decision for decision in decisions if decision.dispatches]
-    ordered_ready, plan["snap"] = snap_prioritize(
-        ready, channels, lane_capacity
-    )
+    decisions_by_id: dict[str, Decision] = {}
+    for channel_id in channel_ids:
+        decision = evaluate(channel_id)
+        if decision is not None:
+            decisions_by_id[channel_id] = decision
+    decisions = [
+        decisions_by_id[cid] for cid in channel_ids if cid in decisions_by_id
+    ]
 
-    selected: list[Decision] = []
-    selected_lane_counts: dict[str, int] = {}
-    selected_prs: set[tuple[str, str]] = set()
-    selected_heads: set[tuple[str, str]] = set()
-    for decision in ordered_ready:
-        if len(selected) >= dispatch_limit:
+    retry_budget = retry_budget_seconds()
+    retry_interval = retry_interval_seconds()
+    deadline = clock() + retry_budget
+    retry_rounds = 0
+    pending: list[str] = []
+    while True:
+        # Snap -- только порядок готовых кандидатов (перестановка). Все жёсткие
+        # гейты ниже применяются к его порядку независимо, поэтому Snap не
+        # может ни добавить dispatch, ни обойти лимиты lane/dispatch и дедуп
+        # PR/head.
+        ready = [decision for decision in decisions if decision.dispatches]
+        ordered_ready, plan["snap"] = snap_prioritize(
+            ready, channels, lane_capacity
+        )
+
+        selected: list[Decision] = []
+        selected_lane_counts: dict[str, int] = {}
+        selected_prs: set[tuple[str, str]] = set()
+        selected_heads: set[tuple[str, str]] = set()
+        for decision in ordered_ready:
+            if len(selected) >= dispatch_limit:
+                break
+            # Лимит полосы: active runs + уже выбранные в этом цикле. При лимите
+            # 2 второй dispatch в ту же lane допустим, но только на ДРУГОЙ
+            # PR/head: exact-SHA гейт и последовательность внутри PR
+            # сохраняются.
+            lane = decision.repository.casefold()
+            if selected_lane_counts.get(lane, 0) >= lane_capacity.get(lane, 0):
+                continue
+            if (lane, str(decision.pr)) in selected_prs:
+                continue
+            if (lane, decision.head_sha) in selected_heads:
+                continue
+            selected.append(decision)
+            selected_lane_counts[lane] = selected_lane_counts.get(lane, 0) + 1
+            selected_prs.add((lane, str(decision.pr)))
+            selected_heads.add((lane, decision.head_sha))
+
+        # Ограниченный self-retry: цикл ничего не диспатчил, но есть канал в
+        # не терминальном состоянии -- он может измениться без события,
+        # которое увидел бы train (новый push, завершение check'ов/review в
+        # ЧУЖОМ репозитории). Ждём interval и переоцениваем только такие
+        # каналы, пока не истечёт budget. Реальный event отменяет этот прогон
+        # (concurrency cancel-in-progress), поэтому ожидание не блокирует
+        # очередь.
+        pending = [d.channel_id for d in decisions if not d.terminal]
+        remaining = deadline - clock()
+        if (
+            selected
+            or mode != "apply"
+            or not pending
+            or remaining <= 0
+            or retry_rounds >= MAX_RETRY_ROUNDS
+        ):
             break
-        # Лимит полосы: active runs + уже выбранные в этом цикле. При лимите
-        # 2 второй dispatch в ту же lane допустим, но только на ДРУГОЙ
-        # PR/head: exact-SHA гейт и последовательность внутри PR сохраняются.
-        lane = decision.repository.casefold()
-        if selected_lane_counts.get(lane, 0) >= lane_capacity.get(lane, 0):
-            continue
-        if (lane, str(decision.pr)) in selected_prs:
-            continue
-        if (lane, decision.head_sha) in selected_heads:
-            continue
-        selected.append(decision)
-        selected_lane_counts[lane] = selected_lane_counts.get(lane, 0) + 1
-        selected_prs.add((lane, str(decision.pr)))
-        selected_heads.add((lane, decision.head_sha))
+        retry_rounds += 1
+        delay = min(retry_interval, remaining)
+        print(
+            "merge_train: цикл без dispatch; повтор через "
+            f"{delay:.0f}s (раунд {retry_rounds}); каналы: "
+            f"{', '.join(pending)}",
+            file=sys.stderr,
+        )
+        sleep(delay)
+        for channel_id in pending:
+            decision = evaluate(channel_id)
+            if decision is None:
+                decisions_by_id.pop(channel_id, None)
+            else:
+                decisions_by_id[channel_id] = decision
+        decisions = [
+            decisions_by_id[cid]
+            for cid in channel_ids
+            if cid in decisions_by_id
+        ]
+    plan["retry"] = {
+        "attempts": retry_rounds,
+        "pending": pending,
+        "budget_seconds": retry_budget,
+        "interval_seconds": retry_interval,
+    }
     plan["unreadable"] = unreadable
     plan["decisions"] = [decision.as_dict() for decision in decisions]
     plan["ready"] = [

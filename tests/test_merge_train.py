@@ -338,6 +338,10 @@ class MergeTrainTestCase(unittest.TestCase):
                 "GITHUB_REF": "refs/heads/main",
                 mt.LANE_CONCURRENCY_ENV: "",
                 mt.UNAVAILABLE_RETRIES_ENV: "",
+                # Self-retry по умолчанию выключен: тесты одного цикла не
+                # должны ждать/повторять. Retry-тесты включают его сами.
+                mt.RETRY_BUDGET_ENV: "0",
+                mt.RETRY_INTERVAL_ENV: "",
             },
         )
         patcher.start()
@@ -531,11 +535,18 @@ class MergeTrainTestCase(unittest.TestCase):
         ]
 
     def run_cli(
-        self, argv: list[str], *, protection: bool = True
+        self,
+        argv: list[str],
+        *,
+        protection: bool = True,
+        clock=None,
+        sleep=None,
     ) -> tuple[int, str, str]:
         stdout = io.StringIO()
         stderr = io.StringIO()
-        kwargs = {}
+        kwargs = {"sleep": sleep if sleep is not None else (lambda _seconds: None)}
+        if clock is not None:
+            kwargs["clock"] = clock
         if protection:
             kwargs["protection_gh"] = self.protector
         with redirect_stdout(stdout), redirect_stderr(stderr):
@@ -543,7 +554,6 @@ class MergeTrainTestCase(unittest.TestCase):
                 argv,
                 gh=self.app,
                 gh_read=self.reader,
-                sleep=lambda _seconds: None,
                 **kwargs,
             )
         return code, stdout.getvalue(), stderr.getvalue()
@@ -959,8 +969,8 @@ class DispatchTest(MergeTrainTestCase):
 class LaneParsingTest(unittest.TestCase):
     REPO = "free-autonomy-harness/fah-shell"
 
-    def title(self, lane: str = REPO) -> str:
-        return f"manual-dev-merge {lane} fah-shell-1 {HEAD_SHA}"
+    def title(self, lane: str = REPO, channel: str = "fah-shell-1") -> str:
+        return f"manual-dev-merge {lane} {channel} {HEAD_SHA}"
 
     def test_run_name_is_read_from_display_title(self) -> None:
         self.assertEqual(
@@ -1037,6 +1047,50 @@ class LaneParsingTest(unittest.TestCase):
         self.assertEqual(occupancy.remaining(self.REPO, 2), 0)
         self.assertEqual(occupancy.remaining(self.REPO, 3), 1)
 
+    def test_run_channel_is_read_from_display_title(self) -> None:
+        self.assertEqual(
+            mt.parse_run_channel({"display_title": self.title()}), "fah-shell-1"
+        )
+
+    def test_run_channel_falls_back_to_name(self) -> None:
+        self.assertEqual(
+            mt.parse_run_channel({"name": self.title()}), "fah-shell-1"
+        )
+
+    def test_unrecognized_titles_have_no_channel(self) -> None:
+        for run in (
+            {},
+            {"name": "manage / manual-dev-merge"},
+            {"display_title": "manual-dev-merge"},
+            {"display_title": f"manual-dev-merge {self.REPO}"},
+            {"display_title": f"manual-dev-merge not-a-lane fah-shell-1 {HEAD_SHA}"},
+            {"display_title": "Merge pull request #1 from owner/branch"},
+        ):
+            with self.subTest(run=run):
+                self.assertIsNone(mt.parse_run_channel(run))
+
+    def test_channel_occupancy_maps_only_active_runs(self) -> None:
+        runs = [
+            {"id": 1, "status": "in_progress", "display_title": self.title()},
+            {"id": 2, "status": "queued", "display_title": self.title()},
+            {
+                "id": 3,
+                "status": "completed",
+                "conclusion": "success",
+                "display_title": self.title(),
+            },
+            {
+                "id": 4,
+                "status": "waiting",
+                "display_title": self.title(channel="fah-docs-2"),
+            },
+            {"id": 5, "status": "in_progress", "name": "manage / manual-dev-merge"},
+        ]
+        self.assertEqual(
+            mt.channel_occupancy(runs),
+            {"fah-shell-1": (1, 2), "fah-docs-2": (4,)},
+        )
+
 
 # ------------------------------------------------- lane concurrency config
 class LaneConcurrencyConfigTest(unittest.TestCase):
@@ -1102,6 +1156,47 @@ class UnavailableRetriesConfigTest(unittest.TestCase):
                 self.assertEqual(value, mt.DEFAULT_MAX_UNAVAILABLE_RETRIES)
                 self.assertIn("WARNING", stderr.getvalue())
                 self.assertIn(mt.UNAVAILABLE_RETRIES_ENV, stderr.getvalue())
+
+
+# ------------------------------------------------------- self-retry config
+class RetryConfigTest(unittest.TestCase):
+    def test_unset_or_empty_means_default(self) -> None:
+        self.assertEqual(mt.retry_budget_seconds({}), 900.0)
+        self.assertEqual(mt.retry_budget_seconds({mt.RETRY_BUDGET_ENV: ""}), 900.0)
+        self.assertEqual(mt.retry_interval_seconds({}), 120.0)
+        self.assertEqual(
+            mt.retry_interval_seconds({mt.RETRY_INTERVAL_ENV: "  "}), 120.0
+        )
+
+    def test_non_negative_budget_is_used(self) -> None:
+        self.assertEqual(
+            mt.retry_budget_seconds({mt.RETRY_BUDGET_ENV: "300"}), 300.0
+        )
+        # 0 -- self-retry выключен, тоже валидная политика.
+        self.assertEqual(
+            mt.retry_budget_seconds({mt.RETRY_BUDGET_ENV: " 0 "}), 0.0
+        )
+        self.assertEqual(
+            mt.retry_interval_seconds({mt.RETRY_INTERVAL_ENV: "45"}), 45.0
+        )
+
+    def test_invalid_values_fall_back_to_default_with_warning(self) -> None:
+        for raw in ("garbage", "-1"):
+            with self.subTest(raw=raw):
+                stderr = io.StringIO()
+                with redirect_stderr(stderr):
+                    value = mt.retry_budget_seconds({mt.RETRY_BUDGET_ENV: raw})
+                self.assertEqual(value, mt.DEFAULT_RETRY_BUDGET_SECONDS)
+                self.assertIn("WARNING", stderr.getvalue())
+                self.assertIn(mt.RETRY_BUDGET_ENV, stderr.getvalue())
+        for raw in ("garbage", "0", "-5"):
+            with self.subTest(raw=raw):
+                stderr = io.StringIO()
+                with redirect_stderr(stderr):
+                    value = mt.retry_interval_seconds({mt.RETRY_INTERVAL_ENV: raw})
+                self.assertEqual(value, mt.DEFAULT_RETRY_INTERVAL_SECONDS)
+                self.assertIn("WARNING", stderr.getvalue())
+                self.assertIn(mt.RETRY_INTERVAL_ENV, stderr.getvalue())
 
 
 # ----------------------------------------------------------- runs listing
@@ -1428,7 +1523,8 @@ class LaneConcurrencyTest(MergeTrainTestCase):
             "id": run_id,
             "status": "in_progress",
             "conclusion": None,
-            "display_title": f"manual-dev-merge {self.REPO} first {HEAD_SHA}",
+            # Канал не из manifest: проверяется ёмкость lane, а не дедуп канала.
+            "display_title": f"manual-dev-merge {self.REPO} other {HEAD_SHA}",
         }
 
     def test_env_two_dispatches_two_prs_of_one_repo(self) -> None:
@@ -1860,17 +1956,22 @@ class DispatchPrecheckLaneTest(MergeTrainTestCase):
         self.assertTrue(result["busy"])
         self.assertEqual(self.app.posts, [])
 
-    def active_run(self, run_id: int) -> dict:
+    def active_run(
+        self, run_id: int, *, channel_id: str = "shell", status: str = "in_progress"
+    ) -> dict:
         return {
             "id": run_id,
-            "status": "in_progress",
+            "status": status,
             "conclusion": None,
-            "display_title": f"manual-dev-merge {self.LANE} shell {HEAD_SHA}",
+            "display_title": (
+                f"manual-dev-merge {self.LANE} {channel_id} {HEAD_SHA}"
+            ),
         }
 
     def test_one_active_run_allows_second_dispatch_at_limit_two(self) -> None:
-        # Лимит 2: один active run в полосе не отменяет dispatch другого PR.
-        self.set_runs([self.active_run(55)])
+        # Лимит 2: один active run в полосе не отменяет dispatch другого PR
+        # (другого канала).
+        self.set_runs([self.active_run(55, channel_id="other")])
         result = mt.dispatch_merger(
             self.app,
             self.reader,
@@ -1925,6 +2026,103 @@ class DispatchPrecheckLaneTest(MergeTrainTestCase):
         self.assertTrue(result["busy"])
         self.assertIn("неполон", result["reason"])
         self.assertEqual(self.app.posts, [])
+
+
+class DispatchPrecheckChannelTest(MergeTrainTestCase):
+    """Дедуп dispatch'а по channel_id: один канал -- один active run."""
+
+    LANE = "free-autonomy-harness/fah-shell"
+    CHANNEL = "shell"
+
+    def decision(self) -> mt.Decision:
+        return mt.Decision(
+            channel_id=self.CHANNEL,
+            action="dispatch_merger",
+            reason="test",
+            repository=self.LANE,
+            pr=1,
+            head_sha=HEAD_SHA,
+            dispatch_ref="main",
+        )
+
+    def merger_run(
+        self,
+        run_id: int,
+        *,
+        status: str = "in_progress",
+        channel_id: str = CHANNEL,
+    ) -> dict:
+        return {
+            "id": run_id,
+            "status": status,
+            "conclusion": None,
+            "display_title": (
+                f"manual-dev-merge {self.LANE} {channel_id} {HEAD_SHA}"
+            ),
+        }
+
+    def dispatch(self, *, lane_limit: int = 1) -> dict:
+        return mt.dispatch_merger(
+            self.app,
+            self.reader,
+            MANAGE_REPO,
+            self.decision(),
+            lane_limit=lane_limit,
+        )
+
+    def test_same_channel_active_run_blocks_even_with_free_lane_capacity(
+        self,
+    ) -> None:
+        # Lane-лимит 2 не должен разрешать второй run ТОГО ЖЕ канала: иначе
+        # после успешного merge второй run падает «PR не open».
+        self.set_runs([self.merger_run(55)])
+        result = self.dispatch(lane_limit=2)
+        self.assertFalse(result["dispatched"])
+        self.assertTrue(result["busy"])
+        self.assertIn(self.CHANNEL, result["reason"])
+        self.assertIn("55", result["reason"])
+        self.assertEqual(self.app.posts, [])
+
+    def test_other_channel_in_same_lane_still_dispatches_at_limit_two(
+        self,
+    ) -> None:
+        self.set_runs([self.merger_run(55, channel_id="docs")])
+        result = self.dispatch(lane_limit=2)
+        self.assertTrue(result["dispatched"])
+        self.assertEqual(len(self.app.posts), 1)
+
+    def test_all_active_statuses_block_same_channel(self) -> None:
+        for status in ("queued", "in_progress", "pending", "waiting"):
+            with self.subTest(status=status):
+                self.set_runs([self.merger_run(55, status=status)])
+                result = self.dispatch()
+                self.assertFalse(result["dispatched"])
+                self.assertTrue(result["busy"])
+                self.assertEqual(self.app.posts, [])
+
+    def test_completed_run_for_same_channel_allows_dispatch_again(self) -> None:
+        self.set_runs([self.merger_run(55, status="completed")])
+        result = self.dispatch()
+        self.assertTrue(result["dispatched"])
+        self.assertEqual(len(self.app.posts), 1)
+
+    def test_two_consecutive_calls_dispatch_once(self) -> None:
+        # После первого POST runs API уже показывает новый queued run:
+        # второй вызов того же канала не диспатчит.
+        runs: list[dict] = []
+
+        def after_post() -> None:
+            if not runs:
+                runs.append(self.merger_run(100, status="queued"))
+
+        self.app.post_hook = after_post
+        self.set_runs(runs)
+        first = self.dispatch()
+        second = self.dispatch()
+        self.assertTrue(first["dispatched"])
+        self.assertFalse(second["dispatched"])
+        self.assertTrue(second["busy"])
+        self.assertEqual(len(self.app.posts), 1)
 
 
 # -------------------------------------------------------- dispatch exit code
@@ -3272,6 +3470,146 @@ class WaitTest(MergeTrainTestCase):
         self.assertTrue(result.get("timeout"))
 
 
+# ------------------------------------------------------------- self-retry
+class FakeClock:
+    """Часы, которые двигает только sleep: детерминизм retry-цикла."""
+
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    def __call__(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.now += seconds
+
+
+class RetryTest(MergeTrainTestCase):
+    def setUp(self) -> None:
+        super().setUp()
+        patcher = mock.patch.dict(
+            os.environ,
+            {
+                mt.RETRY_BUDGET_ENV: "600",
+                mt.RETRY_INTERVAL_ENV: "60",
+            },
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def dynamic_review(
+        self, policy: mdm.ChannelPolicy, *, ready_after: int
+    ) -> dict:
+        """meta-review: pending на первых ready_after запросах, потом success."""
+        calls = {"review": 0}
+
+        def handler(path: str) -> dict:
+            query = parse_qs(urlparse(path).query)
+            name = (query.get("check_name") or [""])[0]
+            if name == "meta-review":
+                calls["review"] += 1
+                if calls["review"] <= ready_after:
+                    return {
+                        "check_runs": [
+                            review_run(status="in_progress", conclusion="")
+                        ]
+                    }
+                return {"check_runs": [success_run()]}
+            return {"check_runs": [native_run(name=name)]}
+
+        self.reader.on_get(
+            f"/repos/{policy.repository}/commits/{HEAD_SHA}/check-runs", handler
+        )
+        return calls
+
+    def test_skip_only_cycle_retries_and_dispatches_when_ready(self) -> None:
+        # Skip-only цикл (meta-review ещё идёт) не засыпает: train ждёт и
+        # переоценивает канал, а когда review успешен -- диспатчит merger.
+        policy = channel("aaa")
+        self.setup_channel(policy)
+        calls = self.dynamic_review(policy, ready_after=1)
+        manifest = self.write_manifest(policy)
+        clock = FakeClock()
+        code, stdout, stderr = self.run_cli(
+            self.base_argv(manifest) + ["--apply"],
+            clock=clock,
+            sleep=clock.sleep,
+        )
+        self.assertEqual(code, 0, stderr)
+        plan = json.loads(stdout)
+        self.assertEqual(plan["retry"]["attempts"], 1)
+        self.assertEqual(plan["retry"]["pending"], ["aaa"])
+        self.assertEqual(len(self.app.posts), 1)
+        self.assertIn("manual-dev-merge.yml/dispatches", self.app.posts[0][0])
+        self.assertEqual(calls["review"], 2)
+
+    def test_skip_only_retry_is_bounded_by_budget(self) -> None:
+        # meta-review всегда pending: повторяется ровно budget/interval
+        # раундов и выходит, а не крутится бесконечно.
+        policy = channel("aaa")
+        self.setup_channel(policy)
+        self.dynamic_review(policy, ready_after=10**6)
+        manifest = self.write_manifest(policy)
+        clock = FakeClock()
+        code, stdout, stderr = self.run_cli(
+            self.base_argv(manifest) + ["--apply"],
+            clock=clock,
+            sleep=clock.sleep,
+        )
+        self.assertEqual(code, 0, stderr)
+        plan = json.loads(stdout)
+        self.assertEqual(plan["retry"]["attempts"], 10)
+        self.assertEqual(clock.now, 600.0)
+        self.assertEqual(self.app.posts, [])
+
+    def test_terminal_skip_does_not_retry(self) -> None:
+        policy = channel("aaa")
+        self.setup_channel(policy, merged=True)
+        manifest = self.write_manifest(policy)
+        clock = FakeClock()
+        code, stdout, _ = self.run_cli(
+            self.base_argv(manifest) + ["--apply"],
+            clock=clock,
+            sleep=clock.sleep,
+        )
+        self.assertEqual(code, 0)
+        plan = json.loads(stdout)
+        self.assertEqual(plan["retry"]["attempts"], 0)
+        self.assertEqual(plan["retry"]["pending"], [])
+        self.assertEqual(clock.now, 0.0)
+
+    def test_dry_run_does_not_retry(self) -> None:
+        policy = channel("aaa")
+        self.setup_channel(policy)
+        self.dynamic_review(policy, ready_after=1)
+        manifest = self.write_manifest(policy)
+        clock = FakeClock()
+        code, stdout, _ = self.run_cli(
+            self.base_argv(manifest) + ["--dry-run"],
+            clock=clock,
+            sleep=clock.sleep,
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(stdout)["retry"]["attempts"], 0)
+        self.assertEqual(clock.now, 0.0)
+
+    def test_budget_zero_disables_retry(self) -> None:
+        with mock.patch.dict(os.environ, {mt.RETRY_BUDGET_ENV: "0"}):
+            policy = channel("aaa")
+            self.setup_channel(policy)
+            self.dynamic_review(policy, ready_after=1)
+            manifest = self.write_manifest(policy)
+            clock = FakeClock()
+            code, stdout, _ = self.run_cli(
+                self.base_argv(manifest) + ["--apply"],
+                clock=clock,
+                sleep=clock.sleep,
+            )
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(stdout)["retry"]["attempts"], 0)
+        self.assertEqual(clock.now, 0.0)
+
+
 # -------------------------------------------------------------------- yaml
 class WorkflowTest(unittest.TestCase):
     def setUp(self) -> None:
@@ -3399,6 +3737,23 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(
             env["HARNESS_MERGER_LANE_CONCURRENCY"],
             "${{ vars.HARNESS_MERGER_LANE_CONCURRENCY }}",
+        )
+
+    def test_retry_knobs_are_passed_from_repository_variables(self) -> None:
+        # Self-retry skip-only цикла -- тоже декларативная настройка repository
+        # variables: пусто -> default'ы scripts/merge_train.py (900/120 c).
+        steps = {
+            str(step.get("name") or ""): step
+            for step in self.doc["jobs"]["train"]["steps"]
+        }
+        env = steps["Run merge train"]["env"]
+        self.assertEqual(
+            env["HARNESS_TRAIN_RETRY_BUDGET_SECONDS"],
+            "${{ vars.HARNESS_TRAIN_RETRY_BUDGET_SECONDS }}",
+        )
+        self.assertEqual(
+            env["HARNESS_TRAIN_RETRY_INTERVAL_SECONDS"],
+            "${{ vars.HARNESS_TRAIN_RETRY_INTERVAL_SECONDS }}",
         )
 
 

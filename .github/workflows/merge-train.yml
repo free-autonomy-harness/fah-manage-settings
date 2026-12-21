@@ -18,6 +18,12 @@ name: manage / merge-train
 #   * workflow_dispatch -- ручной запуск: dry_run=true по умолчанию, реальный
 #     dispatch только при явном dry_run=false.
 #
+# Cron-WATCHDOG ненадёжен: GitHub коалесцирует/задерживает частые
+# schedule-запуски (факт: */15 реально отдавался раз в ~5 часов). Поэтому
+# scripts/merge_train.py после skip-only цикла делает ОГРАНИЧЕННЫЙ self-retry
+# внутри того же прогона (ждёт и переоценивает не терминальные каналы, пока
+# не истечёт бюджет). Расписание при этом не учащается.
+#
 # Одна concurrency group с cancel-in-progress: event-запуск не пересекается
 # с cron-запуском. Один цикл train'а сам раскладывает dispatch'и по всем
 # свободным lane merger'а, поэтому параллельные train-прогоны не нужны.
@@ -162,6 +168,11 @@ jobs:
           # variable, пусто -> default 2. Считается unavailable-streak после
           # последнего success; свежий success сбрасывает, cached reject нет.
           HARNESS_MAX_UNAVAILABLE_RETRIES: ${{ vars.HARNESS_MAX_UNAVAILABLE_RETRIES }}
+          # Ограниченный self-retry skip-only цикла (см. шапку workflow):
+          # бюджет ожидания и пауза между раундами, секунды. Пусто ->
+          # default'ы scripts/merge_train.py (900/120); 0 -> выключено.
+          HARNESS_TRAIN_RETRY_BUDGET_SECONDS: ${{ vars.HARNESS_TRAIN_RETRY_BUDGET_SECONDS }}
+          HARNESS_TRAIN_RETRY_INTERVAL_SECONDS: ${{ vars.HARNESS_TRAIN_RETRY_INTERVAL_SECONDS }}
           APP_SLUG: ${{ steps.app.outputs.app-slug }}
           REVIEWER_APP_ID: ${{ secrets.REVIEWER_APP_ID }}
           MANAGE_APP_ID: ${{ secrets.MANAGE_APP_ID }}
