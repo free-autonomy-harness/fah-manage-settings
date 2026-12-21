@@ -9022,3 +9022,19 @@ channels:
       - scripts/issues_cleanup.py
       - tests/test_deps.py
       - tests/test_issues_cleanup.py
+
+  fah-manage-settings-151:
+    # verified live at dispatch; merger re-checks exact head
+    # native test enforced live by the merger, no audit SHA claimed (self channel)
+    # added 2026-12-21 for free-autonomy-harness/fah-manage-settings#151
+    enabled: true
+    repository: free-autonomy-harness/fah-manage-settings
+    base_ref: main
+    head_ref: policy/wave-2026-12-21c
+    pr: 151
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - manual-dev-channels.yml
+      - tests/test_manual_dev_merge.py
