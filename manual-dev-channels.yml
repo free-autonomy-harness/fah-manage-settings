@@ -8612,3 +8612,79 @@ channels:
     allowed_paths:
       - manual-dev-channels.yml
       - tests/test_manual_dev_merge.py
+
+  fah-manage-settings-149:
+    # Verified head 26c87c72846cb25ed9e534465d4472ebc4172380; native test=success,channel-policy=success
+    # mergeable_state=clean; added 2026-12-21 for free-autonomy-harness/fah-manage-settings#149
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-manage-settings
+    base_ref: main
+    head_ref: fix/merge-train-schedule-coalescing
+    pr: 149
+    native_checks: [test, channel-policy]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - .github/workflows/merge-train.yml
+      - scripts/merge_train.py
+      - tests/test_merge_train.py
+
+  core-385b:
+    # Verified head 3b88c7cfea1c51a55575c8b4c20703994ac19e8d; native test=success
+    # mergeable_state=blocked; suffix record for free-autonomy-harness/fah-core#385
+    # (core-385 keeps the main 4-path set; this record matches the live 6-path Files API)
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-core
+    base_ref: main
+    head_ref: feat/merge-failure-dispatch
+    pr: 385
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - .github/workflows/dispatch.yml
+      - scripts/dispatch.py
+      - tests/test_dispatch_merge_failure.py
+      - tests/test_dispatch_review_fix.py
+      - tests/test_dispatch_slots.py
+      - tests/test_workflow_ref_guards.py
+
+  fah-console-46b:
+    # Verified head c82fee4daea695adc583fcd448dc0ebc5a7668c1; native test=success;
+    # mergeable=true, mergeable_state=clean; suffix record for free-autonomy-harness/fah-console#46
+    # (fah-console-46 keeps the main 4-path set; this record matches the live 7-path Files API)
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-console
+    base_ref: main
+    head_ref: c6-runs-operator-e2e
+    pr: 46
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - app.runs.browser.e2e.ts
+      - src/access.fuzz.test.ts
+      - src/access.ts
+      - src/components/RunsSection.tsx
+      - src/runs.fuzz.test.ts
+      - src/runs.test.ts
+      - src/runs.ts
+
+  fah-manage-settings-150:
+    # verified live at dispatch; merger re-checks exact head
+    # native test enforced live by the merger, no audit SHA claimed (self channel)
+    # added 2026-12-21 for free-autonomy-harness/fah-manage-settings#150
+    enabled: true
+    repository: free-autonomy-harness/fah-manage-settings
+    base_ref: main
+    head_ref: policy/wave-2026-12-21b
+    pr: 150
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - manual-dev-channels.yml
+      - tests/test_manual_dev_merge.py
