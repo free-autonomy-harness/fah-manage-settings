@@ -893,12 +893,32 @@ class ManifestTest(unittest.TestCase):
                 "core-385b",
                 "fah-console-46b",
                 "fah-manage-settings-150",
+                "fah-shell-48",
+                "fah-shell-49",
+                "fah-shell-50",
+                "fah-shell-51",
+                "fah-shell-52",
+                "fah-connection-18",
+                "fah-connection-19",
+                "fah-connection-20",
+                "fah-docs-37",
+                "fah-work-88",
+                "fah-work-89",
+                "fah-work-90",
+                "fah-work-91",
+                "fah-work-92",
+                "fah-work-93",
+                "fah-work-94",
+                "fah-work-95",
+                "core-389",
+                "core-390",
+                "core-391",
             },
         )
 
     def test_required_channels_and_frozen_policy_are_exact(self) -> None:
-        self.assertEqual(len(POLICIES), 484)
-        self.assertEqual(sum(1 for policy in POLICIES.values() if policy.enabled), 210)
+        self.assertEqual(len(POLICIES), 504)
+        self.assertEqual(sum(1 for policy in POLICIES.values() if policy.enabled), 230)
         self.assertEqual(
             set(POLICIES),
             {
@@ -1444,6 +1464,26 @@ class ManifestTest(unittest.TestCase):
                 "core-385b",
                 "fah-console-46b",
                 "fah-manage-settings-150",
+                "fah-shell-48",
+                "fah-shell-49",
+                "fah-shell-50",
+                "fah-shell-51",
+                "fah-shell-52",
+                "fah-connection-18",
+                "fah-connection-19",
+                "fah-connection-20",
+                "fah-docs-37",
+                "fah-work-88",
+                "fah-work-89",
+                "fah-work-90",
+                "fah-work-91",
+                "fah-work-92",
+                "fah-work-93",
+                "fah-work-94",
+                "fah-work-95",
+                "core-389",
+                "core-390",
+                "core-391",
             },
         )
         # P4 cleanup: merged-enabled channels are audit records now.

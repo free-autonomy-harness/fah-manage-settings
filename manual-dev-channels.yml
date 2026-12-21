@@ -8688,3 +8688,337 @@ channels:
     allowed_paths:
       - manual-dev-channels.yml
       - tests/test_manual_dev_merge.py
+
+  fah-shell-48:
+    # Verified head 276c52ed3796a059e7b6368f305142cb90357700; native unit=success,parity=success
+    # mergeable_state=clean; added 2026-12-21 for free-autonomy-harness/fah-shell#48
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-shell
+    base_ref: main
+    head_ref: test/probe-budget-variable-path
+    pr: 48
+    native_checks: [unit, parity]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - tests/test_probe_budget.py
+
+  fah-shell-49:
+    # Verified head adfc3c642469f212ac4eef35f2f21ab1ca2d511c; native unit=success,parity=success
+    # mergeable_state=clean; added 2026-12-21 for free-autonomy-harness/fah-shell#49
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-shell
+    base_ref: main
+    head_ref: fix/memory-publish-loader-hardening
+    pr: 49
+    native_checks: [unit, parity]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - scripts/publish_lessons.py
+      - tests/test_publish_lessons.py
+
+  fah-shell-50:
+    # Verified head ff8cdab319482a8df91ebcd1b22242387644ff89; native unit=success,parity=success
+    # mergeable_state=clean; added 2026-12-21 for free-autonomy-harness/fah-shell#50
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-shell
+    base_ref: main
+    head_ref: fix/memory-ttl-overflow-clamp
+    pr: 50
+    native_checks: [unit, parity]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - scripts/structured_memory.py
+      - tests/test_structured_memory.py
+
+  fah-shell-51:
+    # Verified head 6ca831c1f20e5602c1dd56d66d1de92c9aecc60e; native unit=success,parity=success
+    # mergeable_state=clean; added 2026-12-21 for free-autonomy-harness/fah-shell#51
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-shell
+    base_ref: main
+    head_ref: fix/harness-bench-fail-closed-json
+    pr: 51
+    native_checks: [unit, parity]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - scripts/harness_bench.py
+      - tests/test_harness_bench.py
+
+  fah-shell-52:
+    # Verified head 8301c04449a3793ae3a84413740d18178bf95832; native unit=success,parity=success
+    # mergeable_state=clean; added 2026-12-21 for free-autonomy-harness/fah-shell#52
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-shell
+    base_ref: main
+    head_ref: fuzz13-adversarial
+    pr: 52
+    native_checks: [unit, parity]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - scripts/extract_lesson.py
+      - scripts/harness2_install_check.py
+      - scripts/usage.py
+      - tests/test_extract_lesson.py
+      - tests/test_harness2_install_check.py
+      - tests/test_usage.py
+
+  fah-connection-18:
+    # Verified head 7cb0f2cf0eca6c27adb0d1acf06d004ca8eff401; native test=success
+    # mergeable_state=clean; added 2026-12-21 for free-autonomy-harness/fah-connection#18
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-connection
+    base_ref: main
+    head_ref: fix/manifest-bounded-read
+    pr: 18
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - fah_connection/manifest.py
+      - fah_connection/modules.py
+      - tests/test_manifest.py
+      - tests/test_registry.py
+
+  fah-connection-19:
+    # Verified head 26633b370d6f1af7547d6fdcb8c878e42aabf2d4; native test=success
+    # mergeable_state=clean; added 2026-12-21 for free-autonomy-harness/fah-connection#19
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-connection
+    base_ref: main
+    head_ref: docs/examples-trio-events
+    pr: 19
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - examples/README.md
+      - examples/github_issue_sync.json
+      - examples/registries/telegram-digest/module.yml
+      - examples/registries/telegram-digest/modules.json
+      - examples/registries/telegram-digest/run.py
+      - examples/telegram_digest.json
+      - examples/webhook_notify.json
+      - tests/test_examples.py
+
+  fah-connection-20:
+    # Verified head 9dae9bfcb86675855819191f9611c8ee53088184; native test=success
+    # mergeable_state=clean; added 2026-12-21 for free-autonomy-harness/fah-connection#20
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-connection
+    base_ref: main
+    head_ref: docs/t121-trio-enabled-comments
+    pr: 20
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - modules/github-issue-sync/module.yml
+
+  fah-docs-37:
+    # Verified head 7b4eeb8ccf995cbc49368c2ad1309cf9a6c4fc4a; native docs=success
+    # mergeable_state=clean; added 2026-12-21 for free-autonomy-harness/fah-docs#37
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-docs
+    base_ref: main
+    head_ref: docs/readme-verify-guide
+    pr: 37
+    native_checks: [docs]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - README.md
+
+  fah-work-88:
+    # Verified head a19324b00a3495578d4b05467fb63dc1553a32b1; native test=success
+    # mergeable_state=clean; added 2026-12-21 for free-autonomy-harness/fah-work#88
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-work
+    base_ref: main
+    head_ref: t48/freellmapi-followups
+    pr: 88
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - .github/workflows/agent.yml
+      - tests/test_freellmapi.py
+
+  fah-work-89:
+    # Verified head dacace4fbc02cabc6c7fc4ded1edb3613e0feb24; native test=success
+    # mergeable_state=clean; added 2026-12-21 for free-autonomy-harness/fah-work#89
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-work
+    base_ref: main
+    head_ref: fix/harness2-huge-int-fail-closed
+    pr: 89
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - scripts/harness2.py
+      - tests/test_harness2.py
+
+  fah-work-90:
+    # Verified head 24b422a82afae5fd164b7282f73eba0fba60af3e; native test=success
+    # mergeable_state=clean; added 2026-12-21 for free-autonomy-harness/fah-work#90
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-work
+    base_ref: main
+    head_ref: fix/testuser-error-robustness
+    pr: 90
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - scripts/test_user.py
+      - tests/test_test_user_retry.py
+
+  fah-work-91:
+    # Verified head 86ffb64a1d97202172f696cc4cbec1620e5a4828; native test=success
+    # mergeable_state=clean; added 2026-12-21 for free-autonomy-harness/fah-work#91
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-work
+    base_ref: main
+    head_ref: fix/memory-ttl-overflow-clamp
+    pr: 91
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - scripts/structured_memory.py
+      - tests/test_structured_memory.py
+      - tests/test_structured_memory_parity.py
+
+  fah-work-92:
+    # Verified head 327c204391df4bae64f5899da00800a9e6dbfbad; native test=success
+    # mergeable_state=clean; added 2026-12-21 for free-autonomy-harness/fah-work#92
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-work
+    base_ref: main
+    head_ref: fuzz9-adversarial
+    pr: 92
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - scripts/run_chain.py
+      - tests/test_run_chain_timeouts.py
+
+  fah-work-93:
+    # Verified head 885157f9e5265a55759919c1953069bb284e1c79; native test=success
+    # mergeable_state=clean; added 2026-12-21 for free-autonomy-harness/fah-work#93
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-work
+    base_ref: main
+    head_ref: fuzz13-cost-report
+    pr: 93
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - scripts/cost_report.py
+      - tests/test_cost_report.py
+
+  fah-work-94:
+    # Verified head 976b74679ab003a789e7051afcc71dd7eda52a38; native test=success
+    # mergeable_state=clean; added 2026-12-21 for free-autonomy-harness/fah-work#94
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-work
+    base_ref: main
+    head_ref: fuzz11-adversarial
+    pr: 94
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - scripts/preflight_once.py
+      - scripts/subagent_monitor.py
+      - scripts/subagent_once.py
+      - scripts/subagent_protocol.py
+      - tests/test_subagent_adversarial.py
+
+  fah-work-95:
+    # Verified head bbcf34ba7672f009e7c0d96c8d93e7f9113233b4; native test=success
+    # mergeable_state=clean; added 2026-12-21 for free-autonomy-harness/fah-work#95
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-work
+    base_ref: main
+    head_ref: fix/pinguard-fail-closed
+    pr: 95
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - tests/test_structured_memory_parity.py
+
+  core-389:
+    # Verified head 7b69daeb2a02d63c006f4a0ccf5b97c7f3b233cf; native test=success
+    # mergeable_state=blocked; added 2026-12-21 for free-autonomy-harness/fah-core#389
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-core
+    base_ref: main
+    head_ref: fix/news-deep-json
+    pr: 389
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - publish/merge.py
+      - tests/test_merge_robust.py
+
+  core-390:
+    # Verified head 86894ba6e2f2680e52eecd46f496e5f7686ee39f; native test=success
+    # mergeable_state=blocked; added 2026-12-21 for free-autonomy-harness/fah-core#390
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-core
+    base_ref: main
+    head_ref: fix/verify-profile-input-guards
+    pr: 390
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - tests/test_profiles.py
+      - verify/profiles.py
+
+  core-391:
+    # Verified head 951de94f01a9c87aa3a7ca9985a5de6013adb74c; native test=success
+    # mergeable_state=blocked; added 2026-12-21 for free-autonomy-harness/fah-core#391
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-core
+    base_ref: main
+    head_ref: fix/deps-huge-ref-int-limit
+    pr: 391
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - scripts/deps.py
+      - scripts/issues_cleanup.py
+      - tests/test_deps.py
+      - tests/test_issues_cleanup.py
