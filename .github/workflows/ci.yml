@@ -84,8 +84,10 @@ jobs:
             esac
           }
           base="$(resolve_base)"
-          # Базы нет в локальной истории (shallow checkout, force-push, база
-          # ушла из refs): один явный fetch/deepen ДО скана, а не тихий skip.
+          # Базы нет в локальной истории (shallow checkout, force-push):
+          # один явный fetch/deepen ДО скана, а не тихий skip. SHA, недостижимый
+          # из refs origin'а, fetch веток не вернёт -- тогда остаётся только
+          # fail-closed ниже, с явной ошибкой.
           # Токен передаётся только через env для этого fetch'а (checkout идёт
           # с persist-credentials: false) и никогда не печатается.
           if ! git rev-parse --verify "${base}^{commit}" >/dev/null 2>&1; then
@@ -95,7 +97,8 @@ jobs:
               fetch_args=(--unshallow "${fetch_args[@]}")
             fi
             GIT_TERMINAL_PROMPT=0 \
-              git -c credential.helper='!f() { echo username=x-access-token; echo "password=${GH_TOKEN}"; }; f' \
+              git -c credential.helper= \
+                  -c credential.helper='!f() { echo username=x-access-token; echo "password=${GH_TOKEN}"; }; f' \
               fetch "${fetch_args[@]}" '+refs/heads/*:refs/remotes/origin/*' || true
           fi
           if ! git rev-parse --verify "${base}^{commit}" >/dev/null 2>&1; then
