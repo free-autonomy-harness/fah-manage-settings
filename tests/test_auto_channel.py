@@ -12,6 +12,7 @@ argv.
 from __future__ import annotations
 
 import json
+import io
 import os
 import subprocess
 import sys
@@ -65,13 +66,11 @@ class SplitRunner:
 
     def __init__(
         self,
-        live_sha: str,
         *,
         open_prs: list[dict] | None = None,
         fail_pr_create: bool = False,
     ) -> None:
         self.calls: list[list[str]] = []
-        self.live_sha = live_sha
         self.open_prs = open_prs or []
         self.fail_pr_create = fail_pr_create
 
@@ -96,8 +95,6 @@ class SplitRunner:
         return result
 
     def _gh(self, argv: list[str]) -> ac.CommandResult:
-        if argv[1] == "api":
-            return ac.CommandResult(0, self.live_sha + "\n")
         if argv[1:3] == ["pr", "list"]:
             return ac.CommandResult(0, json.dumps(self.open_prs))
         if argv[1:3] == ["pr", "create"]:
@@ -283,7 +280,7 @@ class ApplyTest(unittest.TestCase):
         (self.root / "manual-dev-channels.yml").write_text(
             manifest_text(
                 channel_block(
-                    "shell-1",
+                    "fah-shell-1",
                     repo=SOURCE_REPO,
                     pr=1,
                     head_ref="feat/existing",
@@ -293,7 +290,7 @@ class ApplyTest(unittest.TestCase):
         )
         (self.root / "tests").mkdir()
         (self.root / "tests" / "test_manual_dev_merge.py").write_text(
-            guard_fixture({"shell-1"}, {"shell-1"}), encoding="utf-8"
+            guard_fixture({"fah-shell-1"}, {"fah-shell-1"}), encoding="utf-8"
         )
         self.git("add", ".")
         self.git("commit", "-q", "-m", "init")
@@ -314,19 +311,23 @@ class ApplyTest(unittest.TestCase):
             text=True,
         )
 
-    def route_source_pull(self) -> None:
+    def route_source_pull(
+        self,
+        *,
+        number: int = SOURCE_PR,
+        head_ref: str = "feat/new",
+        files: tuple[str, ...] = ("src/a.py", "src/b.py"),
+        head_sha: str = SOURCE_SHA,
+    ) -> None:
         repo = SOURCE_REPO
         self.reader.route(
-            f"/repos/{repo}/pulls/{SOURCE_PR}/files",
-            [
-                {"filename": "src/a.py", "status": "modified"},
-                {"filename": "src/b.py", "status": "modified"},
-            ],
+            f"/repos/{repo}/pulls/{number}/files",
+            [{"filename": name, "status": "modified"} for name in files],
         )
         self.reader.route(
-            f"/repos/{repo}/pulls/{SOURCE_PR}",
+            f"/repos/{repo}/pulls/{number}",
             {
-                "number": SOURCE_PR,
+                "number": number,
                 "state": "open",
                 "draft": False,
                 "merged": False,
@@ -339,13 +340,13 @@ class ApplyTest(unittest.TestCase):
                     "repo": {"full_name": repo},
                 },
                 "head": {
-                    "ref": "feat/new",
-                    "sha": SOURCE_SHA,
+                    "ref": head_ref,
+                    "sha": head_sha,
                     "repo": {"full_name": repo},
                 },
                 "title": "Source PR",
                 "body": "Source body",
-                "changed_files": 2,
+                "changed_files": len(files),
                 "issue": None,
             },
         )
@@ -402,7 +403,7 @@ class ApplyTest(unittest.TestCase):
     def apply(
         self, runner: SplitRunner | None = None, proposal: dict | None = None
     ) -> tuple[str, SplitRunner]:
-        runner = runner or SplitRunner(SOURCE_SHA)
+        runner = runner or SplitRunner()
         outcome = ac.apply_proposal(
             ac.Proposal.from_dict(proposal or proposal_dict()),
             runner=runner,
@@ -449,14 +450,14 @@ class ApplyTest(unittest.TestCase):
         self.assertLess(create_index, self_commit_index)
 
     def test_live_head_mismatch_skips_without_git_writes(self) -> None:
-        outcome, runner = self.apply(SplitRunner(OTHER_SHA))
+        self.route_source_pull(head_sha=OTHER_SHA)
+        outcome, runner = self.apply()
         self.assertIn("skipped", outcome)
         self.assertIn("live head", outcome)
         self.assertFalse([call for call in runner.calls if call[0] == "git"])
 
     def test_open_policy_pr_skips_duplicate(self) -> None:
         runner = SplitRunner(
-            SOURCE_SHA,
             open_prs=[
                 {
                     "number": 7,
@@ -477,13 +478,67 @@ class ApplyTest(unittest.TestCase):
 
     def test_failed_pr_creation_deletes_pushed_branch(self) -> None:
         with self.assertRaises(ac.AutoChannelError):
-            self.apply(SplitRunner(SOURCE_SHA, fail_pr_create=True))
+            self.apply(SplitRunner(fail_pr_create=True))
         heads = subprocess.run(
             ["git", "ls-remote", "--heads", str(self.origin), self.branch],
             capture_output=True,
             text=True,
         ).stdout
         self.assertEqual(heads.strip(), "")
+
+    def test_noop_add_skips_without_commit(self) -> None:
+        # Канал появился в main между train и apply: channel_gen.add --write
+        # ничего не пишет, commit не создаётся (иначе он упал бы на пустом
+        # diff) -- это skip, а не ошибка.
+        self.route_source_pull(
+            number=1, head_ref="feat/existing", files=("src/a.py",)
+        )
+        proposal = proposal_dict(
+            pr=1, head_ref="feat/existing", allowed_paths=["src/a.py"]
+        )
+        outcome, runner = self.apply(proposal=proposal)
+        self.assertIn("skipped", outcome)
+        self.assertIn("no-op", outcome)
+        self.assertFalse(
+            [call for call in runner.calls if call[:2] == ["git", "commit"]]
+        )
+        self.assertFalse(
+            [call for call in runner.calls if call[:2] == ["git", "push"]]
+        )
+
+    def test_main_builds_clients_from_env_when_not_injected(self) -> None:
+        # env-ветка main(): без инъекции Runner получает write-токен
+        # (APP_TOKEN), а GitHub-клиент -- read-токен (GH_TOKEN); значения не
+        # печатаются.
+        secret = "ghp_" + "y" * 24
+        read_token = "read-" + secret
+        write_token = "write-" + secret
+        plan_path = self.tmp / "plan.json"
+        plan_path.write_text(
+            json.dumps(plan_with(proposal_dict())), encoding="utf-8"
+        )
+        stdout = io.StringIO()
+        with mock.patch.dict(
+            os.environ, {"GH_TOKEN": read_token, "APP_TOKEN": write_token}
+        ), mock.patch.object(ac, "Runner") as runner_cls, mock.patch.object(
+            ac, "GitHub"
+        ) as github_cls, mock.patch.object(
+            ac, "apply_proposal", return_value="opened #1"
+        ) as apply_mock, mock.patch("sys.stdout", stdout):
+            code = ac.main(
+                [
+                    "apply",
+                    "--plan",
+                    str(plan_path),
+                    "--channel-id",
+                    "fah-shell-5",
+                ]
+            )
+        self.assertEqual(code, 0)
+        runner_cls.assert_called_once_with({"GH_TOKEN": write_token})
+        github_cls.assert_called_once_with(token=read_token)
+        apply_mock.assert_called_once()
+        self.assertNotIn(secret, stdout.getvalue())
 
     def test_tokens_are_never_printed_or_passed_in_argv(self) -> None:
         secret = "ghp_" + "x" * 24

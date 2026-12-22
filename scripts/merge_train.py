@@ -2287,8 +2287,8 @@ def plan_auto_channels(
                     gh_read, probe, candidate.head_sha, reviewer_app_id
                 )
             except GitHubError as exc:
-                if exc.status not in (403, 404):
-                    raise
+                # Discovery -- вспомогательный шаг: сбой чтения (403/404/5xx)
+                # одного PR не валит весь train, а честно скипает кандидата.
                 skip(
                     candidate.repo,
                     candidate.pr,

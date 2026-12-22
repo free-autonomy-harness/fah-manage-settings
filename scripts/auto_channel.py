@@ -40,13 +40,16 @@ sys.path.insert(0, str(ROOT / "scripts"))
 
 import channel_gen as cg  # noqa: E402
 import manual_dev_merge as mdm  # noqa: E402
-from gh import GitHub  # noqa: E402
+from gh import GitHub, GitHubError  # noqa: E402
 
 SELF_REPO = cg.SELF_REPO
 POLICY_FILES = ("manual-dev-channels.yml", "tests/test_manual_dev_merge.py")
 AUTO_CHANNEL_MARKER = "[auto-channel]"
 AUTO_BRANCH_PREFIX = "auto/channel/"
 CHANNEL_ID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+# gh pr list по умолчанию отдаёт 30 записей: для дедупа нужен ПОЛНЫЙ список
+# открытых policy-PR, поэтому лимит задаётся явно (потолок search API -- 1000).
+OPEN_PR_LIST_LIMIT = 1000
 
 
 class AutoChannelError(RuntimeError):
@@ -291,22 +294,17 @@ def apply_proposal(
     marker = f"{AUTO_CHANNEL_MARKER} {proposal.channel_id}"
     branch_group = branch.rsplit("-", 1)[0] + "-"
 
-    live = runner.run(
-        [
-            "gh",
-            "api",
-            f"repos/{proposal.repository}/pulls/{proposal.pr}",
-            "--jq",
-            ".head.sha",
-        ],
-        cwd=root,
-    )
-    if live.returncode != 0:
+    live = None
+    try:
+        live = cg.get_pull(
+            cg.ApiCache(read_client), proposal.repository, proposal.pr
+        )
+    except GitHubError as exc:
         raise AutoChannelError(
             f"live PR {proposal.repository}#{proposal.pr} не читается: "
-            f"{(live.stderr or live.stdout).strip()[:300]}"
-        )
-    live_sha = live.stdout.strip()
+            f"HTTP {exc.status}"
+        ) from exc
+    live_sha = str((live.get("head") or {}).get("sha") or "")
     if live_sha != proposal.head_sha:
         return (
             f"skipped: live head {live_sha[:12] or 'missing'} != proposal "
@@ -324,6 +322,8 @@ def apply_proposal(
             "open",
             "--json",
             "number,title,headRefName",
+            "--limit",
+            str(OPEN_PR_LIST_LIMIT),
         ],
         cwd=root,
         check=True,
@@ -361,6 +361,14 @@ def apply_proposal(
                 (a.detail for a in outcome.actions if a.action == "refused"), ""
             )
             raise AutoChannelError(f"channel_gen add refused: {detail}")
+        if not outcome.changed:
+            # Канал появился в main между train и apply (или дрейф уже
+            # покрыт другой записью): channel_gen ничего не записал, и
+            # commit ниже упал бы на пустом diff. Это skip, не ошибка.
+            return (
+                "skipped: channel_gen add no-op -- канал уже существует, "
+                "коммит не создаётся"
+            )
         _offline_gate(_generator(read_client, root))
         runner.run(["git", "add", *POLICY_FILES], cwd=root, check=True)
         runner.run(

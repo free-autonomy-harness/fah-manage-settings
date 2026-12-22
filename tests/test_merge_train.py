@@ -3707,6 +3707,7 @@ class AutoChannelsTest(MergeTrainTestCase):
         review_runs: list[dict] | None = None,
         native_runs: dict[str, list[dict]] | None = None,
         file_names: list[str] | None = None,
+        meta_review_error: int = 0,
     ) -> None:
         repo = policy.repository
         names = file_names or ["src/a.py", "src/b.py"]
@@ -3726,9 +3727,19 @@ class AutoChannelsTest(MergeTrainTestCase):
                 else [native_run(name=name, sha=sha)]
             )
         runs_by_name["meta-review"] = review_runs or []
+        base_handler = auto_check_runs_handler(runs_by_name)
+
+        def handler(path: str) -> dict:
+            if meta_review_error:
+                query = parse_qs(urlparse(path).query)
+                name = (query.get("check_name") or [""])[0]
+                if name == "meta-review":
+                    raise GitHubError(meta_review_error, "meta-review read failed", path)
+            return base_handler(path)
+
         self.reader.on_get(
             f"/repos/{repo}/commits/{sha}/check-runs",
-            auto_check_runs_handler(runs_by_name),
+            handler,
         )
 
     def route_policy_main(self, *policies: mdm.ChannelPolicy) -> None:
@@ -3866,6 +3877,35 @@ class AutoChannelsTest(MergeTrainTestCase):
         self.assertEqual(auto["proposed"], [])
         self.assertTrue(
             any("meta-review" in item["reason"] for item in auto["skipped"])
+        )
+
+    def test_meta_review_api_error_skips_candidate(self) -> None:
+        # 5xx на чтении meta-review -- сбой одного кандидата: train скипает
+        # его с причиной, а не падает целиком.
+        existing = channel(
+            "shell-1", repository=self.REPO, pr=1, head_ref="feat/existing"
+        )
+        self.setup_channel(existing, draft=True)
+        target = channel(
+            "fah-shell-5",
+            repository=self.REPO,
+            pr=5,
+            head_ref="feat/new",
+            native_checks=("unit", "parity"),
+        )
+        self.route_target_pull(target, meta_review_error=500)
+        self.route_open_pulls([{"number": 5}])
+        manifest = self.write_manifest(existing)
+        guard = self.write_guard({"shell-1"}, {"shell-1"})
+        self.route_policy_main(existing)
+        self.route_manage_open_pulls([])
+        code, stdout, _ = self.run_auto(manifest, guard, "--apply")
+        self.assertEqual(code, 0)
+        auto = json.loads(stdout)["auto_channels"]
+        self.assertEqual(auto["proposed"], [])
+        self.assertTrue(
+            any("HTTP 500" in item["reason"] for item in auto["skipped"]),
+            auto["skipped"],
         )
 
     def test_no_proposal_when_native_check_fails(self) -> None:
@@ -4230,7 +4270,12 @@ class AutoChannelWorkflowTest(unittest.TestCase):
     def test_permissions_are_read_only_for_workflow_token(self) -> None:
         self.assertEqual(
             self.doc.get("permissions"),
-            {"actions": "read", "contents": "read"},
+            {
+                "actions": "read",
+                "contents": "read",
+                "pull-requests": "read",
+                "checks": "read",
+            },
         )
         self.assertEqual(
             (self.doc.get("concurrency") or {}).get("group"),
@@ -4246,6 +4291,8 @@ class AutoChannelWorkflowTest(unittest.TestCase):
         token = self.steps["Admin App token"]["with"]
         self.assertEqual(token["permission-contents"], "write")
         self.assertEqual(token["permission-pull-requests"], "write")
+        # Токен сужен до одного репозитория: target-репо только читаются.
+        self.assertEqual(token["repositories"], "fah-manage-settings")
         self.assertNotIn("permission-actions", token)
 
     def test_checkout_uses_app_token_and_plan_is_downloaded_read_only(self) -> None:

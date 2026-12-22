@@ -17,11 +17,14 @@ on:
     types: [completed]
     branches: [main]
 
-# GITHUB_TOKEN нужен только для скачивания artifact предыдущего run'а.
-# Запись (ветка/PR) делает App-токен, который создаётся отдельным шагом.
+# GITHUB_TOKEN: скачивание artifact предыдущего run'а (actions: read) и все
+# чтения channel_gen в apply-шаге (pull-requests/checks: read). Запись
+# (ветка/PR) делает App-токен, который создаётся отдельным шагом.
 permissions:
   actions: read
   contents: read
+  pull-requests: read
+  checks: read
 
 concurrency:
   group: manage-auto-channel
@@ -45,6 +48,9 @@ jobs:
           app-id: ${{ secrets.MANAGE_APP_ID }}
           private-key: ${{ secrets.MANAGE_APP_PRIVATE_KEY }}
           owner: ${{ github.repository_owner }}
+          # Токен нужен только этому репозиторию: ветка/PR создаются здесь,
+          # target-репо читаются read-only workflow-токеном.
+          repositories: fah-manage-settings
           permission-contents: write
           permission-pull-requests: write
 
