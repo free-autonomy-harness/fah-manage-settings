@@ -9338,3 +9338,19 @@ channels:
       - scripts/dispatch.py
       - tests/test_audit_triagejson.py
       - tests/test_dispatch_slots.py
+
+  fah-manage-settings-169:
+    # Verified head fcb701476e70c65253439f1a2b8642697bcf7042; native test=missing
+    # mergeable_state=unknown; added 2026-12-22 for free-autonomy-harness/fah-manage-settings#169
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-manage-settings
+    base_ref: main
+    head_ref: auto/channel/fah-core-397-611abd9db5c1
+    pr: 169
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - manual-dev-channels.yml
+      - tests/test_manual_dev_merge.py
