@@ -46,6 +46,10 @@ SELF_REPO = cg.SELF_REPO
 POLICY_FILES = ("manual-dev-channels.yml", "tests/test_manual_dev_merge.py")
 AUTO_CHANNEL_MARKER = "[auto-channel]"
 AUTO_BRANCH_PREFIX = "auto/channel/"
+# Git identity для policy-коммитов: в CI runner'е global config нет,
+# без неё первый же `git commit` падает (128 Author identity unknown).
+GIT_IDENTITY_NAME = "free-autonomy-harness-settings[bot]"
+GIT_IDENTITY_EMAIL = "free-autonomy-harness-settings[bot]@users.noreply.github.com"
 CHANNEL_ID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 # gh pr list по умолчанию отдаёт 30 записей: для дедупа нужен ПОЛНЫЙ список
 # открытых policy-PR, поэтому лимит задаётся явно (потолок search API -- 1000).
@@ -254,6 +258,20 @@ class Runner:
                 f"{(result.stderr or result.stdout).strip()[:400]}"
             )
         return result
+
+
+def _ensure_git_identity(env: dict[str, str] | None = None) -> None:
+    """Задать author/committer identity, если окружение её не задаёт.
+
+    Runner копирует ``os.environ`` на каждый вызов, поэтому setdefault
+    здесь до apply-цикла покрывает все commit'ы apply и self-шага.
+    Явные значения вызывающего не перезаписываются.
+    """
+    target = os.environ if env is None else env
+    target.setdefault("GIT_AUTHOR_NAME", GIT_IDENTITY_NAME)
+    target.setdefault("GIT_AUTHOR_EMAIL", GIT_IDENTITY_EMAIL)
+    target.setdefault("GIT_COMMITTER_NAME", GIT_IDENTITY_NAME)
+    target.setdefault("GIT_COMMITTER_EMAIL", GIT_IDENTITY_EMAIL)
 
 
 # ----------------------------------------------------------------------- apply
@@ -525,6 +543,7 @@ def main(
                 file=sys.stderr,
             )
             return 2
+    _ensure_git_identity()
     if runner is None:
         write_token = os.environ.get("APP_TOKEN") or os.environ.get("GH_TOKEN") or ""
         runner = Runner({"GH_TOKEN": write_token} if write_token else {})
