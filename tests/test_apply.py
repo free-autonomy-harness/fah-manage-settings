@@ -76,6 +76,59 @@ class ProtectionResilienceTest(unittest.TestCase):
         with self.assertRaises(GitHubError):
             apply.apply_protection(api, manifest("acme/repo"))
 
+    def test_manual_drift_is_overwritten_by_desired_state(self) -> None:
+        # Ручная правка защиты через API (например, добавление required check)
+        # -- это drift: следующий прогон manage / settings приводит ветку
+        # обратно к settings.yml.
+        m = manifest("acme/repo")
+        m["repositories"][0]["protection"] = {
+            "required_checks": ["test"],
+            "require_pull_request": True,
+        }
+        desired = apply.protection_body(m["repositories"][0])
+        drifted = dict(desired)
+        drifted["required_status_checks"] = {"strict": False, "contexts": []}
+        api = FakeAPI(current=drifted)
+
+        changed = apply.apply_protection(api, m)
+
+        self.assertEqual(changed, 1)
+        self.assertEqual(
+            api.puts[0][1]["required_status_checks"]["contexts"], ["test"]
+        )
+
+
+class SettingsManifestProtectionTest(unittest.TestCase):
+    """Пины декларативной защиты main в реальном settings.yml."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.settings = apply.load_manifest(ROOT / "settings.yml")
+
+    def _entry(self, repo: str) -> dict:
+        for entry in self.settings["repositories"]:
+            if str(entry.get("repo")) == repo:
+                return entry
+        self.fail(f"settings.yml: нет явной записи repositories для {repo}")
+
+    def test_manage_settings_protection(self) -> None:
+        body = apply.protection_body(self._entry("free-autonomy-harness/fah-manage-settings"))
+        self.assertEqual(
+            body["required_status_checks"]["contexts"], ["test", "channel-policy"]
+        )
+        self.assertIsNotNone(body["required_pull_request_reviews"])
+        self.assertFalse(body["enforce_admins"])
+        self.assertFalse(body["allow_force_pushes"])
+        self.assertFalse(body["allow_deletions"])
+
+    def test_shell_protection(self) -> None:
+        body = apply.protection_body(self._entry("free-autonomy-harness/fah-shell"))
+        self.assertEqual(body["required_status_checks"]["contexts"], ["unit", "parity"])
+        self.assertIsNotNone(body["required_pull_request_reviews"])
+        self.assertFalse(body["enforce_admins"])
+        self.assertFalse(body["allow_force_pushes"])
+        self.assertFalse(body["allow_deletions"])
+
 
 class DiscoveryExclusionsTest(unittest.TestCase):
     def test_exclude_prefixes_skip_smoke_repos(self) -> None:

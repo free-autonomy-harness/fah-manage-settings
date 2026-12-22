@@ -49,8 +49,8 @@
 - `discover_repositories` / `exclude_repositories` / `exclude_prefixes` /
   `default_protection` — новые репозитории организации подхватываются
   автоматически (раз в 30 минут по cron) и получают защиту default branch;
-  `manage-settings` исключён, а имена с префиксом `harness-test-` не попадают
-  под `default_protection` (это временные смоук-репозитории `repo-new`);
+  имена с префиксом `harness-test-` не попадают под `default_protection`
+  (это временные смоук-репозитории `repo-new`);
 - `repositories` — репозитории с индивидуальными правилами защиты их `main`
   (contexts, PR, force push, deletions); у записи может быть блок `pages`
   с `build_type` для GitHub Pages;
