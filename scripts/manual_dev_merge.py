@@ -123,9 +123,16 @@ from review_stream_dispatch import (  # noqa: E402
 OWNER = "free-autonomy-harness"
 VERIFY_REPO = "free-autonomy-harness/fah-verify"
 MANAGE_REPO = "free-autonomy-harness/fah-manage-settings"
+CORE_REPO = "free-autonomy-harness/fah-core"
 REVIEW_CHECK_NAME = "meta-review"
 PAUSE_VARIABLE = "HARNESS_PAUSED"
 POLICY_FILE = "manual-dev-channels.yml"
+# repository_dispatch типы, которые слушает fah-core dispatch.yml
+# (core dispatch.yml: types: [review-fix, merge-failure]). Merger -- только
+# отправитель: валидация, дедуп по head SHA, cap и ledger живут в core
+# (scripts/dispatch.py: handle_review_fix / handle_merge_failure).
+REVIEW_FIX_DISPATCH_EVENT = "review-fix"
+MERGE_FAILURE_DISPATCH_EVENT = "merge-failure"
 # Новый self-канал (channel_id отсутствует в main) допускается только в
 # ровно этой форме: иначе запись на ветке -- данные, полностью контролируемые
 # автором PR, -- могла бы авторизовать merge в другую базу, с широкими путями
@@ -2278,6 +2285,73 @@ def attach_merge_failure_signal(
     return signal
 
 
+def _review_fix_dispatch_payload(spec: dict[str, Any]) -> dict[str, Any]:
+    """Merger-форма review-fix для fah-core.
+
+    Спека merger'а хранит ``details_url``; контракт core
+    (``REVIEW_FIX_MERGER_KEYS``) ожидает ``review_details_url``. Ключи spec
+    переименовываются 1:1, ничего больше не меняется и не добавляется.
+    """
+    payload = {key: value for key, value in spec.items() if key != "details_url"}
+    payload["review_details_url"] = spec.get("details_url")
+    return payload
+
+
+def forward_failure_events(gh: Any, result: dict[str, Any]) -> list[str]:
+    """Best-effort отправка сигналов сбоя в fah-core (repository_dispatch).
+
+    Замыкает T127-контур на стороне отправителя: reject review'а кладёт
+    ``review_fix_spec`` в результат merger'а, прочие сбои -- ``merge_failure_signal``;
+    без этой отправки сигнал живёт только в артефакте прогона, и review-fix
+    в fah-work никогда не стартует (ядро слушает repository_dispatch).
+    Ровно один сигнал за прогон: приоритет у review-fix (content reject);
+    merge-failure для content-reject не дублируется (build_merge_failure_signal
+    для него возвращает None, но защита стоит и здесь). Сбой отправки НЕ меняет
+    исход merger'а (fail уже зафиксирован в result/exit code), только лог.
+    """
+    forwarded: list[str] = []
+    if gh is None:
+        return forwarded
+    spec = result.get("review_fix_spec")
+    signal = result.get("merge_failure_signal")
+    if isinstance(spec, dict) and spec.get("emitted") is True:
+        try:
+            gh.post(
+                f"/repos/{CORE_REPO}/dispatches",
+                {
+                    "event_type": REVIEW_FIX_DISPATCH_EVENT,
+                    "client_payload": _review_fix_dispatch_payload(spec),
+                },
+            )
+        except Exception as exc:  # noqa: BLE001 - исход reject важнее форварда
+            print(
+                f"manual_dev_merge: dispatch {REVIEW_FIX_DISPATCH_EVENT} "
+                f"в {CORE_REPO} не удался: {type(exc).__name__}: {str(exc)[:200]}",
+                file=sys.stderr,
+            )
+        else:
+            forwarded.append(REVIEW_FIX_DISPATCH_EVENT)
+        return forwarded
+    if isinstance(signal, dict) and signal:
+        try:
+            gh.post(
+                f"/repos/{CORE_REPO}/dispatches",
+                {
+                    "event_type": MERGE_FAILURE_DISPATCH_EVENT,
+                    "client_payload": signal,
+                },
+            )
+        except Exception as exc:  # noqa: BLE001 - исход сбоя важнее форварда
+            print(
+                f"manual_dev_merge: dispatch {MERGE_FAILURE_DISPATCH_EVENT} "
+                f"в {CORE_REPO} не удался: {type(exc).__name__}: {str(exc)[:200]}",
+                file=sys.stderr,
+            )
+        else:
+            forwarded.append(MERGE_FAILURE_DISPATCH_EVENT)
+    return forwarded
+
+
 def dispatch_meta_review(
     gh: Any,
     policy: ChannelPolicy,
@@ -2866,6 +2940,9 @@ def main(argv: list[str] | None = None) -> int:
 
     _write_result(args.out, result)
     print(json.dumps(result, ensure_ascii=False))
+    # T127: форвард сигнала в fah-core ПОСЛЕ фиксации результата (артефакт и
+    # stdout уже записаны); сбой отправки не меняет exit code.
+    forward_failure_events(gh, result)
     return 0 if result.get("merged") else 1
 
 

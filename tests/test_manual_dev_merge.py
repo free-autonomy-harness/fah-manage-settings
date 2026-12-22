@@ -218,6 +218,10 @@ class FakeGH:
         self.pr_list = None if pr_list is None else [dict(item) for item in pr_list]
         self.merge_calls: list[tuple[str, dict]] = []
         self.dispatches: list[tuple[str, dict]] = []
+        # T127 forward: repository_dispatch в fah-core (review-fix/merge-failure)
+        # учитывается отдельно -- прежние проверки «ничего не диспатчилось в
+        # verify/PR» сохраняют смысл, а форвард проверяется явно.
+        self.core_dispatches: list[tuple[str, dict]] = []
         self.deletes: list[str] = []
         self.patches: list[tuple[str, dict]] = []
         self.labels: list[tuple[str, dict]] = []
@@ -375,7 +379,10 @@ class FakeGH:
     def post(self, path: str, data: dict | None = None) -> object:
         payload = data or {}
         if path.endswith("/dispatches"):
-            self.dispatches.append((path, payload))
+            if path.startswith(f"/repos/{mdm.CORE_REPO}/dispatches"):
+                self.core_dispatches.append((path, payload))
+            else:
+                self.dispatches.append((path, payload))
             if self.head_after_dispatch is not None:
                 self.head_sha = self.head_after_dispatch
             if self.pause_after_dispatch is not None:
