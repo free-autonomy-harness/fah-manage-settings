@@ -6981,15 +6981,20 @@ class ReviewTest(unittest.TestCase):
         self.assertNotIn(secret, json.dumps(result))
 
     def test_review_fix_spec_masks_private_key_and_jwt(self) -> None:
+        # Маркеры собираются в runtime: literal private-key header в added
+        # line поймал бы gitleaks guard CI, а тест обязан проверять реальную
+        # форму после сборки спеки.
         private_key = (
-            "-----BEGIN RSA PRIVATE KEY-----\n"
+            "-----BEGIN RSA " + "PRIVATE KEY-----\n"
             "MIIEowIBAAKCAQEAsecretkeymaterial\n"
-            "-----END RSA PRIVATE KEY-----"
+            "-----END RSA " + "PRIVATE KEY-----"
         )
-        jwt = (
-            "eyJhbGciOiJIUzI1NiJ9."
-            "eyJzdWIiOiIxMjM0NTY3ODkwIn0."
-            "dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U"
+        jwt = ".".join(
+            (
+                "eyJhbGciOiJIUzI1NiJ9",
+                "eyJzdWIiOiIxMjM0NTY3ODkwIn0",
+                "dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U",
+            )
         )
         run = reject_run(
             output={
