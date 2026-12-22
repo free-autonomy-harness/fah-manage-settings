@@ -540,6 +540,22 @@ class ApplyTest(unittest.TestCase):
         apply_mock.assert_called_once()
         self.assertNotIn(secret, stdout.getvalue())
 
+    def test_git_identity_defaults_set_and_explicit_kept(self) -> None:
+        env: dict[str, str] = {}
+        ac._ensure_git_identity(env)
+        self.assertEqual(env["GIT_AUTHOR_NAME"], ac.GIT_IDENTITY_NAME)
+        self.assertEqual(env["GIT_AUTHOR_EMAIL"], ac.GIT_IDENTITY_EMAIL)
+        self.assertEqual(env["GIT_COMMITTER_NAME"], ac.GIT_IDENTITY_NAME)
+        self.assertEqual(env["GIT_COMMITTER_EMAIL"], ac.GIT_IDENTITY_EMAIL)
+        explicit = {
+            "GIT_AUTHOR_NAME": "custom",
+            "GIT_AUTHOR_EMAIL": "custom@example.invalid",
+        }
+        ac._ensure_git_identity(explicit)
+        self.assertEqual(explicit["GIT_AUTHOR_NAME"], "custom")
+        self.assertEqual(explicit["GIT_AUTHOR_EMAIL"], "custom@example.invalid")
+        self.assertEqual(explicit["GIT_COMMITTER_NAME"], ac.GIT_IDENTITY_NAME)
+
     def test_tokens_are_never_printed_or_passed_in_argv(self) -> None:
         secret = "ghp_" + "x" * 24
         with mock.patch.dict(

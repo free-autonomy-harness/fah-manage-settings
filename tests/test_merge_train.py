@@ -4188,7 +4188,9 @@ class RetryMatrixTest(MergeTrainTestCase):
                         review_run(status="in_progress", conclusion="")
                     ]
                 }
-            if calls["n"] == 2:
+            if calls["n"] in (2, 3):
+                # call 2 + внутренний retry _api_get (call 3) оба 403:
+                # исчерпав внутренний повтор, ошибка доходит до train.
                 raise GitHubError(403, "API rate limit exceeded", path)
             return {"check_runs": [success_run()]}
 
@@ -4203,6 +4205,8 @@ class RetryMatrixTest(MergeTrainTestCase):
                 mt.RETRY_BUDGET_ENV: "600",
                 mt.RETRY_INTERVAL_ENV: "10",
                 mt.RETRY_BACKOFF_ENV: "60",
+                # Внутренний retry _api_get -- без реального sleep в тесте.
+                mdm.RETRY_BACKOFF_ENV: "0",
             },
         ):
             code, stdout, stderr = self.run_cli(
@@ -4254,7 +4258,9 @@ class RetryMatrixTest(MergeTrainTestCase):
                         review_run(status="in_progress", conclusion="")
                     ]
                 }
-            if calls["n"] == 2:
+            if calls["n"] in (2, 3):
+                # call 2 + внутренний retry _api_get (call 3) оба 429:
+                # исчерпав внутренний повтор, ошибка доходит до train.
                 raise GitHubError(429, "rate limited", path)
             return {"check_runs": [success_run()]}
 
@@ -4269,6 +4275,8 @@ class RetryMatrixTest(MergeTrainTestCase):
                 mt.RETRY_BUDGET_ENV: "600",
                 mt.RETRY_INTERVAL_ENV: "10",
                 mt.RETRY_BACKOFF_ENV: "60",
+                # Внутренний retry _api_get -- без реального sleep в тесте.
+                mdm.RETRY_BACKOFF_ENV: "0",
             },
         ):
             code, stdout, stderr = self.run_cli(
@@ -4282,7 +4290,7 @@ class RetryMatrixTest(MergeTrainTestCase):
         self.assertEqual(len(self.app.posts), 1)
         self.assertIn("class=http_429", stderr)
         self.assertIn("backoff 60s", stderr)
-        self.assertEqual(calls["n"], 3)
+        self.assertEqual(calls["n"], 4)
 
 
 class NativeRerunTest(MergeTrainTestCase):
