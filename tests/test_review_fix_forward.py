@@ -143,6 +143,77 @@ class ReviewFixForwardTest(unittest.TestCase):
             mdm.forward_failure_events(None, {"review_fix_spec": _spec()}), []
         )
 
+    # --- контракт с fah-core: лимиты и secret-формы (core dispatch.py) ---
+    def test_title_and_points_fit_core_limits(self) -> None:
+        spec = _spec()
+        spec["title"] = "t" * 600
+        spec["points"] = ["p" * 1200]
+        gh = RecordingGH()
+        mdm.forward_failure_events(gh, {"review_fix_spec": spec})
+        client = gh.calls[0][1]["client_payload"]
+        self.assertLessEqual(len(client["title"]), mdm.CORE_REVIEW_FIX_TITLE_LIMIT)
+        self.assertLessEqual(
+            len(client["points"][0]), mdm.CORE_REVIEW_FIX_POINT_LIMIT
+        )
+
+    def test_secret_name_forms_are_masked_for_core(self) -> None:
+        spec = _spec()
+        spec["title"] = "SUBQ_API_KEY не задан"
+        spec["summary"] = "Authorization: Bearer abc.def"
+        spec["points"] = ["GH_TOKEN истёк", "key=abcdef123456"]
+        gh = RecordingGH()
+        mdm.forward_failure_events(gh, {"review_fix_spec": spec})
+        client = gh.calls[0][1]["client_payload"]
+        for field in ("title", "summary"):
+            self.assertIsNone(
+                mdm.CORE_REVIEW_FIX_SECRET_NAME_RE.search(client[field]), field
+            )
+            self.assertIsNone(
+                mdm.CORE_REVIEW_FIX_BEARER_RE.search(client[field]), field
+            )
+        for point in client["points"]:
+            self.assertIsNone(mdm.CORE_REVIEW_FIX_SECRET_NAME_RE.search(point))
+            self.assertIsNone(mdm.CORE_REVIEW_FIX_BEARER_RE.search(point))
+
+    def test_zero_review_run_id_becomes_null(self) -> None:
+        spec = _spec()
+        spec["review_run_id"] = 0
+        gh = RecordingGH()
+        mdm.forward_failure_events(gh, {"review_fix_spec": spec})
+        self.assertIsNone(gh.calls[0][1]["client_payload"]["review_run_id"])
+
+    def test_capped_spec_is_not_forwarded(self) -> None:
+        spec = _spec()
+        spec["emitted"] = False
+        spec["capped"] = True
+        spec["action"] = "cap-reached"
+        gh = RecordingGH()
+        self.assertEqual(mdm.forward_failure_events(gh, {"review_fix_spec": spec}), [])
+        self.assertEqual(gh.calls, [])
+
+    def test_merge_failure_without_coords_is_not_sent(self) -> None:
+        signal = _signal()
+        signal.update({"repo": "", "pr": 0, "head_sha": ""})
+        gh = RecordingGH()
+        self.assertEqual(
+            mdm.forward_failure_events(gh, {"merge_failure_signal": signal}), []
+        )
+        self.assertEqual(gh.calls, [])
+
+    def test_failed_review_fix_dispatch_does_not_fall_back(self) -> None:
+        class FailOnceGH(RecordingGH):
+            def post(self, path: str, payload: dict) -> None:
+                if not self.calls:
+                    raise RuntimeError("github down")
+                super().post(path, payload)
+
+        gh = FailOnceGH()
+        forwarded = mdm.forward_failure_events(
+            gh, {"review_fix_spec": _spec(), "merge_failure_signal": _signal()}
+        )
+        self.assertEqual(forwarded, [])
+        self.assertEqual(gh.calls, [])  # merge-failure как fallback не ушёл
+
 
 if __name__ == "__main__":
     unittest.main()

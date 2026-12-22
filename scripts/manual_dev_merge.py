@@ -133,6 +133,29 @@ POLICY_FILE = "manual-dev-channels.yml"
 # (scripts/dispatch.py: handle_review_fix / handle_merge_failure).
 REVIEW_FIX_DISPATCH_EVENT = "review-fix"
 MERGE_FAILURE_DISPATCH_EVENT = "merge-failure"
+# Лимиты и формы, которые строго валидирует fah-core при приёме события
+# (core scripts/dispatch.py: REVIEW_FIX_TITLE_LIMIT=500,
+# REVIEW_FIX_POINT_LIMIT=1000, REVIEW_FIX_SUMMARY_LIMIT=2000,
+# REVIEW_FIX_INSTRUCTION_LIMIT=8000, REVIEW_FIX_SECRET_NAME_RE,
+# REVIEW_FIX_BEARER_RE, MERGE_FAILURE_KEYS). Держим их здесь зеркалом
+# контракта: спека merger'а режет текст по своим лимитам (2000), а ядро --
+# по своим, и payload с 501-2000-символьным title отклоняется целиком.
+CORE_REVIEW_FIX_TITLE_LIMIT = 500
+CORE_REVIEW_FIX_SUMMARY_LIMIT = 2000
+CORE_REVIEW_FIX_POINT_LIMIT = 1000
+CORE_REVIEW_FIX_INSTRUCTION_LIMIT = 8000
+CORE_REVIEW_FIX_SECRET_NAME_RE = re.compile(
+    r"(?i)(?<![a-z0-9])(?:[a-z0-9]+[_-])+(?:key|token|secret|password|passwd)"
+    r"(?![a-z0-9])"
+    r"|\b(?:key|token|secret|password|passwd)\s*[:=]\s*\S{6,}"
+)
+CORE_REVIEW_FIX_BEARER_RE = re.compile(r"(?i)\bbearer\s+\S+")
+CORE_REVIEW_FIX_REPO_RE = re.compile(
+    r"[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*"
+)
+CORE_REVIEW_FIX_SHA_RE = re.compile(r"[0-9a-f]{40}")
+# Замена не должна сама матчиться core-регексами (проверено на них).
+CORE_REDACTED = "REDACTED"
 # Новый self-канал (channel_id отсутствует в main) допускается только в
 # ровно этой форме: иначе запись на ветке -- данные, полностью контролируемые
 # автором PR, -- могла бы авторизовать merge в другую базу, с широкими путями
@@ -2285,16 +2308,71 @@ def attach_merge_failure_signal(
     return signal
 
 
+def _core_safe_text(value: Any, limit: int) -> Any:
+    """Текст, гарантированно проходящий строгую валидацию fah-core.
+
+    Ядро отклоняет payload целиком, если в тексте есть bearer-форма или
+    env-подобное имя секрета (``SUBQ_API_KEY``, ``GH_TOKEN``...), даже когда
+    это просто упоминание имени в ревью. Merger обязан отправить событие
+    в пригодной форме: такие формы заменяются на ``REDACTED`` (сама замена
+    не матчится регексами ядра), затем текст обрезается до лимита ядра.
+    """
+    if not isinstance(value, str):
+        return value
+    text = CORE_REVIEW_FIX_BEARER_RE.sub(CORE_REDACTED, value)
+    text = CORE_REVIEW_FIX_SECRET_NAME_RE.sub(CORE_REDACTED, text)
+    return text[:limit]
+
+
 def _review_fix_dispatch_payload(spec: dict[str, Any]) -> dict[str, Any]:
     """Merger-форма review-fix для fah-core.
 
     Спека merger'а хранит ``details_url``; контракт core
     (``REVIEW_FIX_MERGER_KEYS``) ожидает ``review_details_url``. Ключи spec
-    переименовываются 1:1, ничего больше не меняется и не добавляется.
+    переименовываются 1:1; текстовые поля нормализуются под лимиты и
+    secret-формы валидатора ядра (иначе событие отклоняется целиком).
     """
     payload = {key: value for key, value in spec.items() if key != "details_url"}
     payload["review_details_url"] = spec.get("details_url")
+    payload["title"] = _core_safe_text(
+        payload.get("title"), CORE_REVIEW_FIX_TITLE_LIMIT
+    )
+    payload["summary"] = _core_safe_text(
+        payload.get("summary"), CORE_REVIEW_FIX_SUMMARY_LIMIT
+    )
+    points = payload.get("points")
+    if isinstance(points, list):
+        payload["points"] = [
+            _core_safe_text(point, CORE_REVIEW_FIX_POINT_LIMIT) for point in points
+        ]
+    payload["instruction"] = _core_safe_text(
+        payload.get("instruction"), CORE_REVIEW_FIX_INSTRUCTION_LIMIT
+    )
+    run_id = payload.get("review_run_id")
+    if isinstance(run_id, int) and not isinstance(run_id, bool) and run_id <= 0:
+        # Ядро принимает только null или положительный id.
+        payload["review_run_id"] = None
     return payload
+
+
+def _merge_failure_coords_valid(signal: dict[str, Any]) -> bool:
+    """Координаты сигнала должны проходить строгую валидацию ядра.
+
+    До резолва канала result пуст (repo='', pr=0, head=''), и отправка такого
+    сигнала только делает job merge-failure в fah-core красным без триажа.
+    """
+    repo = signal.get("repo")
+    pr = signal.get("pr")
+    head = signal.get("head_sha")
+    return (
+        isinstance(repo, str)
+        and CORE_REVIEW_FIX_REPO_RE.fullmatch(repo) is not None
+        and isinstance(pr, int)
+        and not isinstance(pr, bool)
+        and pr > 0
+        and isinstance(head, str)
+        and CORE_REVIEW_FIX_SHA_RE.fullmatch(head) is not None
+    )
 
 
 def forward_failure_events(gh: Any, result: dict[str, Any]) -> list[str]:
@@ -2333,6 +2411,13 @@ def forward_failure_events(gh: Any, result: dict[str, Any]) -> list[str]:
             forwarded.append(REVIEW_FIX_DISPATCH_EVENT)
         return forwarded
     if isinstance(signal, dict) and signal:
+        if not _merge_failure_coords_valid(signal):
+            print(
+                "manual_dev_merge: merge-failure signal без валидных "
+                "координат (repo/pr/head_sha) -- dispatch пропущен",
+                file=sys.stderr,
+            )
+            return forwarded
         try:
             gh.post(
                 f"/repos/{CORE_REPO}/dispatches",
