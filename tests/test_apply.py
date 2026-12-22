@@ -93,9 +93,8 @@ class ProtectionResilienceTest(unittest.TestCase):
         changed = apply.apply_protection(api, m)
 
         self.assertEqual(changed, 1)
-        self.assertEqual(
-            api.puts[0][1]["required_status_checks"]["contexts"], ["test"]
-        )
+        self.assertEqual(len(api.puts), 1)
+        self.assertEqual(api.puts[0][1], desired)
 
 
 class SettingsManifestProtectionTest(unittest.TestCase):
@@ -106,10 +105,26 @@ class SettingsManifestProtectionTest(unittest.TestCase):
         cls.settings = apply.load_manifest(ROOT / "settings.yml")
 
     def _entry(self, repo: str) -> dict:
-        for entry in self.settings["repositories"]:
-            if str(entry.get("repo")) == repo:
-                return entry
-        self.fail(f"settings.yml: нет явной записи repositories для {repo}")
+        matches = [
+            entry
+            for entry in self.settings["repositories"]
+            if str(entry.get("repo")) == repo
+        ]
+        self.assertEqual(
+            len(matches),
+            1,
+            f"settings.yml: ожидается ровно одна запись repositories для {repo}",
+        )
+        return matches[0]
+
+    def test_no_duplicate_repository_entries(self) -> None:
+        # _entry ищет запись по repo: дубль сделал бы выбор молча
+        # неоднозначным, поэтому манифест не должен содержать повторов.
+        names = [str(entry.get("repo") or "") for entry in self.settings["repositories"]]
+        duplicates = sorted({name for name in names if names.count(name) > 1})
+        self.assertEqual(
+            duplicates, [], f"settings.yml: дубли записей repositories: {duplicates}"
+        )
 
     def test_manage_settings_protection(self) -> None:
         body = apply.protection_body(self._entry("free-autonomy-harness/fah-manage-settings"))
