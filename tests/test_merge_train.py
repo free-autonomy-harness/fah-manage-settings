@@ -342,6 +342,9 @@ class MergeTrainTestCase(unittest.TestCase):
                 # должны ждать/повторять. Retry-тесты включают его сами.
                 mt.RETRY_BUDGET_ENV: "0",
                 mt.RETRY_INTERVAL_ENV: "",
+                # Авто-каналы -- опциональная ёмкость: ambient env не должен
+                # незаметно включать scan/API-вызовы в чужих тестах.
+                mt.AUTO_CHANNELS_ENV: "",
             },
         )
         patcher.start()
@@ -3610,6 +3613,430 @@ class RetryTest(MergeTrainTestCase):
         self.assertEqual(clock.now, 0.0)
 
 
+# --------------------------------------------------------------- auto channels
+SHELL_REPO = "free-autonomy-harness/fah-shell"
+
+
+def guard_fixture(ids: set[str], enabled: set[str]) -> str:
+    """Guard-тест с двумя ожидаемыми множествами и len(POLICIES)."""
+    id_lines = "\n".join(f'                "{item}",' for item in sorted(ids))
+    enabled_lines = "\n".join(
+        f'                "{item}",' for item in sorted(enabled)
+    )
+    return f'''"""Guard fixture."""
+import unittest
+
+
+class GuardTest(unittest.TestCase):
+    def test_enabled_channels_are_exactly_the_current_open_wave(self) -> None:
+        self.assertEqual(
+            {{cid for cid, p in POLICIES.items() if p.enabled}},
+            {{
+{enabled_lines}
+            }},
+        )
+
+    def test_required_channels_and_frozen_policy_are_exact(self) -> None:
+        self.assertEqual(len(POLICIES), {len(ids)})
+        self.assertEqual(
+            set(POLICIES),
+            {{
+{id_lines}
+            }},
+        )
+'''
+
+
+def auto_check_runs_handler(runs_by_name: dict[str, list[dict]]):
+    """check-runs: с ``check_name`` -- только это имя, без него -- все runs.
+
+    channel_gen.scan читает ВСЕ runs одним запросом, а classify_meta_review/
+    native_check_verdict спрашивают по имени.
+    """
+
+    def handler(path: str) -> dict:
+        query = parse_qs(urlparse(path).query)
+        name = (query.get("check_name") or [""])[0]
+        if name:
+            return {"check_runs": runs_by_name.get(name, [])}
+        runs = [run for group in runs_by_name.values() for run in group]
+        return {"check_runs": runs}
+
+    return handler
+
+
+class AutoChannelsFlagTest(unittest.TestCase):
+    def test_unset_or_empty_is_off(self) -> None:
+        for env in ({}, {mt.AUTO_CHANNELS_ENV: ""}, {mt.AUTO_CHANNELS_ENV: "  "}):
+            enabled, _reason = mt.auto_channels_flag(env)
+            self.assertFalse(enabled, env)
+
+    def test_true_values_enable(self) -> None:
+        for raw in ("1", "true", "TRUE", " yes ", "on"):
+            enabled, _reason = mt.auto_channels_flag({mt.AUTO_CHANNELS_ENV: raw})
+            self.assertTrue(enabled, raw)
+
+    def test_garbage_is_off_with_warning(self) -> None:
+        stderr = io.StringIO()
+        with redirect_stderr(stderr):
+            enabled, reason = mt.auto_channels_flag({mt.AUTO_CHANNELS_ENV: "maybe"})
+        self.assertFalse(enabled)
+        self.assertIn("некорректен", reason)
+        self.assertIn("WARNING", stderr.getvalue())
+
+
+class AutoChannelsTest(MergeTrainTestCase):
+    REPO = SHELL_REPO
+
+    # ------------------------------------------------------------- fixtures
+    def write_guard(self, ids: set[str], enabled: set[str]) -> str:
+        fd, path = tempfile.mkstemp(suffix=".py")
+        os.close(fd)
+        self._temp_files.append(path)
+        Path(path).write_text(guard_fixture(ids, enabled), encoding="utf-8")
+        return path
+
+    def route_open_pulls(self, pulls: list[dict], repo: str | None = None) -> None:
+        self.reader.on_get(f"/repos/{repo or self.REPO}/pulls?state=open", pulls)
+
+    def route_target_pull(
+        self,
+        policy: mdm.ChannelPolicy,
+        *,
+        sha: str = OTHER_SHA,
+        review_runs: list[dict] | None = None,
+        native_runs: dict[str, list[dict]] | None = None,
+        file_names: list[str] | None = None,
+    ) -> None:
+        repo = policy.repository
+        names = file_names or ["src/a.py", "src/b.py"]
+        entries = [file_entry(name) for name in names]
+        # files -- раньше PR: FakeGitHub матчит по prefix, а /pulls/N/files
+        # начинается с /pulls/N.
+        self.reader.on_get(f"/repos/{repo}/pulls/{policy.pr}/files", entries)
+        self.reader.on_get(
+            f"/repos/{repo}/pulls/{policy.pr}",
+            pr_payload(policy, sha=sha, changed_files=len(entries)),
+        )
+        runs_by_name: dict[str, list[dict]] = {}
+        for name in policy.native_checks:
+            runs_by_name[name] = (
+                native_runs[name]
+                if native_runs is not None and name in native_runs
+                else [native_run(name=name, sha=sha)]
+            )
+        runs_by_name["meta-review"] = review_runs or []
+        self.reader.on_get(
+            f"/repos/{repo}/commits/{sha}/check-runs",
+            auto_check_runs_handler(runs_by_name),
+        )
+
+    def route_policy_main(self, *policies: mdm.ChannelPolicy) -> None:
+        self.reader.on_get(
+            f"/repos/{MANAGE_REPO}/contents/manual-dev-channels.yml?ref=main",
+            contents_payload(policy_document(*policies)),
+        )
+
+    def route_policy_at(self, ref: str, *policies: mdm.ChannelPolicy) -> None:
+        self.reader.on_get(
+            f"/repos/{MANAGE_REPO}/contents/manual-dev-channels.yml?ref={ref}",
+            contents_payload(policy_document(*policies)),
+        )
+
+    def route_manage_open_pulls(self, pulls: list[dict]) -> None:
+        self.reader.on_get(f"/repos/{MANAGE_REPO}/pulls?state=open", pulls)
+
+    def run_auto(
+        self,
+        manifest: str,
+        guard: str,
+        *extra: str,
+        env_value: str = "true",
+    ) -> tuple[int, str, str]:
+        with mock.patch.dict(os.environ, {mt.AUTO_CHANNELS_ENV: env_value}):
+            return self.run_cli(
+                self.base_argv(manifest)
+                + ["--guard-test", guard, *extra]
+            )
+
+    def ready_scenario(self) -> tuple[mdm.ChannelPolicy, mdm.ChannelPolicy, str, str]:
+        """Существующий (draft) канал + готовый PR без канала."""
+        existing = channel(
+            "shell-1", repository=self.REPO, pr=1, head_ref="feat/existing"
+        )
+        self.setup_channel(existing, draft=True)
+        target = channel(
+            "fah-shell-5",
+            repository=self.REPO,
+            pr=5,
+            head_ref="feat/new",
+            native_checks=("unit", "parity"),
+        )
+        self.route_target_pull(target, review_runs=[success_run(sha=OTHER_SHA)])
+        self.route_open_pulls([{"number": 5}])
+        manifest = self.write_manifest(existing)
+        guard = self.write_guard({"shell-1"}, {"shell-1"})
+        self.route_policy_main(existing)
+        self.route_manage_open_pulls([])
+        return existing, target, manifest, guard
+
+    # ---------------------------------------------------------------- tests
+    def test_flag_off_makes_no_scan_calls(self) -> None:
+        existing = channel(
+            "shell-1", repository=self.REPO, pr=1, head_ref="feat/existing"
+        )
+        self.setup_channel(existing, draft=True)
+        manifest = self.write_manifest(existing)
+        guard = self.write_guard({"shell-1"}, {"shell-1"})
+        code, stdout, _stderr = self.run_auto(manifest, guard, "--apply", env_value="")
+        self.assertEqual(code, 0)
+        plan = json.loads(stdout)
+        self.assertFalse(plan["auto_channels"]["enabled"])
+        self.assertEqual(plan["auto_channels"]["proposed"], [])
+        self.assertFalse(
+            [path for path in self.reader.gets if "/pulls?state=open" in path],
+            "флаг off не должен сканировать открытые PR",
+        )
+
+    def test_garbage_flag_is_off_and_does_not_scan(self) -> None:
+        existing = channel(
+            "shell-1", repository=self.REPO, pr=1, head_ref="feat/existing"
+        )
+        self.setup_channel(existing, draft=True)
+        manifest = self.write_manifest(existing)
+        guard = self.write_guard({"shell-1"}, {"shell-1"})
+        code, stdout, stderr = self.run_auto(
+            manifest, guard, "--apply", env_value="garbage"
+        )
+        self.assertEqual(code, 0)
+        self.assertIn("WARNING", stderr)
+        plan = json.loads(stdout)
+        self.assertFalse(plan["auto_channels"]["enabled"])
+        self.assertEqual(plan["auto_channels"]["proposed"], [])
+        self.assertFalse(
+            [path for path in self.reader.gets if "/pulls?state=open" in path]
+        )
+
+    def test_flag_on_proposes_ready_pr_and_stays_read_only(self) -> None:
+        _existing, target, manifest, guard = self.ready_scenario()
+        secret = "ghp_" + "s" * 24
+        with mock.patch.dict(os.environ, {"GH_TOKEN": secret}):
+            code, stdout, stderr = self.run_auto(manifest, guard, "--apply")
+        self.assertEqual(code, 0, stderr)
+        plan = json.loads(stdout)
+        auto = plan["auto_channels"]
+        self.assertTrue(auto["enabled"])
+        self.assertEqual(len(auto["proposed"]), 1, auto["skipped"])
+        proposal = auto["proposed"][0]
+        self.assertEqual(proposal["channel_id"], target.channel_id)
+        self.assertEqual(proposal["repository"], self.REPO)
+        self.assertEqual(proposal["pr"], 5)
+        self.assertEqual(proposal["head_sha"], OTHER_SHA)
+        self.assertIn(f"  {target.channel_id}:", proposal["manifest_text"])
+        self.assertIn(f'"{target.channel_id}"', proposal["guard_text"])
+        self.assertTrue(
+            proposal["pr_title"].startswith(f"[auto-channel] {target.channel_id}")
+        )
+        self.assertNotIn(secret, stdout)
+        # train ничего не мутирует: ни dispatch'а, ни записи.
+        self.assertEqual(self.app.posts, [])
+
+    def test_no_proposal_without_meta_review_approve(self) -> None:
+        existing = channel(
+            "shell-1", repository=self.REPO, pr=1, head_ref="feat/existing"
+        )
+        self.setup_channel(existing, draft=True)
+        target = channel(
+            "fah-shell-5",
+            repository=self.REPO,
+            pr=5,
+            head_ref="feat/new",
+            native_checks=("unit", "parity"),
+        )
+        # meta-review нет вовсе: native success сам по себе не канал.
+        self.route_target_pull(target, review_runs=[])
+        self.route_open_pulls([{"number": 5}])
+        manifest = self.write_manifest(existing)
+        guard = self.write_guard({"shell-1"}, {"shell-1"})
+        self.route_policy_main(existing)
+        self.route_manage_open_pulls([])
+        code, stdout, _ = self.run_auto(manifest, guard, "--apply")
+        self.assertEqual(code, 0)
+        auto = json.loads(stdout)["auto_channels"]
+        self.assertEqual(auto["proposed"], [])
+        self.assertTrue(
+            any("meta-review" in item["reason"] for item in auto["skipped"])
+        )
+
+    def test_no_proposal_when_native_check_fails(self) -> None:
+        existing = channel(
+            "shell-1", repository=self.REPO, pr=1, head_ref="feat/existing"
+        )
+        self.setup_channel(existing, draft=True)
+        target = channel(
+            "fah-shell-5",
+            repository=self.REPO,
+            pr=5,
+            head_ref="feat/new",
+            native_checks=("unit", "parity"),
+        )
+        self.route_target_pull(
+            target,
+            review_runs=[success_run(sha=OTHER_SHA)],
+            native_runs={"unit": [native_run(name="unit", sha=OTHER_SHA, conclusion="failure")]},
+        )
+        self.route_open_pulls([{"number": 5}])
+        manifest = self.write_manifest(existing)
+        guard = self.write_guard({"shell-1"}, {"shell-1"})
+        self.route_policy_main(existing)
+        self.route_manage_open_pulls([])
+        code, stdout, _ = self.run_auto(manifest, guard, "--apply")
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(stdout)["auto_channels"]["proposed"], [])
+
+    def test_existing_channel_is_not_proposed_twice(self) -> None:
+        existing = channel(
+            "shell-1", repository=self.REPO, pr=5, head_ref="feat/new"
+        )
+        self.setup_channel(existing, draft=True)
+        self.route_open_pulls([{"number": 5}])
+        manifest = self.write_manifest(existing)
+        guard = self.write_guard({"shell-1"}, {"shell-1"})
+        self.route_policy_main(existing)
+        self.route_manage_open_pulls([])
+        code, stdout, _ = self.run_auto(manifest, guard, "--apply")
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(stdout)["auto_channels"]["proposed"], [])
+
+    def test_duplicate_head_ref_is_not_proposed(self) -> None:
+        existing = channel(
+            "shell-1", repository=self.REPO, pr=1, head_ref="feat/new"
+        )
+        self.setup_channel(existing, draft=True)
+        target = channel(
+            "fah-shell-5",
+            repository=self.REPO,
+            pr=5,
+            head_ref="feat/new",
+            native_checks=("unit", "parity"),
+        )
+        self.route_target_pull(target, review_runs=[success_run(sha=OTHER_SHA)])
+        self.route_open_pulls([{"number": 5}])
+        manifest = self.write_manifest(existing)
+        guard = self.write_guard({"shell-1"}, {"shell-1"})
+        self.route_policy_main(existing)
+        self.route_manage_open_pulls([])
+        code, stdout, _ = self.run_auto(manifest, guard, "--apply")
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(stdout)["auto_channels"]["proposed"], [])
+
+    def test_open_policy_draft_blocks_duplicate_proposal(self) -> None:
+        existing = channel(
+            "shell-1", repository=self.REPO, pr=1, head_ref="feat/existing"
+        )
+        self.setup_channel(existing, draft=True)
+        target = channel(
+            "fah-shell-5",
+            repository=self.REPO,
+            pr=5,
+            head_ref="feat/new",
+            native_checks=("unit", "parity"),
+        )
+        self.route_target_pull(target, review_runs=[success_run(sha=OTHER_SHA)])
+        self.route_open_pulls([{"number": 5}])
+        manifest = self.write_manifest(existing)
+        guard = self.write_guard({"shell-1"}, {"shell-1"})
+        self.route_policy_main(existing)
+        draft_sha = "d" * 40
+        self.route_manage_open_pulls(
+            [{"number": 9, "head": {"sha": draft_sha}}]
+        )
+        self.route_policy_at(draft_sha, target)
+        code, stdout, _ = self.run_auto(manifest, guard, "--apply")
+        self.assertEqual(code, 0)
+        auto = json.loads(stdout)["auto_channels"]
+        self.assertEqual(auto["proposed"], [])
+        self.assertTrue(
+            any(
+                "policy-PR #9" in item["reason"] for item in auto["skipped"]
+            ),
+            auto["skipped"],
+        )
+
+    def test_policy_pr_is_left_to_self_channel(self) -> None:
+        # Policy-PR не получает обычный add-канал: его self-канал добавляет
+        # channel_gen self после создания PR (иначе E-DUP-PR на одном PR).
+        existing = channel(
+            "fah-manage-settings-1",
+            repository=MANAGE_REPO,
+            pr=1,
+            head_ref="feat/existing",
+            native_checks=("test",),
+        )
+        self.setup_channel(existing, draft=True)
+        target = channel(
+            "fah-manage-settings-9",
+            repository=MANAGE_REPO,
+            pr=9,
+            head_ref="policy/wave",
+            native_checks=("test",),
+        )
+        self.route_target_pull(
+            target,
+            review_runs=[success_run(sha=OTHER_SHA)],
+            file_names=["manual-dev-channels.yml", "tests/test_manual_dev_merge.py"],
+        )
+        self.route_open_pulls([{"number": 9}], repo=MANAGE_REPO)
+        manifest = self.write_manifest(existing)
+        guard = self.write_guard({"fah-manage-settings-1"}, {"fah-manage-settings-1"})
+        self.route_policy_main(existing)
+        code, stdout, _ = self.run_auto(manifest, guard, "--apply")
+        self.assertEqual(code, 0)
+        auto = json.loads(stdout)["auto_channels"]
+        self.assertEqual(auto["proposed"], [])
+        self.assertTrue(
+            any("self" in item["reason"] for item in auto["skipped"]),
+            auto["skipped"],
+        )
+
+    def test_offline_gate_failure_skips_proposal(self) -> None:
+        _existing, _target, manifest, guard = self.ready_scenario()
+        with mock.patch.object(
+            mt, "offline_channel_gate", return_value=["E-GUARD-ID -: broken"]
+        ):
+            code, stdout, _ = self.run_auto(manifest, guard, "--apply")
+        self.assertEqual(code, 0)
+        auto = json.loads(stdout)["auto_channels"]
+        self.assertEqual(auto["proposed"], [])
+        self.assertTrue(
+            any("offline gate" in item["reason"] for item in auto["skipped"])
+        )
+
+    def test_offline_channel_gate_accepts_generated_draft(self) -> None:
+        existing = channel(
+            "shell-1", repository=self.REPO, pr=1, head_ref="feat/existing"
+        )
+        manifest_text = (
+            "version: 1\nowner: free-autonomy-harness\nchannels:\n"
+            "  shell-1:\n"
+            "    enabled: true\n"
+            f"    repository: {existing.repository}\n"
+            "    base_ref: main\n"
+            f"    head_ref: {existing.head_ref}\n"
+            f"    pr: {existing.pr}\n"
+            "    native_checks: [unit]\n"
+            "    issue: null\n"
+            "    issue_repo: null\n"
+            "    allowed_paths:\n"
+            "      - src/a.py\n"
+        )
+        guard = guard_fixture({"shell-1"}, {"shell-1"})
+        self.assertEqual(mt.offline_channel_gate(manifest_text, guard), [])
+        broken = guard_fixture({"shell-1", "ghost-2"}, {"shell-1"})
+        errors = mt.offline_channel_gate(manifest_text, broken)
+        self.assertTrue(any("E-GUARD-ID" in error for error in errors), errors)
+
+
 # -------------------------------------------------------------------- yaml
 class WorkflowTest(unittest.TestCase):
     def setUp(self) -> None:
@@ -3726,8 +4153,7 @@ class WorkflowTest(unittest.TestCase):
         self.assertIn('dispatch_actor="${APP_SLUG}[bot]"', step["run"])
         self.assertNotIn("${{ github.actor }}", step["run"])
 
-    def test_lane_concurrency_is_passed_from_repository_variable(self) -> None:
-        # Лимит полосы -- декларативная переменная репозитория, не константа
+    def test_lane_concurrency_is_passed_from_repository_variable(self) -> None:        # Лимит полосы -- декларативная переменная репозитория, не константа
         # workflow: пусто -> default 1 в scripts/merge_train.py.
         steps = {
             str(step.get("name") or ""): step
@@ -3755,6 +4181,100 @@ class WorkflowTest(unittest.TestCase):
             env["HARNESS_TRAIN_RETRY_INTERVAL_SECONDS"],
             "${{ vars.HARNESS_TRAIN_RETRY_INTERVAL_SECONDS }}",
         )
+
+    def test_auto_channels_flag_is_passed_from_repository_variable(self) -> None:
+        # T133(2): ёмкость авто-каналов -- декларативная repository variable,
+        # не константа: пусто/мусор -> off (прежнее поведение).
+        steps = {
+            str(step.get("name") or ""): step
+            for step in self.doc["jobs"]["train"]["steps"]
+        }
+        env = steps["Run merge train"]["env"]
+        self.assertEqual(
+            env["HARNESS_AUTO_CHANNELS"], "${{ vars.HARNESS_AUTO_CHANNELS }}"
+        )
+
+
+class AutoChannelWorkflowTest(unittest.TestCase):
+    """auto-channel.yml: отдельный workflow применяет proposals train'а.
+
+    merge-train read-only, поэтому PR открывает именно этот workflow; он
+    обязан: ходить только по завершении train'а на main, держать App-токен под
+    общим ref-guard'ом, читать artifact workflow-токеном и запускать
+    auto_channel.py, а не самому собирать YAML/guard руками.
+    """
+
+    PATH = ROOT / ".github" / "workflows" / "auto-channel.yml"
+    GUARD = (
+        "github.event_name != 'workflow_dispatch' "
+        "|| github.ref == 'refs/heads/main'"
+    )
+
+    def setUp(self) -> None:
+        self.doc = yaml.safe_load(self.PATH.read_text(encoding="utf-8")) or {}
+        self.on = self.doc.get(True, self.doc.get("on")) or {}
+        self.job = (self.doc.get("jobs") or {}).get("propose") or {}
+        self.steps = {
+            str(step.get("name") or ""): step
+            for step in self.job.get("steps") or []
+            if isinstance(step, dict)
+        }
+
+    def test_file_exists_and_triggers_on_merge_train_main(self) -> None:
+        self.assertTrue(self.PATH.is_file())
+        event = self.on.get("workflow_run") or {}
+        self.assertEqual(event.get("workflows"), ["manage / merge-train"])
+        self.assertEqual(event.get("types"), ["completed"])
+        self.assertEqual(event.get("branches"), ["main"])
+
+    def test_permissions_are_read_only_for_workflow_token(self) -> None:
+        self.assertEqual(
+            self.doc.get("permissions"),
+            {"actions": "read", "contents": "read"},
+        )
+        self.assertEqual(
+            (self.doc.get("concurrency") or {}).get("group"),
+            "manage-auto-channel",
+        )
+        self.assertFalse(
+            (self.doc.get("concurrency") or {}).get("cancel-in-progress")
+        )
+
+    def test_app_token_step_is_under_common_ref_guard(self) -> None:
+        self.assertEqual(str(self.job.get("if") or ""), self.GUARD)
+        self.assertEqual(self.job.get("environment"), "merge-train")
+        token = self.steps["Admin App token"]["with"]
+        self.assertEqual(token["permission-contents"], "write")
+        self.assertEqual(token["permission-pull-requests"], "write")
+        self.assertNotIn("permission-actions", token)
+
+    def test_checkout_uses_app_token_and_plan_is_downloaded_read_only(self) -> None:
+        checkout = next(
+            step
+            for step in self.job["steps"]
+            if str(step.get("uses") or "").startswith("actions/checkout@")
+        )
+        self.assertEqual(checkout["with"]["ref"], "main")
+        self.assertEqual(
+            checkout["with"]["token"], "${{ steps.app.outputs.token }}"
+        )
+        download = self.steps["Download merge-train plan"]
+        self.assertEqual(
+            download["env"]["GH_TOKEN"], "${{ secrets.GITHUB_TOKEN }}"
+        )
+        self.assertEqual(
+            download["env"]["RUN_ID"], "${{ github.event.workflow_run.id }}"
+        )
+
+    def test_apply_step_delegates_to_auto_channel_script(self) -> None:
+        run = self.steps["Apply auto-channel proposals"]["run"]
+        self.assertIn("scripts/auto_channel.py apply-all", run)
+        self.assertIn("merge-train-plan.json", run)
+        env = self.steps["Apply auto-channel proposals"]["env"]
+        self.assertEqual(env["GH_TOKEN"], "${{ secrets.GITHUB_TOKEN }}")
+        self.assertEqual(env["APP_TOKEN"], "${{ steps.app.outputs.token }}")
+        # Данные artifact не интерполируются в run-скрипт.
+        self.assertNotIn("${{ inputs.", run)
 
 
 class MergerWorkflowTest(unittest.TestCase):

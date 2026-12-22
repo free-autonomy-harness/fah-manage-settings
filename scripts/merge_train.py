@@ -87,6 +87,17 @@ pause и SHA, только что обработанный merger'ом. Любо
     (есть только в ветке) пропускается до trusted-merger policy_ref-механизма
     (fah-manage-settings#86); расхождение -> skip.
 
+Авто-каналы (T133(2), декларативный флаг ``HARNESS_AUTO_CHANNELS`` со
+значением 1/true/yes/on; отсутствие/мусор = прежнее поведение off): после
+оценки каналов train read-only сканирует открытые PR тех repository, что уже
+есть в policy, и для готового PR БЕЗ канала (open/non-draft/base main/
+mergeable, native checks success на exact head, независимый meta-review
+approve на exact head, запись отсутствует в live main и открытых policy-PR)
+формирует policy-драфт через ``channel_gen add`` + offline strict gate.
+Предложения кладутся в plan artifact (``auto_channels.proposed``), а PR
+открывает отдельный workflow ``auto-channel.yml``; сам train для них ничего
+не пишет и не диспатчит.
+
 Никаких direct merge/force/самодельных check-run'ов: мутирующие операции --
 ``POST .../manual-dev-merge.yml/dispatches`` и (только когда required
 producer-статуса нет) ``POST <repo>/actions/workflows/<producer>/dispatches``.
@@ -132,6 +143,7 @@ import io
 import json
 import os
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.parse
@@ -147,6 +159,7 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import channel_gen as cg  # noqa: E402
 import manual_dev_merge as mdm  # noqa: E402
 import snap_priority  # noqa: E402
 from gh import GitHub, GitHubError  # noqa: E402
@@ -1931,6 +1944,455 @@ def snap_prioritize(
     return [by_id[channel_id] for channel_id in order], audit
 
 
+# --------------------------------------------------------------- auto channels
+# T133(2) владельца: «каналы и проверки должны происходить сами, без ручных
+# сборок A».  Здесь train только ОБНАРУЖИВАЕТ merge-ready PR без канала и
+# кладёт готовый policy-драфт (YAML + guard + PR-описание) в plan artifact:
+# train остаётся read-only by design (GET'ы + dispatch POST'ы).  Применяет
+# драфт отдельный workflow ``auto-channel.yml`` через ``scripts/auto_channel.py``
+# (channel_gen add/self, offline strict gate, ветка/PR).
+#
+# Флаг -- декларативная ёмкость (repository variable HARNESS_AUTO_CHANNELS):
+# отсутствие/мусор = прежнее поведение off, никаких хардкодов.
+AUTO_CHANNELS_ENV = "HARNESS_AUTO_CHANNELS"
+AUTO_CHANNELS_TRUE = frozenset({"1", "true", "yes", "on"})
+AUTO_CHANNEL_MARKER = "[auto-channel]"
+
+
+def auto_channels_flag(env: Mapping[str, str] | None = None) -> tuple[bool, str]:
+    """(включено?, причина) для ``HARNESS_AUTO_CHANNELS``; default off.
+
+    Включает только явное ``1/true/yes/on``.  Отсутствие/пусто -- тихий off
+    (прежнее поведение); мусор -- off + warning в stderr, чтобы ошибка
+    конфигурации была видна в логе, а не тихо меняла поведение.
+    """
+    source = os.environ if env is None else env
+    raw = str(source.get(AUTO_CHANNELS_ENV) or "").strip()
+    if not raw:
+        return False, f"{AUTO_CHANNELS_ENV} не задан -- авто-каналы выключены"
+    if raw.lower() in AUTO_CHANNELS_TRUE:
+        return True, f"{AUTO_CHANNELS_ENV}={raw}"
+    print(
+        f"merge_train: WARNING {AUTO_CHANNELS_ENV}={raw!r} некорректен "
+        "(нужно 1/true/yes/on) -- авто-каналы выключены",
+        file=sys.stderr,
+    )
+    return False, f"{AUTO_CHANNELS_ENV}={raw!r} некорректен -- авто-каналы выключены"
+
+
+@dataclass(frozen=True)
+class AutoChannelProposal:
+    """Готовый policy-драфт для PR без канала (read-only, ничего не мутирует).
+
+    ``manifest_text``/``guard_text`` -- результат ``channel_gen add`` поверх
+    текущего main-checkout'а; ``pr_title``/``pr_body`` -- описание policy-PR.
+    Секретов здесь нет и быть не может: только public-метаданные PR и policy.
+    """
+
+    channel_id: str
+    repository: str
+    pr: int
+    head_ref: str
+    head_sha: str
+    native_checks: tuple[str, ...]
+    allowed_paths: tuple[str, ...]
+    review_run_id: int
+    manifest_text: str
+    guard_text: str
+    pr_title: str
+    pr_body: str
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "channel_id": self.channel_id,
+            "repository": self.repository,
+            "pr": self.pr,
+            "head_ref": self.head_ref,
+            "head_sha": self.head_sha,
+            "native_checks": list(self.native_checks),
+            "allowed_paths": list(self.allowed_paths),
+            "review_run_id": self.review_run_id,
+            "manifest_text": self.manifest_text,
+            "guard_text": self.guard_text,
+            "pr_title": self.pr_title,
+            "pr_body": self.pr_body,
+        }
+
+
+def _policy_coverage(
+    channels: Mapping[str, Any],
+    *,
+    repository: str,
+    pr: int,
+    head_ref: str,
+    channel_id: str,
+    where: str,
+) -> str:
+    """Причина, почему запись для PR уже существует (или "")."""
+    if channel_id in channels:
+        return f"канал {channel_id} уже есть в {where}"
+    for other, raw in sorted(channels.items()):
+        if not isinstance(raw, dict):
+            continue
+        if raw.get("repository") == repository and raw.get("pr") == pr:
+            return f"канал {other} уже покрывает {repository}#{pr} в {where}"
+        if raw.get("repository") == repository and raw.get("head_ref") == head_ref:
+            return f"head_ref {head_ref!r} уже занят каналом {other} в {where}"
+    return ""
+
+
+class PolicyDraftIndex:
+    """Live-проверка «канала ещё нет»: main + открытые policy-PR.
+
+    Локальный checkout может отставать от main, а открытая policy-ветка уже
+    содержит черновик записи -- повторный proposal создал бы дубль.  Policy
+    читается по ref через contents API (только GET); ошибка чтения -- отказ от
+    proposal (fail-closed), а не догадка.
+    """
+
+    def __init__(self, gh_read: Any) -> None:
+        self._gh = gh_read
+        self._main: dict[str, dict[str, Any]] | None = None
+        self._open_docs: dict[int, dict[str, dict[str, Any]]] | None = None
+
+    @staticmethod
+    def _parse_contents(data: Any, ref: str) -> dict[str, dict[str, Any]]:
+        if not isinstance(data, dict):
+            raise MergeTrainError(
+                f"policy {ref}: GitHub вернул неожиданный payload contents"
+            )
+        if str(data.get("encoding") or "") != "base64" or not data.get("content"):
+            raise MergeTrainError(f"policy {ref}: contents API без base64 content")
+        try:
+            compact = "".join(str(data.get("content") or "").split())
+            raw = base64.b64decode(compact, validate=True)
+        except (binascii.Error, ValueError) as exc:
+            raise MergeTrainError(f"policy {ref}: невалидный base64: {exc}") from exc
+        try:
+            doc = yaml.safe_load(raw)
+        except yaml.YAMLError as exc:
+            raise MergeTrainError(f"policy {ref}: не YAML: {exc}") from exc
+        entries = doc.get("channels") if isinstance(doc, dict) else None
+        if not isinstance(entries, dict):
+            raise MergeTrainError(f"policy {ref}: нет channels mapping")
+        return {
+            str(channel_id): entry
+            for channel_id, entry in entries.items()
+            if isinstance(entry, dict)
+        }
+
+    def _channels_at(self, ref: str) -> dict[str, dict[str, Any]]:
+        quoted = urllib.parse.quote(ref, safe="")
+        data = self._gh.get(
+            f"/repos/{MANAGE_REPO}/contents/{POLICY_FILE}?ref={quoted}"
+        )
+        return self._parse_contents(data, ref)
+
+    def main_channels(self) -> dict[str, dict[str, Any]]:
+        if self._main is None:
+            self._main = self._channels_at(DEFAULT_BRANCH)
+        return self._main
+
+    def open_policy_channels(self) -> dict[int, dict[str, dict[str, Any]]]:
+        if self._open_docs is not None:
+            return self._open_docs
+        docs: dict[int, dict[str, dict[str, Any]]] = {}
+        for pull in cg.list_open_pulls(cg.ApiCache(self._gh), MANAGE_REPO):
+            number = pull.get("number")
+            head = pull.get("head") if isinstance(pull.get("head"), dict) else {}
+            sha = str(head.get("sha") or "")
+            if not sha or not isinstance(number, int) or isinstance(number, bool):
+                continue
+            try:
+                docs[number] = self._channels_at(sha)
+            except GitHubError as exc:
+                if exc.status != 404:
+                    raise
+                docs[number] = {}
+        self._open_docs = docs
+        return docs
+
+    def blocking_reason(
+        self, *, repository: str, pr: int, head_ref: str, channel_id: str
+    ) -> str:
+        reason = _policy_coverage(
+            self.main_channels(),
+            repository=repository,
+            pr=pr,
+            head_ref=head_ref,
+            channel_id=channel_id,
+            where=f"policy {DEFAULT_BRANCH}",
+        )
+        if reason:
+            return reason
+        for number, doc in sorted(self.open_policy_channels().items()):
+            reason = _policy_coverage(
+                doc,
+                repository=repository,
+                pr=pr,
+                head_ref=head_ref,
+                channel_id=channel_id,
+                where=f"открытой policy-PR #{number}",
+            )
+            if reason:
+                return reason
+        return ""
+
+
+def offline_channel_gate(manifest_text: str, guard_text: str) -> list[str]:
+    """``channel_gen check --offline --strict`` по сгенерированному драфту.
+
+    Драфт пишется во временные файлы и проверяется теми же правилами, что CI
+    policy-PR (схема, дубли, guard-множества), без единого API-вызова.  Пустой
+    список = чисто; иначе -- ERROR-причины, по которым proposal не выдаётся.
+    """
+    with tempfile.TemporaryDirectory(prefix="auto-channel-") as tmp:
+        manifest_path = Path(tmp) / POLICY_FILE
+        guard_path = Path(tmp) / "test_manual_dev_merge.py"
+        manifest_path.write_text(manifest_text, encoding="utf-8")
+        guard_path.write_text(guard_text, encoding="utf-8")
+        generator = cg.ChannelGen(
+            None, cg.PolicyManifest(manifest_path), cg.GuardTest(guard_path)
+        )
+        result = generator.check(offline=True, strict=True, require_guard=True)
+        return [
+            f"{finding.code} {finding.channel}: {finding.detail}"
+            for finding in result.findings
+            if finding.effective_severity(True) == "error"
+        ]
+
+
+def _proposal_body(candidate: cg.Candidate, review: ReviewState) -> str:
+    native = ", ".join(
+        f"{name}={candidate.native.get(name, 'missing')}"
+        for name in candidate.native_checks
+    )
+    return "\n".join(
+        [
+            f"Авто-канал (T133(2)): policy-запись для {candidate.repo}#{candidate.pr}.",
+            "",
+            f"- канал: `{candidate.channel_id}`",
+            f"- exact head: `{candidate.head_sha}`",
+            f"- native checks: {native}",
+            f"- независимый meta-review: `approve` на exact head (check id={review.run_id})",
+            f"- allowed_paths: {len(candidate.allowed_paths)} файл(ов) из Files API",
+            "",
+            "Запись и guard-множества сгенерированы `channel_gen add`; self-канал "
+            "этого policy-PR добавляется `channel_gen self` после создания PR.",
+            "",
+            "Почему PR открывает отдельный workflow, а не merge-train: train "
+            "read-only by design (GET + dispatch POST); открытие PR требует "
+            "contents/pull-requests write, поэтому train только предлагает "
+            "драфт в plan artifact, а применяет его "
+            "`.github/workflows/auto-channel.yml`.",
+        ]
+    )
+
+
+def plan_auto_channels(
+    gh_read: Any,
+    channels: Mapping[str, mdm.ChannelPolicy],
+    *,
+    manifest_path: Path,
+    guard_path: Path,
+    reviewer_app_id: int,
+    env: Mapping[str, str] | None = None,
+) -> dict[str, Any]:
+    """Read-only discovery: готовые PR без канала -> policy-драфты.
+
+    Сканируются только repository, которые уже присутствуют в enabled
+    policy (никакого нового списка репо и хардкодов).  PR считается готовым
+    ровно при: open/non-draft/base main/mergeable/native success на exact
+    head (вердикт ``candidate`` channel_gen'а), независимом meta-review
+    ``approve`` на exact head, отсутствии записи (id/repo+PR/head_ref) в live
+    main и открытых policy-PR, успешном ``channel_gen add`` и чистом offline
+    strict gate.  Любое сомнение -- skip с причиной, а не proposal.
+    """
+    enabled, flag_reason = auto_channels_flag(env)
+    plan: dict[str, Any] = {
+        "enabled": enabled,
+        "reason": flag_reason,
+        "repositories": [],
+        "proposed": [],
+        "skipped": [],
+    }
+    if not enabled:
+        return plan
+    try:
+        manifest = cg.PolicyManifest(manifest_path)
+        guard = cg.GuardTest(guard_path)
+        if not guard.exists:
+            raise cg.ChannelGenError(f"guard-тест не найден: {guard_path}")
+    except cg.ChannelGenError as exc:
+        plan["reason"] = f"channel_gen: {exc}"
+        return plan
+    repositories = sorted({policy.repository for policy in channels.values()})
+    plan["repositories"] = repositories
+    if not repositories:
+        plan["reason"] = "нет enabled каналов -- нечего сканировать"
+        return plan
+    generator = cg.ChannelGen(cg.ApiCache(gh_read), manifest, guard)
+    drafts = PolicyDraftIndex(gh_read)
+
+    def skip(repository: str, pr: int, channel_id: str, reason: str) -> None:
+        plan["skipped"].append(
+            {
+                "repository": repository,
+                "pr": pr,
+                "channel_id": channel_id,
+                "reason": reason,
+            }
+        )
+
+    for repository in repositories:
+        try:
+            candidates = generator.scan([repository])
+        except (GitHubError, cg.ChannelGenError) as exc:
+            # GITHUB_TOKEN привязан к repository job'а: чужой repo может
+            # ответить 403/404. Это не повод валить train -- пропускаем.
+            skip(repository, 0, "", f"scan: {exc}")
+            continue
+        for candidate in candidates:
+            if candidate.verdict != "candidate":
+                # existing/duplicate-head/stacked/draft/missing-native/
+                # not-mergeable/missing-context -- не готов к каналу.
+                continue
+            if candidate.repo == MANAGE_REPO and set(cg.POLICY_PR_PATHS) & set(
+                candidate.allowed_paths
+            ):
+                # Policy-PR получает self-канал через ``channel_gen self``
+                # (после создания PR), а не обычную add-запись: id совпал бы с
+                # self-каналом и сломал бы E-DUP-PR.
+                skip(
+                    candidate.repo,
+                    candidate.pr,
+                    candidate.channel_id,
+                    "policy-PR: канал добавляется channel_gen self, не auto add",
+                )
+                continue
+            probe = mdm.ChannelPolicy(
+                channel_id=candidate.channel_id,
+                enabled=False,
+                repository=candidate.repo,
+                base_ref=candidate.base_ref or DEFAULT_BRANCH,
+                head_ref=candidate.head_ref,
+                pr=candidate.pr,
+                native_checks=candidate.native_checks,
+                issue=None,
+                issue_repo=None,
+                allowed_paths=None,
+            )
+            try:
+                review = classify_meta_review(
+                    gh_read, probe, candidate.head_sha, reviewer_app_id
+                )
+            except GitHubError as exc:
+                if exc.status not in (403, 404):
+                    raise
+                skip(
+                    candidate.repo,
+                    candidate.pr,
+                    candidate.channel_id,
+                    f"meta-review недоступен: HTTP {exc.status}",
+                )
+                continue
+            if review.kind != "success":
+                skip(
+                    candidate.repo,
+                    candidate.pr,
+                    candidate.channel_id,
+                    f"meta-review: {review.kind} ({review.reason})",
+                )
+                continue
+            try:
+                blocked = drafts.blocking_reason(
+                    repository=candidate.repo,
+                    pr=candidate.pr,
+                    head_ref=candidate.head_ref,
+                    channel_id=candidate.channel_id,
+                )
+            except (GitHubError, MergeTrainError, cg.ChannelGenError) as exc:
+                blocked = f"policy draft index: {exc} -- proposal отменён (fail-closed)"
+            if blocked:
+                skip(candidate.repo, candidate.pr, candidate.channel_id, blocked)
+                continue
+            try:
+                outcome = generator.add(repository, [candidate.pr], write=False)
+            except GitHubError as exc:
+                if exc.status not in (403, 404):
+                    raise
+                skip(
+                    candidate.repo,
+                    candidate.pr,
+                    candidate.channel_id,
+                    f"channel_gen add: GitHub HTTP {exc.status}",
+                )
+                continue
+            except cg.ChannelGenError as exc:
+                skip(candidate.repo, candidate.pr, candidate.channel_id, f"channel_gen add: {exc}")
+                continue
+            if outcome.refused:
+                detail = next(
+                    (
+                        action.detail
+                        for action in outcome.actions
+                        if action.action == "refused"
+                    ),
+                    "",
+                )
+                skip(
+                    candidate.repo,
+                    candidate.pr,
+                    candidate.channel_id,
+                    f"channel_gen add refused: {detail}",
+                )
+                continue
+            if not outcome.changed:
+                skip(
+                    candidate.repo,
+                    candidate.pr,
+                    candidate.channel_id,
+                    "channel_gen add: no changes (канал уже есть)",
+                )
+                continue
+            gate_errors = offline_channel_gate(
+                outcome.manifest_text, outcome.guard_text
+            )
+            if gate_errors:
+                skip(
+                    candidate.repo,
+                    candidate.pr,
+                    candidate.channel_id,
+                    "offline gate: " + "; ".join(gate_errors[:5]),
+                )
+                continue
+            plan["proposed"].append(
+                AutoChannelProposal(
+                    channel_id=candidate.channel_id,
+                    repository=candidate.repo,
+                    pr=candidate.pr,
+                    head_ref=candidate.head_ref,
+                    head_sha=candidate.head_sha,
+                    native_checks=candidate.native_checks,
+                    allowed_paths=candidate.allowed_paths,
+                    review_run_id=review.run_id,
+                    manifest_text=outcome.manifest_text,
+                    guard_text=outcome.guard_text,
+                    pr_title=(
+                        f"{AUTO_CHANNEL_MARKER} {candidate.channel_id}: "
+                        f"policy для {candidate.repo}#{candidate.pr}"
+                    ),
+                    pr_body=_proposal_body(candidate, review),
+                ).as_dict()
+            )
+    plan["reason"] = (
+        f"предложено {len(plan['proposed'])} канал(ов)"
+        if plan["proposed"]
+        else "нет готовых PR без канала"
+    )
+    return plan
+
+
 # ------------------------------------------------------------------ actions
 def dispatch_merger(
     gh: Any,
@@ -2166,6 +2628,13 @@ def run_train(
             "order": [],
             "expected": {},
         },
+        "auto_channels": {
+            "enabled": False,
+            "reason": "не оценивалось",
+            "repositories": [],
+            "proposed": [],
+            "skipped": [],
+        },
         "decisions": [],
         "selected": [],
         "dispatched": None,
@@ -2385,6 +2854,18 @@ def run_train(
         decisions_by_id[cid] for cid in channel_ids if cid in decisions_by_id
     ]
 
+    # T133(2): авто-каналы -- read-only proposal готовых PR без канала. Флаг
+    # off (default) не делает ни одного дополнительного API-вызова; включённый
+    # флаг ничего не мутирует и не диспатчит: план лишь несёт policy-драфты,
+    # которые применяет отдельный workflow (auto-channel.yml).
+    plan["auto_channels"] = plan_auto_channels(
+        gh_read,
+        channels,
+        manifest_path=Path(args.manifest),
+        guard_path=Path(args.guard_test),
+        reviewer_app_id=reviewer_app_id,
+    )
+
     retry_budget = retry_budget_seconds()
     retry_interval = retry_interval_seconds()
     deadline = clock() + retry_budget
@@ -2556,6 +3037,11 @@ def run_train(
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--manifest", default=str(DEFAULT_MANIFEST))
+    parser.add_argument(
+        "--guard-test",
+        default=str(ROOT / "tests" / "test_manual_dev_merge.py"),
+        help="channel_gen: guard-тест policy-множеств (auto channels)",
+    )
     parser.add_argument("--repo", default=MANAGE_REPO)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument(

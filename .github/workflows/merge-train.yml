@@ -173,6 +173,10 @@ jobs:
           # default'ы scripts/merge_train.py (900/120); 0 -> выключено.
           HARNESS_TRAIN_RETRY_BUDGET_SECONDS: ${{ vars.HARNESS_TRAIN_RETRY_BUDGET_SECONDS }}
           HARNESS_TRAIN_RETRY_INTERVAL_SECONDS: ${{ vars.HARNESS_TRAIN_RETRY_INTERVAL_SECONDS }}
+          # T133(2): декларативная ёмкость авто-каналов. Пусто/мусор -> off
+          # (прежнее поведение); 1/true/yes/on -> train предлагает policy-драфты
+          # для готовых PR без канала, PR открывает auto-channel.yml.
+          HARNESS_AUTO_CHANNELS: ${{ vars.HARNESS_AUTO_CHANNELS }}
           APP_SLUG: ${{ steps.app.outputs.app-slug }}
           REVIEWER_APP_ID: ${{ secrets.REVIEWER_APP_ID }}
           MANAGE_APP_ID: ${{ secrets.MANAGE_APP_ID }}
@@ -258,6 +262,23 @@ jobs:
                   "- Producer ready: "
                   + ", ".join("`" + c + "`" for c in producer_ready)
               )
+          auto = plan.get("auto_channels") or {}
+          if auto.get("enabled"):
+              print(
+                  f"- Auto channels: {len(auto.get('proposed') or [])} proposal(s) "
+                  f"({auto.get('reason') or 'n/a'})"
+              )
+              for proposal in auto.get("proposed") or []:
+                  print(
+                      f"  - `{proposal.get('channel_id')}` "
+                      f"({proposal.get('repository')}#{proposal.get('pr')}) "
+                      f"sha=`{proposal.get('head_sha')}`"
+                  )
+              for skipped in auto.get("skipped") or []:
+                  print(
+                      f"  - skip `{skipped.get('channel_id') or skipped.get('repository')}`: "
+                      f"{skipped.get('reason')}"
+                  )
           for decision in plan.get("decisions") or []:
               action = decision.get("action")
               if action == "dispatch_merger":
