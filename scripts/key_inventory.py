@@ -109,11 +109,11 @@ def load_providers(path: str | Path = FILENAME) -> tuple[Provider, ...]:
         data = {}
     if not isinstance(data, dict):
         raise KeyInventoryError(f"{config_path}: top-level must be a mapping")
-    unknown = sorted(set(data) - {"version", "providers"})
+    unknown = sorted(set(data) - {"merge", "version", "providers"})
     if unknown:
         raise KeyInventoryError(
             f"{config_path}: unknown top-level key {unknown[0]!r} "
-            "(allowed: providers, version)"
+            "(allowed: merge, providers, version)"
         )
     if "version" in data and data["version"] not in (1, "1"):
         raise KeyInventoryError(f"{config_path}: version must be 1")

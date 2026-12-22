@@ -87,6 +87,21 @@ pause и SHA, только что обработанный merger'ом. Любо
     (есть только в ветке) пропускается до trusted-merger policy_ref-механизма
     (fah-manage-settings#86); расхождение -> skip.
 
+Повторы (T133(3) PR-M1) ограничены декларативной политикой: cap'ы из
+``fah.config.yml`` ``merge.retry`` / repository variables и счётчик попыток
+per (channel, pr, exact head SHA, stage) в DispatchRecord (result-artifact
+merger'а), поэтому счётчик переживает тики train. Классы: meta-review
+``unavailable``/``stale`` -- одна стадия, не больше ``HARNESS_MAX_MERGER_
+ATTEMPTS`` merger-попыток (default 2 = 1 повтор); ``reject`` -- 0 на том же
+SHA (нужен новый head); failure до review -- ``HARNESS_MAX_PRE_REVIEW_
+RETRIES``; failure после review с ``error_class`` infra/retryable --
+``HARNESS_MAX_MERGE_FAILURE_RETRIES``, owner/content -- 0; native rerun
+только для ``HARNESS_NATIVE_RETRYABLE_CONCLUSIONS`` (cancelled/timed_out/
+startup_failure, ``failure`` не ретраится); producer -- только
+[infra]/timeout/429 и stale pending по TTL. 403/429 выдерживают backoff
+(Retry-After или экспонента с капом), а не tight-retry. Каждое решение
+пишется строкой (channel, pr, sha, stage, attempt, cap, class, action).
+
 Авто-каналы (T133(2), декларативный флаг ``HARNESS_AUTO_CHANNELS`` со
 значением 1/true/yes/on; отсутствие/мусор = прежнее поведение off): после
 оценки каналов train read-only сканирует открытые PR тех repository, что уже
@@ -99,12 +114,13 @@ approve на exact head, запись отсутствует в live main и о�
 не пишет и не диспатчит.
 
 Никаких direct merge/force/самодельных check-run'ов: мутирующие операции --
-``POST .../manual-dev-merge.yml/dispatches`` и (только когда required
-producer-статуса нет) ``POST <repo>/actions/workflows/<producer>/dispatches``.
-За прогон на lane выполняется не больше dispatch'ей, чем позволяет лимит
-``HARNESS_MERGER_LANE_CONCURRENCY`` (default 1): producer и merger одного
-канала взаимоисключающие, разные PR одной lane -- только при лимите > 1,
-разные lane независимы.
+``POST .../manual-dev-merge.yml/dispatches``, ``POST <repo>/actions/workflows/
+<producer>/dispatches`` (только когда required producer-статуса нет) и
+``POST <repo>/actions/runs/<id>/rerun-failed-jobs`` (только для retryable
+native conclusion). За прогон на lane выполняется не больше dispatch'ей, чем
+позволяет лимит ``HARNESS_MERGER_LANE_CONCURRENCY`` (default 1): producer и
+merger одного канала взаимоисключающие, разные PR одной lane -- только при
+лимите > 1, разные lane независимы.
 
 Snap-приоритизация порядка готовых каналов: decision-слой
 ``scripts/snap_priority.py`` (SubQ Snap) может переставить ПОРЯДОК готовых
@@ -142,6 +158,7 @@ import binascii
 import io
 import json
 import os
+import re
 import sys
 import tempfile
 import time
@@ -150,7 +167,8 @@ import urllib.parse
 import urllib.request
 import zipfile
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
 
@@ -209,11 +227,6 @@ ACTIVE_STATUSES = frozenset(
 # workflow передаёт repository variable), default 2 -- прежнее поведение.
 UNAVAILABLE_RETRIES_ENV = "HARNESS_MAX_UNAVAILABLE_RETRIES"
 DEFAULT_MAX_UNAVAILABLE_RETRIES = 2
-# Один повтор после failure, который merger поставил ДО dispatch'а meta-review
-# (например blocked из-за отсутствующего producer-статуса). После producer
-# success ситуация изменилась, поэтому слепой запрет повтора запер бы PR
-# навсегда; больше одного повтора не даём, чтобы не крутить цикл.
-MAX_PRE_REVIEW_RETRIES = 1
 MAX_RUN_PAGES = 10
 DEFAULT_RUN_HISTORY = 30
 DEFAULT_WAIT_TIMEOUT = 1800.0
@@ -247,6 +260,64 @@ DEFAULT_RETRY_INTERVAL_SECONDS = 120.0
 # Жёсткий кап раундов: защита от замороженных часов/нулевого sleep в тестах.
 # При штатных budget/interval раундов не больше budget/interval.
 MAX_RETRY_ROUNDS = 100
+
+# ------------------------------------------------ retry policy (T133(3) PR-M1)
+# Единая декларативная политика повторов merge-train. Значения -- только
+# имена и дефолты: fah.config.yml (top-level ``merge.retry``) описывает
+# дефолты, merge-train.yml передаёт repository variables, которые их
+# переопределяют. Секретов здесь нет и быть не может.
+#
+# Пустое значение -- штатный дефолт; мусор/отрицательное число не роняют
+# train: действует дефолт + warning в stderr (fail-closed гейты -- cached
+# reject, native failure, PR merged/closed -- от этого не ослабляются).
+#
+# Счётчик попыток -- per (channel, pr, exact head SHA, stage) и живёт в
+# DispatchRecord (result-artifact merger'а), поэтому переживает тики train:
+# история runs перечитывается каждый прогон, памяти между прогонами нет.
+MERGER_ATTEMPTS_ENV = "HARNESS_MAX_MERGER_ATTEMPTS"
+PRE_REVIEW_RETRIES_ENV = "HARNESS_MAX_PRE_REVIEW_RETRIES"
+MERGE_FAILURE_RETRIES_ENV = "HARNESS_MAX_MERGE_FAILURE_RETRIES"
+NATIVE_RERUNS_ENV = "HARNESS_MAX_NATIVE_RERUNS"
+NATIVE_RETRYABLE_CONCLUSIONS_ENV = "HARNESS_NATIVE_RETRYABLE_CONCLUSIONS"
+PRODUCER_ATTEMPTS_ENV = "HARNESS_MAX_PRODUCER_ATTEMPTS"
+PRODUCER_PENDING_TTL_ENV = "HARNESS_PRODUCER_PENDING_TTL_MINUTES"
+PRODUCER_DISPATCH_LIMIT_ENV = "HARNESS_PRODUCER_DISPATCH_LIMIT"
+RETRY_BACKOFF_ENV = "HARNESS_RETRY_BACKOFF_SECONDS"
+TRAIN_WAIT_AFTER_DISPATCH_ENV = "HARNESS_TRAIN_WAIT_AFTER_DISPATCH"
+
+DEFAULT_MAX_MERGER_ATTEMPTS = 2
+DEFAULT_MAX_PRE_REVIEW_RETRIES = 2
+DEFAULT_MAX_MERGE_FAILURE_RETRIES = 1
+DEFAULT_MAX_NATIVE_RERUNS = 1
+DEFAULT_NATIVE_RETRYABLE_CONCLUSIONS = (
+    "cancelled",
+    "timed_out",
+    "startup_failure",
+)
+DEFAULT_MAX_PRODUCER_ATTEMPTS = 2
+DEFAULT_PRODUCER_PENDING_TTL_MINUTES = 30.0
+DEFAULT_PRODUCER_DISPATCH_LIMIT = 1
+DEFAULT_RETRY_BACKOFF_SECONDS = 60.0
+DEFAULT_TRAIN_WAIT_AFTER_DISPATCH = False
+MAX_RETRY_BACKOFF_SECONDS = 300.0
+
+# Stage счётчика попыток (четвёртый ключ кортежа).
+STAGE_META_REVIEW = "meta_review"
+STAGE_PRE_REVIEW = "pre_review"
+STAGE_MERGE_FAILURE = "merge_failure"
+STAGE_NATIVE = "native"
+STAGE_PRODUCER = "producer"
+
+CONFIG_PATH = ROOT / "fah.config.yml"
+_TRUE_VALUES = frozenset({"1", "true", "yes", "on"})
+_FALSE_VALUES = frozenset({"0", "false", "no", "off"})
+# Матрица PR-M1: rerun разрешён ТОЛЬКО для этих conclusion'ов. failure и
+# success через env включить нельзя: failure детерминирован (нужен фикс), а
+# success не нуждается в повторе. Неизвестное/небезопасное значение
+# отбрасывается с warning, а не расширяет rerun.
+NATIVE_RERUNNABLE_CONCLUSIONS = frozenset(
+    {"cancelled", "timed_out", "startup_failure"}
+)
 
 # Default branch: единственный ref, с которого разрешён ручной
 # workflow_dispatch train'а, и единственный ref для dispatch'а merger'а.
@@ -289,30 +360,13 @@ def merger_lane_concurrency(env: Mapping[str, str] | None = None) -> int:
 
 
 def max_unavailable_retries(env: Mapping[str, str] | None = None) -> int:
-    """Лимит unavailable-повторов meta-review из env (default 2).
+    """LEGACY: cap повторов meta-review = ``max_merger_attempts`` (PR-M1).
 
-    Пустое значение -- штатный default. ``0`` -- повторы выключены: первый же
-    unavailable останавливает канал. Мусор и отрицательное число не роняют
-    train: безопасный default + warning в stderr, чтобы ошибка конфигурации
-    была видна в логе, а не тихо меняла поведение.
+    Прежнее имя env остаётся alias'ом; счёт теперь по merger-попыткам, а не
+    по check run'ам (один merger run = 2 unavailable check run'а, из-за чего
+    прежний cap default 2 делал повтор недостижимым).
     """
-    source = os.environ if env is None else env
-    raw = str(source.get(UNAVAILABLE_RETRIES_ENV) or "").strip()
-    if not raw:
-        return DEFAULT_MAX_UNAVAILABLE_RETRIES
-    try:
-        value = int(raw, 10)
-    except ValueError:
-        value = -1
-    if value < 0:
-        print(
-            f"merge_train: WARNING {UNAVAILABLE_RETRIES_ENV}={raw!r} "
-            "некорректен (нужно целое число >= 0) — используется "
-            f"default {DEFAULT_MAX_UNAVAILABLE_RETRIES}",
-            file=sys.stderr,
-        )
-        return DEFAULT_MAX_UNAVAILABLE_RETRIES
-    return value
+    return retry_policy(env).max_merger_attempts
 
 
 def retry_budget_seconds(env: Mapping[str, str] | None = None) -> float:
@@ -360,6 +414,353 @@ def retry_interval_seconds(env: Mapping[str, str] | None = None) -> float:
         )
         return DEFAULT_RETRY_INTERVAL_SECONDS
     return value
+
+
+@dataclass(frozen=True)
+class RetryPolicy:
+    """Декларативные cap'ы/backoff повторов merge-train (PR-M1, T133(3)).
+
+    Все поля читаются из ``fah.config.yml`` (``merge.retry``: имена env ->
+    дефолты) и переопределяются одноимёнными env/repository variables.
+    ``0`` у cap'а -- валидная политика «не повторять»; мусор не принимается:
+    действует дефолт с warning, train не падает.
+    """
+
+    max_merger_attempts: int = DEFAULT_MAX_MERGER_ATTEMPTS
+    max_pre_review_retries: int = DEFAULT_MAX_PRE_REVIEW_RETRIES
+    max_merge_failure_retries: int = DEFAULT_MAX_MERGE_FAILURE_RETRIES
+    max_native_reruns: int = DEFAULT_MAX_NATIVE_RERUNS
+    native_retryable_conclusions: tuple[str, ...] = (
+        DEFAULT_NATIVE_RETRYABLE_CONCLUSIONS
+    )
+    max_producer_attempts: int = DEFAULT_MAX_PRODUCER_ATTEMPTS
+    producer_pending_ttl_minutes: float = DEFAULT_PRODUCER_PENDING_TTL_MINUTES
+    producer_dispatch_limit: int = DEFAULT_PRODUCER_DISPATCH_LIMIT
+    retry_backoff_seconds: float = DEFAULT_RETRY_BACKOFF_SECONDS
+    train_wait_after_dispatch: bool = DEFAULT_TRAIN_WAIT_AFTER_DISPATCH
+
+    def backoff_for(self, attempt: int) -> float:
+        """Экспонента с капом (60, 120, 240, 300): без tight-retry-цикла."""
+        exponent = max(0, min(int(attempt) - 1, 8))
+        return min(
+            self.retry_backoff_seconds * (2**exponent),
+            MAX_RETRY_BACKOFF_SECONDS,
+        )
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "max_merger_attempts": self.max_merger_attempts,
+            "max_pre_review_retries": self.max_pre_review_retries,
+            "max_merge_failure_retries": self.max_merge_failure_retries,
+            "max_native_reruns": self.max_native_reruns,
+            "native_retryable_conclusions": list(
+                self.native_retryable_conclusions
+            ),
+            "max_producer_attempts": self.max_producer_attempts,
+            "producer_pending_ttl_minutes": self.producer_pending_ttl_minutes,
+            "producer_dispatch_limit": self.producer_dispatch_limit,
+            "retry_backoff_seconds": self.retry_backoff_seconds,
+            "train_wait_after_dispatch": self.train_wait_after_dispatch,
+        }
+
+
+def _config_retry_defaults(
+    path: str | Path | None = None,
+) -> dict[str, Any]:
+    """``merge.retry`` из fah.config.yml; нет файла/секции -- пусто.
+
+    Конфиг несёт только имена и дефолты (значений секретов там нет по
+    контракту). Ошибка чтения не роняет train: встроенные дефолты остаются.
+    """
+    config_path = CONFIG_PATH if path is None else Path(path)
+    try:
+        doc = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        # Нет файла -- штатно: действуют встроенные дефолты (как у
+        # decision_model для models).
+        return {}
+    except (OSError, yaml.YAMLError) as exc:
+        print(
+            f"merge_train: WARNING {config_path}: {exc} -- retry policy "
+            "использует встроенные дефолты",
+            file=sys.stderr,
+        )
+        return {}
+    merge = doc.get("merge") if isinstance(doc, dict) else None
+    retry = merge.get("retry") if isinstance(merge, dict) else None
+    return dict(retry) if isinstance(retry, dict) else {}
+
+
+def _setting_raw(
+    source: Mapping[str, str], config: Mapping[str, Any], name: str
+) -> Any:
+    """env важнее config-дефолта; пустая строка = «не задано»."""
+    raw = source.get(name)
+    if raw is None or str(raw).strip() == "":
+        raw = config.get(name)
+    if raw is None or str(raw).strip() == "":
+        return None
+    return raw
+
+
+def _warn_setting(name: str, raw: Any, expected: str, default: Any) -> None:
+    print(
+        f"merge_train: WARNING {name}={raw!r} некорректен ({expected}) -- "
+        f"используется default {default}",
+        file=sys.stderr,
+    )
+
+
+def _int_setting(
+    source: Mapping[str, str],
+    config: Mapping[str, Any],
+    name: str,
+    default: int,
+    *,
+    minimum: int = 0,
+) -> int:
+    raw = _setting_raw(source, config, name)
+    if raw is None:
+        return default
+    try:
+        value = int(str(raw).strip(), 10)
+    except ValueError:
+        value = minimum - 1
+    if value < minimum:
+        _warn_setting(name, raw, f"нужно целое число >= {minimum}", default)
+        return default
+    return value
+
+
+def _float_setting(
+    source: Mapping[str, str],
+    config: Mapping[str, Any],
+    name: str,
+    default: float,
+    *,
+    minimum: float = 0.0,
+) -> float:
+    raw = _setting_raw(source, config, name)
+    if raw is None:
+        return default
+    try:
+        value = float(str(raw).strip())
+    except ValueError:
+        value = -1.0
+    if value != value or value == float("inf") or value < minimum:
+        _warn_setting(name, raw, f"нужно число >= {minimum}", default)
+        return default
+    return value
+
+
+def _conclusions_setting(
+    source: Mapping[str, str], config: Mapping[str, Any]
+) -> tuple[str, ...]:
+    """Rerun-список conclusion'ов: только безопасный набор из матрицы.
+
+    failure/success и прочие значения игнорируются с warning: rerun
+    детерминированного провала или успешного check'а запрещён независимо от
+    конфигурации. Пустой после фильтра список = дефолт.
+    """
+    raw = _setting_raw(source, config, NATIVE_RETRYABLE_CONCLUSIONS_ENV)
+    if raw is None:
+        return DEFAULT_NATIVE_RETRYABLE_CONCLUSIONS
+    items = raw if isinstance(raw, (list, tuple)) else str(raw).split(",")
+    cleaned = tuple(
+        dict.fromkeys(
+            str(item).strip().lower() for item in items if str(item).strip()
+        )
+    )
+    allowed = tuple(
+        item for item in cleaned if item in NATIVE_RERUNNABLE_CONCLUSIONS
+    )
+    rejected = [item for item in cleaned if item not in NATIVE_RERUNNABLE_CONCLUSIONS]
+    if rejected:
+        _warn_setting(
+            NATIVE_RETRYABLE_CONCLUSIONS_ENV,
+            raw,
+            "только " + ", ".join(sorted(NATIVE_RERUNNABLE_CONCLUSIONS)),
+            ",".join(allowed or DEFAULT_NATIVE_RETRYABLE_CONCLUSIONS),
+        )
+    return allowed or DEFAULT_NATIVE_RETRYABLE_CONCLUSIONS
+
+
+def _bool_setting(
+    source: Mapping[str, str],
+    config: Mapping[str, Any],
+    name: str,
+    default: bool,
+) -> bool:
+    raw = _setting_raw(source, config, name)
+    if raw is None:
+        return default
+    text = str(raw).strip().lower()
+    if text in _TRUE_VALUES:
+        return True
+    if text in _FALSE_VALUES:
+        return False
+    _warn_setting(name, raw, "1/true/yes/on или 0/false/no/off", default)
+    return default
+
+
+def retry_policy(
+    env: Mapping[str, str] | None = None,
+    *,
+    config_path: str | Path | None = None,
+) -> RetryPolicy:
+    """RetryPolicy: fah.config.yml дефолты -> env override -> валидация.
+
+    ``HARNESS_MAX_MERGER_ATTEMPTS`` -- общий cap merger-dispatch'ей на
+    (channel, pr, SHA); легаси-имя ``HARNESS_MAX_UNAVAILABLE_RETRIES``
+    читается как alias, пока новое не задано (прежние деплойменты не ломаются).
+    """
+    source: Mapping[str, str] = os.environ if env is None else env
+    config = _config_retry_defaults(config_path)
+    if str(source.get(MERGER_ATTEMPTS_ENV) or "").strip():
+        attempts = _int_setting(
+            source, config, MERGER_ATTEMPTS_ENV, DEFAULT_MAX_MERGER_ATTEMPTS
+        )
+    elif str(source.get(UNAVAILABLE_RETRIES_ENV) or "").strip():
+        attempts = _int_setting(
+            source,
+            config,
+            UNAVAILABLE_RETRIES_ENV,
+            DEFAULT_MAX_MERGER_ATTEMPTS,
+        )
+    else:
+        attempts = _int_setting(
+            source, config, MERGER_ATTEMPTS_ENV, DEFAULT_MAX_MERGER_ATTEMPTS
+        )
+    return RetryPolicy(
+        max_merger_attempts=attempts,
+        max_pre_review_retries=_int_setting(
+            source,
+            config,
+            PRE_REVIEW_RETRIES_ENV,
+            DEFAULT_MAX_PRE_REVIEW_RETRIES,
+        ),
+        max_merge_failure_retries=_int_setting(
+            source,
+            config,
+            MERGE_FAILURE_RETRIES_ENV,
+            DEFAULT_MAX_MERGE_FAILURE_RETRIES,
+        ),
+        max_native_reruns=_int_setting(
+            source, config, NATIVE_RERUNS_ENV, DEFAULT_MAX_NATIVE_RERUNS
+        ),
+        native_retryable_conclusions=_conclusions_setting(source, config),
+        max_producer_attempts=_int_setting(
+            source,
+            config,
+            PRODUCER_ATTEMPTS_ENV,
+            DEFAULT_MAX_PRODUCER_ATTEMPTS,
+        ),
+        producer_pending_ttl_minutes=_float_setting(
+            source,
+            config,
+            PRODUCER_PENDING_TTL_ENV,
+            DEFAULT_PRODUCER_PENDING_TTL_MINUTES,
+        ),
+        producer_dispatch_limit=_int_setting(
+            source,
+            config,
+            PRODUCER_DISPATCH_LIMIT_ENV,
+            DEFAULT_PRODUCER_DISPATCH_LIMIT,
+            minimum=1,
+        ),
+        retry_backoff_seconds=min(
+            _float_setting(
+                source,
+                config,
+                RETRY_BACKOFF_ENV,
+                DEFAULT_RETRY_BACKOFF_SECONDS,
+            ),
+            MAX_RETRY_BACKOFF_SECONDS,
+        ),
+        train_wait_after_dispatch=_bool_setting(
+            source,
+            config,
+            TRAIN_WAIT_AFTER_DISPATCH_ENV,
+            DEFAULT_TRAIN_WAIT_AFTER_DISPATCH,
+        ),
+    )
+
+
+def retry_after_seconds(error: BaseException) -> float | None:
+    """Retry-After из ошибки клиента (если gh.py его отдал), иначе None."""
+    raw = getattr(error, "retry_after", None)
+    if raw is None:
+        headers = getattr(error, "headers", None)
+        if isinstance(headers, Mapping):
+            raw = headers.get("Retry-After")
+    if isinstance(raw, bool) or not isinstance(raw, (int, float, str)):
+        return None
+    try:
+        value = float(str(raw).strip())
+    except ValueError:
+        return None
+    if value != value or value < 0:
+        return None
+    return min(value, MAX_RETRY_BACKOFF_SECONDS)
+
+
+def retry_delay_seconds(
+    error: BaseException, retry: RetryPolicy, *, attempt: int = 1
+) -> float:
+    """Пауза перед повтором после 403/429: Retry-After или экспонента."""
+    explicit = retry_after_seconds(error)
+    if explicit is not None:
+        return explicit
+    return retry.backoff_for(attempt)
+
+
+def is_rate_limit_error(error: BaseException) -> bool:
+    """403 -- это rate limit (а не «нет прав»), 429 -- всегда.
+
+    403 без признаков лимита остаётся прежним unreadable-skip: backoff
+    бессмысленен, если токену действительно не хватает прав. Признаки:
+    Retry-After (атрибут/заголовок, если клиент его отдал) или текст тела
+    про rate limit/abuse.
+    """
+    if getattr(error, "status", None) == 429:
+        return True
+    if getattr(error, "status", None) != 403:
+        return False
+    if retry_after_seconds(error) is not None:
+        return True
+    body = str(getattr(error, "body", "") or "").casefold()
+    return (
+        "rate limit" in body
+        or "secondary rate" in body
+        or "abuse" in body
+        or "retry-after" in body
+    )
+
+
+def log_retry_decision(
+    *,
+    channel_id: str,
+    pr: int,
+    head_sha: str,
+    stage: str,
+    attempt: int,
+    cap: int,
+    retry_class: str,
+    action: str,
+) -> None:
+    """Audit-строка решения retry-политики (без секретов и текстов PR).
+
+    Поля ровно по матрице PR-M1: channel, pr, sha, stage, attempt, cap,
+    class, action. ``attempt`` -- сколько попыток уже зафиксировано для
+    (channel, pr, sha, stage); dispatch означает попытку ``attempt + 1``.
+    """
+    print(
+        "merge_train: decision "
+        f"channel={channel_id} pr={pr} sha={head_sha[:12] or 'missing'} "
+        f"stage={stage} attempt={attempt} cap={cap} "
+        f"class={retry_class or 'none'} action={action}",
+        file=sys.stderr,
+    )
 
 
 # ------------------------------------------------------------------- policy
@@ -973,6 +1374,38 @@ class DispatchRecord:
     # большим id -- recovery-proof, разрешающий один новый dispatch.
     review_run_id: int = 0
     review_unavailable_run_id: int = 0
+    # PR-M1: ключ и класс попытки для персистентного счётчика
+    # (channel, pr, exact head SHA, stage). Поля -- из result-artifact; старые
+    # artifact'ы без них дают пустые значения и считаются по SHA.
+    channel_id: str = ""
+    pr: int = 0
+    review_class: str = ""  # unavailable | stale | reject | approved | ...
+    error_class: str = ""  # infra | retryable | owner | content | ""
+
+
+def dispatch_stage(record: DispatchRecord) -> str:
+    """Стадия попытки merger'а -- четвёртый ключ счётчика повторов.
+
+    ``failure`` и ``cancelled`` расходуют dispatch-попытку одинаково: отмена
+    тоже потратила прогон, и не считать её значило бы разрешить бесконечный
+    цикл dispatch -> cancelled -> dispatch. При этом сама history-логика
+    (решение о повторе) смотрит только ``failure``: cancelled не создаёт
+    failure-барьер и не запирает SHA -- cap лишь ограничивает число попыток.
+    Прочие conclusion'ы (success без merge, skipped, ...) попыткой не считаются.
+    """
+    if record.merged:
+        return "merged"
+    if record.conclusion not in ("failure", "cancelled"):
+        return "conclusion:" + (record.conclusion or "unknown")
+    if record.review_class in ("unavailable", "stale"):
+        return STAGE_META_REVIEW
+    if not record.meta_review_dispatched:
+        return STAGE_PRE_REVIEW
+    if record.error_class in ("infra", "retryable"):
+        return STAGE_MERGE_FAILURE
+    if record.error_class:
+        return "merge_failure_" + record.error_class
+    return "post_review"
 
 
 def _result_int(result: dict[str, Any], key: str) -> int:
@@ -1096,6 +1529,30 @@ class RunHistory:
             if not mdm.SHA_RE.fullmatch(head_sha):
                 self.unattributed.append(_run_int_id(run))
                 continue
+            review_unavailable_run_id = _result_int(
+                result, "review_unavailable_run_id"
+            )
+            review_class = str(result.get("review_class") or "")
+            review_text = str(result.get("review") or "").casefold()
+            if not review_class:
+                if (
+                    review_unavailable_run_id
+                    or "unavailable" in review_text
+                ):
+                    review_class = "unavailable"
+                elif any(
+                    marker in review_text
+                    for marker in _STALE_REVIEW_MARKERS
+                ):
+                    review_class = "stale"
+                elif "reject" in review_text:
+                    review_class = "reject"
+            signal = result.get("merge_failure_signal")
+            error_class = (
+                str(signal.get("error_class") or "")
+                if isinstance(signal, dict)
+                else ""
+            ) or str(result.get("error_class") or "")
             records.setdefault(head_sha, []).append(
                 DispatchRecord(
                     run_id=_run_int_id(run),
@@ -1107,9 +1564,11 @@ class RunHistory:
                         result.get("meta_review_dispatched")
                     ),
                     review_run_id=_result_int(result, "review_run_id"),
-                    review_unavailable_run_id=_result_int(
-                        result, "review_unavailable_run_id"
-                    ),
+                    review_unavailable_run_id=review_unavailable_run_id,
+                    channel_id=str(result.get("channel_id") or ""),
+                    pr=_result_int(result, "pr"),
+                    review_class=review_class,
+                    error_class=error_class,
                 )
             )
         self._records = records
@@ -1119,14 +1578,68 @@ class RunHistory:
             self._build()
         return list((self._records or {}).get(head_sha, []))
 
+    def attempts(
+        self, *, channel_id: str, pr: int, head_sha: str, stage: str
+    ) -> int:
+        """Сколько попыток merger'а уже зафиксировано для ключа.
+
+        Ключ -- (channel, pr, exact head SHA, stage). Счётчик персистентен
+        между тиками: RunHistory каждый прогон заново строится из runs
+        истории, а не хранится в памяти. Старые artifact'ы без channel/pr
+        считаются по SHA -- консервативно и без потери истории.
+        """
+        return sum(
+            1
+            for record in self.for_sha(head_sha)
+            if dispatch_stage(record) == stage
+            and (not record.channel_id or record.channel_id == channel_id)
+            and (not record.pr or record.pr == pr)
+        )
+
 
 # ------------------------------------------------------------------- review
 @dataclass(frozen=True)
 class ReviewState:
-    kind: str  # none | reject | unavailable | success | pending
+    kind: str  # none | reject | unavailable | stale | success | pending
     reason: str
     unavailable_count: int = 0
     run_id: int = 0
+
+
+# Вердикт относится к ПРЕЖНЕМУ head (force-push во время review): это не
+# content reject -- замечаний к содержимому нет, нужен новый прогон на новом
+# head. Маркеры -- точные фразы fah-verify (та же семантика, что у merger'а:
+# stale не кешируется как reject и повторяется как unavailable).
+_STALE_REVIEW_MARKERS = (
+    "head changed during review",
+    "not valid for the current head",
+    "stale head",
+)
+
+
+def _review_output_text(run: dict[str, Any]) -> str:
+    output = run.get("output")
+    if not isinstance(output, dict):
+        return ""
+    return (
+        f"{output.get('title') or ''}\n{output.get('summary') or ''}"
+    ).casefold()
+
+
+def review_is_stale(run: dict[str, Any]) -> bool:
+    """Completed ``failure`` с маркером «вердикт не для текущего head».
+
+    Такой run НЕ reject: кешировать его нельзя (иначе новый head навсегда
+    заблокирован), а повтор на этом SHA ограничен общим merger-attempt cap'ом
+    (как unavailable). Реализация локальная до merge stale-класса в
+    manual_dev_merge.py (PR #161), чтобы не зависеть от несмерженного кода.
+    """
+    if str(run.get("status") or "") != "completed":
+        return False
+    if str(run.get("conclusion") or "") != "failure":
+        return False
+    text = _review_output_text(run)
+    return any(marker in text for marker in _STALE_REVIEW_MARKERS)
 
 
 def classify_meta_review(
@@ -1198,22 +1711,34 @@ def classify_meta_review(
             unavailable_count=unavailable_count,
             run_id=run_id,
         )
-    if mdm._review_is_reject(latest):
-        return ReviewState(
-            kind="reject",
-            reason=(
-                f"cached meta-review reject на exact SHA: check id={run_id}; "
-                "нужен новый SHA после исправления причин reject"
-            ),
-            unavailable_count=unavailable_count,
-            run_id=run_id,
-        )
     if mdm._review_is_unavailable(latest):
         return ReviewState(
             kind="unavailable",
             reason=(
                 f"meta-review verdict=unavailable (check id={run_id}); "
                 f"unavailable подряд после последнего success: {unavailable_count}"
+            ),
+            unavailable_count=unavailable_count,
+            run_id=run_id,
+        )
+    if review_is_stale(latest):
+        # Stale -- не reject: вердикт относился к прежнему head. Кеш reject
+        # не создаётся, повтор ограничен merger-attempt cap'ом.
+        return ReviewState(
+            kind="stale",
+            reason=(
+                f"meta-review verdict=stale (head changed, check id={run_id}); "
+                "не reject: нужен прогон на текущем head"
+            ),
+            unavailable_count=unavailable_count,
+            run_id=run_id,
+        )
+    if mdm._review_is_reject(latest):
+        return ReviewState(
+            kind="reject",
+            reason=(
+                f"cached meta-review reject на exact SHA: check id={run_id}; "
+                "нужен новый SHA после исправления причин reject"
             ),
             unavailable_count=unavailable_count,
             run_id=run_id,
@@ -1239,11 +1764,135 @@ def classify_meta_review(
 # ----------------------------------------------------------------- producer
 @dataclass(frozen=True)
 class ProducerState:
-    kind: str  # ready | missing | pending | failure | no_mapping | unknown
+    # ready | missing | pending | stale_pending | failure |
+    # failure_retryable | no_mapping | unknown
+    kind: str
     reason: str
     spec: ProducerSpec | None = None
     required: tuple[str, ...] = ()
     statuses: dict[str, str] = field(default_factory=dict)
+    # PR-M1: сколько producer-попыток уже было (distinct target_url статусов)
+    # и класс последнего сбоя (retryable/owner/unknown).
+    attempts: int = 0
+    failure_class: str = ""
+
+
+def status_history(
+    gh_read: Any, repository: str, head_sha: str
+) -> list[dict[str, Any]]:
+    """Все commit-statuses exact SHA, новые первыми (сырые записи API)."""
+    data = gh_read.get(
+        f"/repos/{repository}/commits/{head_sha}/statuses?per_page=100"
+    ) or []
+    if not isinstance(data, list):
+        raise MergeTrainError("GitHub вернул неожиданный payload commit statuses")
+    return [item for item in data if isinstance(item, dict)]
+
+
+def latest_status_items(
+    history: list[dict[str, Any]],
+) -> dict[str, dict[str, Any]]:
+    """Последняя запись каждого context (API отдаёт новые первыми)."""
+    latest: dict[str, dict[str, Any]] = {}
+    for item in history:
+        context = str(item.get("context") or "")
+        if context and context not in latest:
+            latest[context] = item
+    return latest
+
+
+def latest_status_contexts_from(
+    history: list[dict[str, Any]],
+) -> dict[str, str]:
+    return {
+        context: str(item.get("state") or "")
+        for context, item in latest_status_items(history).items()
+    }
+
+
+def latest_status_contexts(
+    gh_read: Any, repository: str, head_sha: str
+) -> dict[str, str]:
+    """Последний state каждого commit-status context на exact SHA."""
+    return latest_status_contexts_from(
+        status_history(gh_read, repository, head_sha)
+    )
+
+
+def producer_status_attempts(
+    history: list[dict[str, Any]], contexts: tuple[str, ...]
+) -> int:
+    """Сколько producer-прогонов уже было: distinct target_url по contexts.
+
+    Каждый dispatch producer'а ставит commit status с target_url своего
+    workflow run'а, поэтому число разных target_url = число попыток
+    (персистентно в GitHub, без локального состояния). Записи без target_url
+    считаются как отдельные статусы -- консервативный fallback.
+    """
+    wanted = set(contexts)
+    urls: set[str] = set()
+    entries = 0
+    for item in history:
+        if str(item.get("context") or "") not in wanted:
+            continue
+        entries += 1
+        target = str(item.get("target_url") or "").strip()
+        if target:
+            urls.add(target)
+    return len(urls) if urls else entries
+
+
+_PRODUCER_RETRYABLE_MARKERS = (
+    "[infra]",
+    "timeout",
+    "timed out",
+    "429",
+    "rate limit",
+    "server error",
+    "network",
+)
+_PRODUCER_OWNER_MARKERS = (
+    "[owner]",
+    "permission",
+    "401",
+    "403",
+    "forbidden",
+    "configuration",
+    "invalid",
+)
+
+
+def producer_failure_class(items: Mapping[str, dict[str, Any]]) -> str:
+    """Класс последнего producer-сбоя: retryable | owner | unknown.
+
+    Повтор разрешён только для retryable ([infra]/timeout/429); owner и
+    неизвестный текст не ретраятся (fail-closed).
+    """
+    text = " ".join(
+        f"{item.get('state') or ''} {item.get('description') or ''}"
+        for item in items.values()
+    ).casefold()
+    if any(marker in text for marker in _PRODUCER_RETRYABLE_MARKERS):
+        return "retryable"
+    if any(marker in text for marker in _PRODUCER_OWNER_MARKERS):
+        return "owner"
+    return "unknown"
+
+
+def run_age_minutes(
+    run: dict[str, Any], *, now: float | None = None
+) -> float | None:
+    """Возраст workflow run'а в минутах по created_at; None -- не читается."""
+    raw = str(run.get("created_at") or "").strip()
+    if not raw:
+        return None
+    try:
+        created = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    current = time.time() if now is None else now
+    return max(0.0, (current - created.timestamp()) / 60.0)
+
 
 
 def required_status_contexts(
@@ -1393,6 +2042,7 @@ def producer_state(
     *,
     protection_cache: dict[tuple[str, str], tuple[str, ...] | None],
     protection_gh: Any | None = None,
+    retry: RetryPolicy | None = None,
 ) -> ProducerState:
     """Проверить required producer-statuses на exact head SHA.
 
@@ -1402,7 +2052,13 @@ def producer_state(
     Pending/failure/неизвестное состояние блокируют, missing при известном
     mapping требует dispatch producer'а. Ошибка API runs/statuses тоже даёт
     skip, а не повторный dispatch.
+
+    PR-M1: ``failure_retryable`` ([infra]/timeout/429 по тексту статуса) и
+    ``stale_pending`` (active run старше TTL) разрешают ограниченный повтор по
+    ``HARNESS_MAX_PRODUCER_ATTEMPTS``; счётчик attempts -- distinct target_url
+    статусов exact SHA, поэтому переживает тики.
     """
+    retry = retry or RetryPolicy()
     spec = producer_spec(policy.repository)
     contexts = required_status_contexts(
         gh_read, policy, protection_cache, protection_gh=protection_gh
@@ -1429,7 +2085,7 @@ def producer_state(
             spec=spec,
         )
     try:
-        statuses = latest_status_contexts(gh_read, policy.repository, head_sha)
+        history = status_history(gh_read, policy.repository, head_sha)
     except (GitHubError, MergeTrainError) as exc:
         return ProducerState(
             kind="unknown",
@@ -1437,10 +2093,50 @@ def producer_state(
             spec=spec,
             required=needed,
         )
+    latest_items = latest_status_items(history)
+    statuses = latest_status_contexts_from(history)
+    attempts = producer_status_attempts(history, needed)
     states = {context: statuses.get(context, "missing") for context in needed}
     verdict = _status_verdict(states, source, spec=spec, needed=needed)
     if verdict is not None:
-        return verdict
+        kind = verdict.kind
+        reason = verdict.reason
+        failure_class = ""
+        if kind == "failure":
+            failure_class = producer_failure_class(
+                {
+                    context: latest_items[context]
+                    for context in verdict.statuses
+                    if context in latest_items
+                }
+            )
+            if failure_class == "retryable":
+                kind = "failure_retryable"
+        if kind == "pending" and spec is not None:
+            # Pending мог зависнуть: active run старше TTL -- кандидат на
+            # повтор, а не вечное ожидание.
+            try:
+                active = active_producer_run(gh_read, spec, policy, head_sha)
+            except (GitHubError, MergeTrainError):
+                active = None
+            if active is not None:
+                age_minutes = run_age_minutes(active)
+                ttl = retry.producer_pending_ttl_minutes
+                if ttl > 0 and age_minutes is not None and age_minutes >= ttl:
+                    kind = "stale_pending"
+                    reason = (
+                        f"{reason}; producer run {_run_int_id(active)} active "
+                        f"{age_minutes:.0f} мин >= TTL {ttl:g} мин"
+                    )
+        return ProducerState(
+            kind=kind,
+            reason=reason,
+            spec=verdict.spec,
+            required=verdict.required,
+            statuses=verdict.statuses,
+            attempts=attempts,
+            failure_class=failure_class,
+        )
     missing = [c for c, state in states.items() if state == "missing"]
     if missing:
         if spec is None:
@@ -1479,6 +2175,26 @@ def producer_state(
                 statuses=states,
             )
         if active is not None:
+            age_minutes = run_age_minutes(active)
+            ttl = retry.producer_pending_ttl_minutes
+            if (
+                ttl > 0
+                and age_minutes is not None
+                and age_minutes >= ttl
+            ):
+                # Pending завис: run старше TTL, статус не обновился. Повтор
+                # разрешён только пока не исчерпан producer-attempt cap.
+                return ProducerState(
+                    kind="stale_pending",
+                    reason=(
+                        f"producer run {_run_int_id(active)} active "
+                        f"{age_minutes:.0f} мин >= TTL {ttl:g} мин"
+                    ),
+                    spec=spec,
+                    required=needed,
+                    statuses=states,
+                    attempts=attempts,
+                )
             return ProducerState(
                 kind="pending",
                 reason=(
@@ -1488,6 +2204,7 @@ def producer_state(
                 spec=spec,
                 required=needed,
                 statuses=states,
+                attempts=attempts,
             )
         # R2: run producer'а мог стартовать на main и ещё не поставить pending
         # в первом снимке статусов; перед повторным dispatch перечитываем
@@ -1511,7 +2228,7 @@ def producer_state(
                 fresh_states, source + " (recheck)", spec=spec, needed=needed
             )
             if verdict is not None:
-                return verdict
+                return replace(verdict, attempts=attempts)
             if all(state == "success" for state in fresh_states.values()):
                 return ProducerState(
                     kind="ready",
@@ -1522,6 +2239,7 @@ def producer_state(
                     spec=spec,
                     required=needed,
                     statuses=fresh_states,
+                    attempts=attempts,
                 )
             states = fresh_states
         still_missing = [c for c, state in states.items() if state == "missing"]
@@ -1534,6 +2252,7 @@ def producer_state(
             spec=spec,
             required=needed,
             statuses=states,
+            attempts=attempts,
         )
     return ProducerState(
         kind="ready",
@@ -1548,7 +2267,7 @@ def producer_state(
 @dataclass
 class Decision:
     channel_id: str
-    action: str  # dispatch_merger | dispatch_producer | skip
+    action: str  # dispatch_merger | dispatch_producer | rerun_native | skip
     reason: str
     repository: str = ""
     pr: int = 0
@@ -1560,6 +2279,16 @@ class Decision:
     # закрыт, pause, SHA только что обработан merger'ом). Не терминальные
     # решения включают ограниченный self-retry train'а (см. run_train).
     terminal: bool = False
+    # PR-M1: аудит retry-решения -- (channel, pr, sha, stage, attempt, cap,
+    # class, action) пишется строкой в лог и попадает в план.
+    stage: str = ""
+    attempt: int = 0
+    cap: int = 0
+    retry_class: str = ""
+    backoff: float = 0.0
+    # Native rerun: workflow run из details_url check run'а.
+    rerun_run_id: int = 0
+    rerun_check: str = ""
 
     @property
     def dispatch(self) -> bool:
@@ -1568,7 +2297,11 @@ class Decision:
 
     @property
     def dispatches(self) -> bool:
-        return self.action in ("dispatch_merger", "dispatch_producer")
+        return self.action in (
+            "dispatch_merger",
+            "dispatch_producer",
+            "rerun_native",
+        )
 
     def as_dict(self) -> dict[str, Any]:
         data: dict[str, Any] = {
@@ -1581,6 +2314,19 @@ class Decision:
             "dispatch_ref": self.dispatch_ref,
             "policy_ref": self.policy_ref,
         }
+        if self.stage:
+            data["retry"] = {
+                "stage": self.stage,
+                "attempt": self.attempt,
+                "cap": self.cap,
+                "class": self.retry_class,
+                "backoff_seconds": self.backoff,
+            }
+        if self.rerun_run_id:
+            data["rerun"] = {
+                "run_id": self.rerun_run_id,
+                "check": self.rerun_check,
+            }
         if self.producer is not None:
             data["producer"] = {
                 "kind": self.producer.kind,
@@ -1603,6 +2349,11 @@ def _skip(
     *,
     producer: ProducerState | None = None,
     terminal: bool = False,
+    stage: str = "",
+    attempt: int = 0,
+    cap: int = 0,
+    retry_class: str = "",
+    backoff: float = 0.0,
 ) -> Decision:
     return Decision(
         channel_id=policy.channel_id,
@@ -1613,7 +2364,73 @@ def _skip(
         head_sha=head_sha,
         producer=producer,
         terminal=terminal,
+        stage=stage,
+        attempt=attempt,
+        cap=cap,
+        retry_class=retry_class,
+        backoff=backoff,
     )
+
+
+_RUN_URL_RE = re.compile(r"/actions/runs/(\d+)")
+
+
+def workflow_run_id(run: dict[str, Any]) -> int:
+    """Workflow run id из details_url check run'а (0 -- не распознан)."""
+    match = _RUN_URL_RE.search(str(run.get("details_url") or ""))
+    return int(match.group(1)) if match is not None else 0
+
+
+def native_rerun_candidate(
+    gh_read: Any,
+    policy: mdm.ChannelPolicy,
+    head_sha: str,
+    retry: RetryPolicy,
+) -> dict[str, Any] | None:
+    """Последний native check с retryable conclusion и его workflow run.
+
+    Возвращает ``{check, run_id, attempt, conclusion}`` только для
+    conclusion'ов из ``HARNESS_NATIVE_RETRYABLE_CONCLUSIONS`` (default
+    cancelled/timed_out/startup_failure). ``failure`` не ретраится никогда;
+    нечитаемый run -- тоже отказ (fail-closed), а не слепой rerun.
+    """
+    for name in policy.native_checks:
+        runs = [
+            run
+            for run in mdm.list_check_runs(
+                gh_read, policy.repository, head_sha, name
+            )
+            if str(run.get("name") or "") == name
+            and str(run.get("head_sha") or "") == head_sha
+        ]
+        if not runs:
+            continue
+        latest = max(runs, key=mdm._run_id)
+        if str(latest.get("status") or "") != "completed":
+            continue
+        conclusion = str(latest.get("conclusion") or "")
+        if conclusion not in retry.native_retryable_conclusions:
+            continue
+        run_id = workflow_run_id(latest)
+        if run_id <= 0:
+            continue
+        try:
+            run = (
+                gh_read.get(f"/repos/{policy.repository}/actions/runs/{run_id}")
+                or {}
+            )
+        except GitHubError:
+            continue
+        if not isinstance(run, dict):
+            continue
+        attempt = _result_int(run, "run_attempt") or 1
+        return {
+            "check": name,
+            "run_id": run_id,
+            "attempt": attempt,
+            "conclusion": conclusion,
+        }
+    return None
 
 
 def evaluate_channel(
@@ -1624,14 +2441,24 @@ def evaluate_channel(
     manage_app_id: int,
     pause_value: str | None,
     history: RunHistory,
-    max_unavailable_retries: int = DEFAULT_MAX_UNAVAILABLE_RETRIES,
+    retry: RetryPolicy | None = None,
+    max_unavailable_retries: int | None = None,
     exclude_head_sha: str = "",
     protection_cache: dict[tuple[str, str], tuple[str, ...] | None] | None = None,
     pause_fallback_gh: Any | None = None,
     allow_unverified_pause: bool = False,
     protection_gh: Any | None = None,
 ) -> Decision:
-    """Решить, готов ли канал; ничего не мутирует."""
+    """Решить, готов ли канал; ничего не мутирует.
+
+    PR-M1: повторы ограничены декларативной ``RetryPolicy``, счётчик попыток
+    -- per (channel, pr, exact head SHA, stage) из DispatchRecord. Cached
+    reject и детерминированный native failure не ретраятся никогда;
+    ``max_unavailable_retries`` -- легаси alias общего merger-attempt cap'а.
+    """
+    retry = retry or RetryPolicy()
+    if max_unavailable_retries is not None:
+        retry = replace(retry, max_merger_attempts=max_unavailable_retries)
     try:
         pr = mdm.get_pr(gh_read, policy)
     except (mdm.ManualDevMergeError, GitHubError) as exc:
@@ -1722,23 +2549,134 @@ def evaluate_channel(
             manage_app_id=manage_app_id,
         )
     except mdm.ManualDevMergeError as exc:
-        return _skip(policy, f"native checks: {exc}", head_sha)
+        rerun = native_rerun_candidate(gh_read, policy, head_sha, retry)
+        if rerun is None:
+            return _skip(policy, f"native checks: {exc}", head_sha)
+        attempt = int(rerun["attempt"])
+        cap = retry.max_native_reruns
+        retry_class = str(rerun["conclusion"])
+        if attempt > cap:
+            log_retry_decision(
+                channel_id=policy.channel_id,
+                pr=policy.pr,
+                head_sha=head_sha,
+                stage=STAGE_NATIVE,
+                attempt=attempt,
+                cap=cap,
+                retry_class=retry_class,
+                action="stop",
+            )
+            return _skip(
+                policy,
+                f"native checks: {exc}; native rerun cap исчерпан "
+                f"(run attempt {attempt} > {cap})",
+                head_sha,
+                terminal=True,
+                stage=STAGE_NATIVE,
+                attempt=attempt,
+                cap=cap,
+                retry_class=retry_class,
+            )
+        log_retry_decision(
+            channel_id=policy.channel_id,
+            pr=policy.pr,
+            head_sha=head_sha,
+            stage=STAGE_NATIVE,
+            attempt=attempt,
+            cap=cap,
+            retry_class=retry_class,
+            action="rerun",
+        )
+        return Decision(
+            channel_id=policy.channel_id,
+            action="rerun_native",
+            reason=(
+                f"native check {rerun['check']!r} {retry_class}: "
+                f"rerun-failed-jobs run {rerun['run_id']} "
+                f"(attempt {attempt} <= {cap})"
+            ),
+            repository=policy.repository,
+            pr=policy.pr,
+            head_sha=head_sha,
+            rerun_run_id=int(rerun["run_id"]),
+            rerun_check=str(rerun["check"]),
+            stage=STAGE_NATIVE,
+            attempt=attempt,
+            cap=cap,
+            retry_class=retry_class,
+        )
 
     review = classify_meta_review(gh_read, policy, head_sha, reviewer_app_id)
+    stage = ""
+    attempt = 0
+    cap = 0
+    retry_class = ""
+    backoff = 0.0
     if review.kind == "reject":
-        return _skip(policy, review.reason, head_sha)
-    if review.kind == "pending":
-        return _skip(policy, review.reason, head_sha)
-    if (
-        review.kind == "unavailable"
-        and review.unavailable_count >= max_unavailable_retries
-    ):
+        log_retry_decision(
+            channel_id=policy.channel_id,
+            pr=policy.pr,
+            head_sha=head_sha,
+            stage=STAGE_META_REVIEW,
+            attempt=0,
+            cap=0,
+            retry_class="reject",
+            action="stop",
+        )
         return _skip(
             policy,
-            review.reason
-            + f"; лимит автоматических повторов исчерпан ({max_unavailable_retries})",
+            review.reason,
             head_sha,
+            stage=STAGE_META_REVIEW,
+            retry_class="reject",
         )
+    if review.kind == "pending":
+        return _skip(policy, review.reason, head_sha)
+    if review.kind in ("unavailable", "stale"):
+        # Счёт -- по merger-попыткам (DispatchRecord), не по check run'ам:
+        # один merger run делает внутренний повтор и оставляет 2 unavailable
+        # check run'а, из-за чего прежний cap делал повтор недостижимым.
+        stage = STAGE_META_REVIEW
+        retry_class = review.kind
+        attempt = history.attempts(
+            channel_id=policy.channel_id,
+            pr=policy.pr,
+            head_sha=head_sha,
+            stage=STAGE_META_REVIEW,
+        )
+        cap = retry.max_merger_attempts
+        if attempt >= cap:
+            log_retry_decision(
+                channel_id=policy.channel_id,
+                pr=policy.pr,
+                head_sha=head_sha,
+                stage=stage,
+                attempt=attempt,
+                cap=cap,
+                retry_class=retry_class,
+                action="stop",
+            )
+            return _skip(
+                policy,
+                review.reason
+                + f"; merger-attempt cap исчерпан ({attempt}/{cap})",
+                head_sha,
+                stage=stage,
+                attempt=attempt,
+                cap=cap,
+                retry_class=retry_class,
+            )
+        log_retry_decision(
+            channel_id=policy.channel_id,
+            pr=policy.pr,
+            head_sha=head_sha,
+            stage=stage,
+            attempt=attempt,
+            cap=cap,
+            retry_class=retry_class,
+            action="dispatch",
+        )
+        backoff = retry.backoff_for(attempt + 1)
 
     if protection_cache is None:
         protection_cache = {}
@@ -1748,14 +2686,47 @@ def evaluate_channel(
         head_sha,
         protection_cache=protection_cache,
         protection_gh=protection_gh,
+        retry=retry,
     )
-    if producer.kind == "failure":
-        return _skip(policy, f"producer: {producer.reason}", head_sha, producer=producer)
-    if producer.kind == "pending":
-        return _skip(policy, f"producer: {producer.reason}", head_sha, producer=producer)
-    if producer.kind in ("no_mapping", "unknown"):
-        return _skip(policy, f"producer: {producer.reason}", head_sha, producer=producer)
-    if producer.kind == "missing":
+    if producer.kind in ("missing", "failure_retryable", "stale_pending"):
+        # Producer-повтор разрешён только для [infra]/timeout/429, зависшего
+        # pending по TTL и обычного missing -- и только в пределах cap'а.
+        stage = STAGE_PRODUCER
+        attempt = producer.attempts
+        cap = retry.max_producer_attempts
+        retry_class = producer.failure_class or producer.kind
+        if attempt >= cap:
+            log_retry_decision(
+                channel_id=policy.channel_id,
+                pr=policy.pr,
+                head_sha=head_sha,
+                stage=stage,
+                attempt=attempt,
+                cap=cap,
+                retry_class=retry_class,
+                action="stop",
+            )
+            return _skip(
+                policy,
+                f"producer: {producer.reason}; producer-attempt cap "
+                f"исчерпан ({attempt}/{cap})",
+                head_sha,
+                producer=producer,
+                stage=stage,
+                attempt=attempt,
+                cap=cap,
+                retry_class=retry_class,
+            )
+        log_retry_decision(
+            channel_id=policy.channel_id,
+            pr=policy.pr,
+            head_sha=head_sha,
+            stage=stage,
+            attempt=attempt,
+            cap=cap,
+            retry_class=retry_class,
+            action="dispatch",
+        )
         return Decision(
             channel_id=policy.channel_id,
             action="dispatch_producer",
@@ -1767,7 +2738,14 @@ def evaluate_channel(
                 producer.spec.ref if producer.spec is not None else ""
             ),
             producer=producer,
+            stage=stage,
+            attempt=attempt,
+            cap=cap,
+            retry_class=retry_class,
+            backoff=retry.backoff_for(attempt + 1),
         )
+    if producer.kind in ("failure", "pending", "no_mapping", "unknown"):
+        return _skip(policy, f"producer: {producer.reason}", head_sha, producer=producer)
 
     previous = history.for_sha(head_sha)
     # Active merger runs не привязываются к SHA из artifact'а (его ещё нет):
@@ -1784,8 +2762,11 @@ def evaluate_channel(
     if previous:
         latest = max(previous, key=lambda record: record.run_id)
         if latest.conclusion == "failure":
-            if review.kind == "unavailable":
-                retry_note = "; повтор после meta-review unavailable (в пределах лимита)"
+            if review.kind in ("unavailable", "stale"):
+                retry_note = (
+                    f"; повтор после meta-review {review.kind} "
+                    f"(merger attempt {attempt + 1}/{cap})"
+                )
             elif (
                 review.kind == "success"
                 and latest.review_unavailable_run_id > 0
@@ -1802,24 +2783,119 @@ def evaluate_channel(
                     f"упавший merger)"
                 )
             else:
-                pre_review_failures = [
-                    record
-                    for record in previous
-                    if record.conclusion == "failure"
-                    and not record.meta_review_dispatched
-                ]
+                pre_attempts = history.attempts(
+                    channel_id=policy.channel_id,
+                    pr=policy.pr,
+                    head_sha=head_sha,
+                    stage=STAGE_PRE_REVIEW,
+                )
                 if (
                     not latest.meta_review_dispatched
-                    and len(pre_review_failures) <= MAX_PRE_REVIEW_RETRIES
+                    and pre_attempts <= retry.max_pre_review_retries
                 ):
                     # Merger упал ДО dispatch'а meta-review (например blocked
                     # без producer-статуса). Train только что перепроверил все
-                    # pre-review гейты, поэтому один повтор допустим.
+                    # pre-review гейты, поэтому повтор допустим в пределах cap'а.
+                    stage = STAGE_PRE_REVIEW
+                    attempt = pre_attempts
+                    cap = retry.max_pre_review_retries
+                    retry_class = "pre_review"
+                    backoff = retry.backoff_for(pre_attempts + 1)
                     retry_note = (
-                        "; один повтор после failure до meta-review "
-                        f"(run {latest.run_id})"
+                        "; повтор после failure до meta-review "
+                        f"(run {latest.run_id}, attempt {pre_attempts}/{cap})"
+                    )
+                    log_retry_decision(
+                        channel_id=policy.channel_id,
+                        pr=policy.pr,
+                        head_sha=head_sha,
+                        stage=stage,
+                        attempt=attempt,
+                        cap=cap,
+                        retry_class=retry_class,
+                        action="retry",
+                    )
+                elif latest.error_class in ("infra", "retryable"):
+                    merge_attempts = history.attempts(
+                        channel_id=policy.channel_id,
+                        pr=policy.pr,
+                        head_sha=head_sha,
+                        stage=STAGE_MERGE_FAILURE,
+                    )
+                    if merge_attempts <= retry.max_merge_failure_retries:
+                        stage = STAGE_MERGE_FAILURE
+                        attempt = merge_attempts
+                        cap = retry.max_merge_failure_retries
+                        retry_class = latest.error_class
+                        backoff = retry.backoff_for(merge_attempts + 1)
+                        retry_note = (
+                            "; повтор после merge failure "
+                            f"error_class={latest.error_class} "
+                            f"(attempt {merge_attempts}/{cap})"
+                        )
+                        log_retry_decision(
+                            channel_id=policy.channel_id,
+                            pr=policy.pr,
+                            head_sha=head_sha,
+                            stage=stage,
+                            attempt=attempt,
+                            cap=cap,
+                            retry_class=retry_class,
+                            action="retry",
+                        )
+                    else:
+                        log_retry_decision(
+                            channel_id=policy.channel_id,
+                            pr=policy.pr,
+                            head_sha=head_sha,
+                            stage=STAGE_MERGE_FAILURE,
+                            attempt=merge_attempts,
+                            cap=retry.max_merge_failure_retries,
+                            retry_class=latest.error_class,
+                            action="stop",
+                        )
+                        return _skip(
+                            policy,
+                            f"предыдущий dispatch (run {latest.run_id}) на этот "
+                            f"SHA завершился failure ({latest.error_class}); "
+                            "cap merge-failure повторов исчерпан",
+                            head_sha,
+                            stage=STAGE_MERGE_FAILURE,
+                            attempt=merge_attempts,
+                            cap=retry.max_merge_failure_retries,
+                            retry_class=latest.error_class,
+                        )
+                elif latest.error_class:
+                    # owner/content -- сигнал владельцу/ревью-фиксу, 0 повторов.
+                    log_retry_decision(
+                        channel_id=policy.channel_id,
+                        pr=policy.pr,
+                        head_sha=head_sha,
+                        stage="merge_failure_" + latest.error_class,
+                        attempt=1,
+                        cap=0,
+                        retry_class=latest.error_class,
+                        action="stop",
+                    )
+                    return _skip(
+                        policy,
+                        f"предыдущий dispatch (run {latest.run_id}) на этот SHA "
+                        f"завершился failure error_class={latest.error_class}; "
+                        "нужен owner/review-fix, повторов нет",
+                        head_sha,
+                        retry_class=latest.error_class,
                     )
                 else:
+                    log_retry_decision(
+                        channel_id=policy.channel_id,
+                        pr=policy.pr,
+                        head_sha=head_sha,
+                        stage="post_review",
+                        attempt=1,
+                        cap=0,
+                        retry_class="failure",
+                        action="stop",
+                    )
                     return _skip(
                         policy,
                         f"предыдущий dispatch (run {latest.run_id}) на этот SHA "
@@ -1839,6 +2915,11 @@ def evaluate_channel(
         dispatch_ref=dispatch_ref(policy),
         policy_ref=merger_policy_ref(policy),
         producer=producer,
+        stage=stage,
+        attempt=attempt,
+        cap=cap,
+        retry_class=retry_class,
+        backoff=backoff,
     )
 
 
@@ -2520,6 +3601,46 @@ def dispatch_producer(gh: Any, decision: Decision) -> dict[str, Any]:
         "channel_id": decision.channel_id,
         "head_sha": decision.head_sha,
         "inputs": inputs,
+        "stage": decision.stage,
+        "attempt": decision.attempt,
+        "cap": decision.cap,
+    }
+
+
+def rerun_native_run(gh: Any, decision: Decision) -> dict[str, Any]:
+    """Ровно один POST ``rerun-failed-jobs`` для retryable native check.
+
+    ``gh`` -- App-клиент (actions: write). Rerun разрешён только для
+    conclusion'ов из политики (cancelled/timed_out/startup_failure), а не для
+    ``failure``: детерминированный провал повтор не исправит.
+    """
+    if decision.rerun_run_id <= 0:
+        return {
+            "dispatched": False,
+            "reason": "rerun native: workflow run id не распознан",
+        }
+    gh.post(
+        f"/repos/{decision.repository}/actions/runs/"
+        f"{decision.rerun_run_id}/rerun-failed-jobs",
+        None,
+    )
+    print(
+        "merge_train: rerun-failed-jobs "
+        f"{decision.repository} run {decision.rerun_run_id} "
+        f"({decision.rerun_check}, class={decision.retry_class})",
+        file=sys.stderr,
+    )
+    return {
+        "dispatched": True,
+        "kind": "native_rerun",
+        "channel_id": decision.channel_id,
+        "repository": decision.repository,
+        "run_id": decision.rerun_run_id,
+        "check": decision.rerun_check,
+        "head_sha": decision.head_sha,
+        "stage": decision.stage,
+        "attempt": decision.attempt,
+        "cap": decision.cap,
     }
 
 
@@ -2609,14 +3730,17 @@ def run_train(
     App не имеет checks/statuses, а GITHUB_TOKEN не имеет actions: write.
     """
     lane_concurrency = merger_lane_concurrency()
-    unavailable_retries = max_unavailable_retries()
+    retry = retry_policy()
     plan: dict[str, Any] = {
         "mode": mode,
         "event": event.as_dict(),
         "exclude_head_sha": "",
         "operator_gate": {},
         "lane_concurrency": lane_concurrency,
-        "max_unavailable_retries": unavailable_retries,
+        # Legacy-поле сохранено для прежних потребителей плана; источник --
+        # общий merger-attempt cap (см. retry_policy).
+        "max_unavailable_retries": retry.max_merger_attempts,
+        "retry_policy": retry.as_dict(),
         "busy_lanes": [],
         "lanes_blocked_all": False,
         "active_merger_run_ids": [],
@@ -2804,16 +3928,23 @@ def run_train(
         emit()
         return 0
     dispatch_limit = sum(lane_capacity.values())
-    if args.wait:
-        # --wait ждёт terminal-результат каждого dispatch'а: параллелить его
-        # нельзя, поэтому wait-режим остаётся строго одним dispatch'ем.
+    wait_after_dispatch = args.wait or retry.train_wait_after_dispatch
+    if wait_after_dispatch:
+        # --wait (или HARNESS_TRAIN_WAIT_AFTER_DISPATCH) ждёт terminal-результат
+        # каждого dispatch'а: параллелить его нельзя, поэтому wait-режим
+        # остаётся строго одним dispatch'ем.
         dispatch_limit = min(dispatch_limit, 1)
     protection_cache: dict[tuple[str, str], tuple[str, ...] | None] = {}
+    retry_budget = retry_budget_seconds()
+    retry_interval = retry_interval_seconds()
+    deadline = clock() + retry_budget
+    retry_rounds = 0
     # GITHUB_TOKEN привязан к repository этого job'а: чужой repository может
     # ответить 403/404. Это не повод валить весь train -- канал пропускается
     # с явной причиной в плане, остальные каналы продолжают обрабатываться.
     # Прочие ошибки (сеть, 5xx) по-прежнему фатальны.
     unreadable: dict[str, str] = {}
+    decisions_by_id: dict[str, Decision] = {}
 
     def evaluate(channel_id: str) -> Decision | None:
         try:
@@ -2824,7 +3955,7 @@ def run_train(
                 manage_app_id=manage_app_id,
                 pause_value=pause_value,
                 history=history,
-                max_unavailable_retries=unavailable_retries,
+                retry=retry,
                 exclude_head_sha=plan["exclude_head_sha"],
                 protection_cache=protection_cache,
                 pause_fallback_gh=gh,
@@ -2832,6 +3963,10 @@ def run_train(
                 protection_gh=protection_gh,
             )
         except GitHubError as exc:
+            if exc.status == 403 and is_rate_limit_error(exc):
+                # Rate-limit 403 -- не «repository недоступен»: один
+                # выдержанный backoff в evaluate_with_backoff, затем повтор.
+                raise
             if exc.status not in (403, 404):
                 raise
             reason = f"{channels[channel_id].repository}: HTTP {exc.status}"
@@ -2845,9 +3980,43 @@ def run_train(
         unreadable.pop(channel_id, None)
         return decision
 
-    decisions_by_id: dict[str, Decision] = {}
+    def evaluate_with_backoff(channel_id: str) -> tuple[Decision | None, bool]:
+        """evaluate + backoff на 403/429; ``(decision, rate_limited)``.
+
+        Rate limit -- не ошибка конфигурации: один выдержанный backoff
+        (Retry-After, если клиент его отдал, иначе экспонента с капом) вместо
+        tight-retry-цикла. Остальные ошибки пробрасываются как прежде.
+        """
+        try:
+            return evaluate(channel_id), False
+        except GitHubError as exc:
+            if exc.status not in (403, 429):
+                raise
+            hint = retry_delay_seconds(exc, retry, attempt=retry_rounds)
+            previous = decisions_by_id.get(channel_id)
+            log_retry_decision(
+                channel_id=channel_id,
+                pr=channels[channel_id].pr,
+                head_sha=previous.head_sha if previous is not None else "",
+                stage="api",
+                attempt=retry_rounds,
+                cap=MAX_RETRY_ROUNDS,
+                retry_class=f"http_{exc.status}",
+                action=f"backoff {hint:.0f}s",
+            )
+            explicit = retry_after_seconds(exc)
+            wait = min(
+                explicit
+                if explicit is not None
+                else max(retry_interval, hint),
+                max(0.0, deadline - clock()),
+            )
+            if wait > 0:
+                sleep(wait)
+            return None, True
+
     for channel_id in channel_ids:
-        decision = evaluate(channel_id)
+        decision, _rate_limited = evaluate_with_backoff(channel_id)
         if decision is not None:
             decisions_by_id[channel_id] = decision
     decisions = [
@@ -2866,10 +4035,6 @@ def run_train(
         reviewer_app_id=reviewer_app_id,
     )
 
-    retry_budget = retry_budget_seconds()
-    retry_interval = retry_interval_seconds()
-    deadline = clock() + retry_budget
-    retry_rounds = 0
     pending: list[str] = []
     while True:
         # Snap -- только порядок готовых кандидатов (перестановка). Все жёсткие
@@ -2899,6 +4064,17 @@ def run_train(
                 continue
             if (lane, decision.head_sha) in selected_heads:
                 continue
+            if decision.action == "dispatch_producer" and (
+                sum(
+                    1
+                    for chosen in selected
+                    if chosen.action == "dispatch_producer"
+                )
+                >= retry.producer_dispatch_limit
+            ):
+                # HARNESS_PRODUCER_DISPATCH_LIMIT: за прогон не больше N
+                # producer-dispatch'ей (default 1) -- защита от шторма.
+                continue
             selected.append(decision)
             selected_lane_counts[lane] = selected_lane_counts.get(lane, 0) + 1
             selected_prs.add((lane, str(decision.pr)))
@@ -2922,7 +4098,13 @@ def run_train(
         ):
             break
         retry_rounds += 1
-        delay = min(retry_interval, remaining)
+        # Backoff: пауза не меньше interval и не меньше максимального
+        # backoff'а не терминальных решений (экспонента с капом) -- без
+        # tight-loop на retryable-стадиях.
+        hint = max(
+            (d.backoff for d in decisions if not d.terminal), default=0.0
+        )
+        delay = min(max(retry_interval, hint), remaining)
         print(
             "merge_train: цикл без dispatch; повтор через "
             f"{delay:.0f}s (раунд {retry_rounds}); каналы: "
@@ -2931,11 +4113,12 @@ def run_train(
         )
         sleep(delay)
         for channel_id in pending:
-            decision = evaluate(channel_id)
+            decision, _rate_limited = evaluate_with_backoff(channel_id)
             if decision is None:
-                decisions_by_id.pop(channel_id, None)
-            else:
-                decisions_by_id[channel_id] = decision
+                # Ошибка чтения/rate limit: прежнее (не терминальное)
+                # решение сохраняется, канал повторится в следующем раунде.
+                continue
+            decisions_by_id[channel_id] = decision
         decisions = [
             decisions_by_id[cid]
             for cid in channel_ids
@@ -2976,18 +4159,19 @@ def run_train(
             results.append(
                 {
                     "channel_id": chosen.channel_id,
-                    "kind": (
-                        "producer"
-                        if chosen.action == "dispatch_producer"
-                        else "merger"
-                    ),
+                    "kind": {
+                        "dispatch_producer": "producer",
+                        "rerun_native": "native_rerun",
+                    }.get(chosen.action, "merger"),
                     "dispatched": False,
                     "cancelled": True,
                     "reason": recheck,
                 }
             )
             continue
-        if chosen.action == "dispatch_producer":
+        if chosen.action == "rerun_native":
+            dispatched = rerun_native_run(gh, chosen)
+        elif chosen.action == "dispatch_producer":
             dispatched = dispatch_producer(gh, chosen)
         else:
             dispatched = dispatch_merger(
@@ -2998,7 +4182,7 @@ def run_train(
                 lane_limit=lane_concurrency,
             )
             previous_run_ids = set(dispatched.pop("previous_run_ids", []))
-            if dispatched.get("dispatched") and args.wait:
+            if dispatched.get("dispatched") and wait_after_dispatch:
                 waited = wait_for_merger_run(
                     gh_read,
                     args.repo,
