@@ -9321,3 +9321,19 @@ channels:
     allowed_paths:
       - manual-dev-channels.yml
       - tests/test_manual_dev_merge.py
+
+  fah-manage-settings-160:
+    # Verified head 3187985f8794d9044e058b220dcd813124145c96; native test=success
+    # mergeable_state=clean; added 2026-12-22 for free-autonomy-harness/fah-manage-settings#160
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-manage-settings
+    base_ref: main
+    head_ref: fix/gitleaks-base-fetch
+    pr: 160
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - .github/workflows/ci.yml
+      - tests/test_ci_workflow.py
