@@ -9336,3 +9336,19 @@ channels:
     issue_repo: null
     allowed_paths:
       - tests/test_progress_check.py
+
+  fah-manage-settings-170:
+    # Verified head 376bb4af602cdb1c74efd7e3727ecb3443d8f3a3; native test=missing
+    # mergeable_state=unknown; added 2026-12-22 for free-autonomy-harness/fah-manage-settings#170
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-manage-settings
+    base_ref: main
+    head_ref: auto/channel/fah-core-388-f4ce25a29d78
+    pr: 170
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - manual-dev-channels.yml
+      - tests/test_manual_dev_merge.py
