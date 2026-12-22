@@ -1,0 +1,96 @@
+name: manage / auto-channel
+
+# T133(2) владельца: «каналы и проверки должны происходить сами». Доводит до
+# PR proposals merge-train'а, когда HARNESS_AUTO_CHANNELS=1:
+#   * merge-train (read-only) находит merge-ready PR без канала и кладёт
+#     policy-драфт в artifact merge-train-plan;
+#   * этот workflow читает artifact, заново сверяет live head и применяет
+#     драфт через scripts/auto_channel.py: channel_gen add -> offline strict
+#     gate -> policy-ветка/PR -> channel_gen self (self-канал policy-PR
+#     добавляется последним) -> снова offline strict gate -> push.
+#
+# Триггер -- завершение merge-train на main: plan artifact существует только
+# у такого run'а; workflow_run всегда исполняется из default branch.
+on:
+  workflow_run:
+    workflows: ["manage / merge-train"]
+    types: [completed]
+    branches: [main]
+
+# GITHUB_TOKEN: скачивание artifact предыдущего run'а (actions: read) и все
+# чтения channel_gen в apply-шаге (pull-requests/checks: read). Запись
+# (ветка/PR) делает App-токен, который создаётся отдельным шагом.
+permissions:
+  actions: read
+  contents: read
+  pull-requests: read
+  checks: read
+
+concurrency:
+  group: manage-auto-channel
+  cancel-in-progress: false
+
+jobs:
+  propose:
+    # Тот же ref-guard, что у остальных secret-jobs: workflow_dispatch с ветки
+    # не должен исполнять её код с App-токеном (workflow_run всегда main).
+    if: github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main'
+    environment: merge-train
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      # App-токен -- единственная запись этого workflow: ветка, commit, PR.
+      # contents/pull-requests: write; никаких actions/variables.
+      - name: Admin App token
+        id: app
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ secrets.MANAGE_APP_ID }}
+          private-key: ${{ secrets.MANAGE_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          # Токен нужен только этому репозиторию: ветка/PR создаются здесь,
+          # target-репо читаются read-only workflow-токеном.
+          repositories: fah-manage-settings
+          permission-contents: write
+          permission-pull-requests: write
+
+      # Checkout с App-токеном: git push ветки идёт его credentials'ами
+      # (токен не попадает в argv и не печатается).
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          token: ${{ steps.app.outputs.token }}
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: python3 -m pip install -r requirements.txt
+
+      - name: Download merge-train plan
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        run: |
+          set -euo pipefail
+          mkdir -p train-plan
+          if ! gh run download "$RUN_ID" --name merge-train-plan --dir train-plan; then
+            echo "merge-train-plan artifact недоступен -- proposals нет"
+          fi
+
+      - name: Apply auto-channel proposals
+        env:
+          # GH_TOKEN -- read-клиент channel_gen (workflow token, как у
+          # merge-train); APP_TOKEN -- gh-команды (PR list/create/view) и
+          # checkout-credentials для git push. Токены не печатаются.
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          APP_TOKEN: ${{ steps.app.outputs.token }}
+        run: |
+          set -euo pipefail
+          plan=train-plan/merge-train-plan.json
+          if [ ! -f "$plan" ]; then
+            echo "plan artifact отсутствует -- нечего применять"
+            exit 0
+          fi
+          python3 scripts/auto_channel.py apply-all --plan "$plan"

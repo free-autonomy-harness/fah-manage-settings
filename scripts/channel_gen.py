@@ -260,7 +260,13 @@ class MutateAction:
 
 @dataclass
 class MutateOutcome:
-    """Итог мутирующей команды: действия, diffs и (для self) напоминание."""
+    """Итог мутирующей команды: действия, diffs и (для self) напоминание.
+
+    ``manifest_text``/``guard_text`` -- готовые тексты после правок (пустые,
+    если запись отклонена или ничего не менялось).  Их использует merge-train
+    для read-only драфта policy-записи: CLI печатает только diffs, контракт
+    вывода не меняется.
+    """
 
     actions: list[MutateAction]
     changed: bool
@@ -269,6 +275,8 @@ class MutateOutcome:
     guard_diff: str = ""
     notes: list[str] = None  # type: ignore[assignment]
     reminder: str | None = None
+    manifest_text: str = ""
+    guard_text: str = ""
 
     def __post_init__(self) -> None:
         if self.notes is None:
@@ -2379,6 +2387,8 @@ class ChannelGen:
             manifest_diff=manifest_diff,
             guard_diff=guard_diff,
             notes=notes,
+            manifest_text=manifest_text,
+            guard_text=guard_text,
         )
 
     def _assert_fresh_blocks_unique(
@@ -2754,6 +2764,8 @@ class ChannelGen:
                 refused=False,
                 notes=notes,
                 reminder=reminder,
+                manifest_text=self.manifest.text,
+                guard_text=guard.text or "",
             )
         if write:
             self._self_toc(
@@ -2775,6 +2787,8 @@ class ChannelGen:
             guard_diff=guard_diff,
             notes=notes,
             reminder=reminder,
+            manifest_text=manifest_text,
+            guard_text=guard_text,
         )
 
     def _self_toc(
