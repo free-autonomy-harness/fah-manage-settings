@@ -65,6 +65,16 @@ class ConfigLoadTest(unittest.TestCase):
         self.assertNotIn("SUBQ_API_KEY_1", providers["subq"].candidates())
         self.assertEqual(providers["subq"].candidates()[-1], "SUBQ_API_KEY_16")
 
+    def test_merge_retry_section_is_allowed_and_secret_free(self) -> None:
+        # PR-M1: top-level merge: (имена env + дефолты) не должен валить
+        # inventory и не несёт секретов.
+        data = yaml.safe_load(CANONICAL.read_text(encoding="utf-8"))
+        self.assertIn("merge", data)
+        merge_text = json.dumps(data["merge"]).lower()
+        for forbidden in ("token", "password", "secret", "value"):
+            self.assertNotIn(forbidden, merge_text)
+        self.assertTrue(ki.load_providers(CANONICAL))
+
     def test_harness_yml_parses(self) -> None:
         data = yaml.safe_load(HARNESS.read_text(encoding="utf-8"))
         self.assertEqual(data["version"], "1")

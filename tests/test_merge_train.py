@@ -338,6 +338,16 @@ class MergeTrainTestCase(unittest.TestCase):
                 "GITHUB_REF": "refs/heads/main",
                 mt.LANE_CONCURRENCY_ENV: "",
                 mt.UNAVAILABLE_RETRIES_ENV: "",
+                mt.MERGER_ATTEMPTS_ENV: "",
+                mt.PRE_REVIEW_RETRIES_ENV: "",
+                mt.MERGE_FAILURE_RETRIES_ENV: "",
+                mt.NATIVE_RERUNS_ENV: "",
+                mt.NATIVE_RETRYABLE_CONCLUSIONS_ENV: "",
+                mt.PRODUCER_ATTEMPTS_ENV: "",
+                mt.PRODUCER_PENDING_TTL_ENV: "",
+                mt.PRODUCER_DISPATCH_LIMIT_ENV: "",
+                mt.RETRY_BACKOFF_ENV: "",
+                mt.TRAIN_WAIT_AFTER_DISPATCH_ENV: "",
                 # Self-retry по умолчанию выключен: тесты одного цикла не
                 # должны ждать/повторять. Retry-тесты включают его сами.
                 mt.RETRY_BUDGET_ENV: "0",
@@ -465,6 +475,10 @@ class MergeTrainTestCase(unittest.TestCase):
         meta_review_dispatched: bool = True,
         review_run_id: int = 0,
         review_unavailable_run_id: int = 0,
+        review_class: str = "",
+        error_class: str = "",
+        channel_id: str = "",
+        pr: int = 0,
     ) -> None:
         artifact_url = (
             f"https://api.github.com/repos/{MANAGE_REPO}/actions/artifacts/{run_id}/zip"
@@ -490,6 +504,14 @@ class MergeTrainTestCase(unittest.TestCase):
             result["review_run_id"] = review_run_id
         if review_unavailable_run_id:
             result["review_unavailable_run_id"] = review_unavailable_run_id
+        if review_class:
+            result["review_class"] = review_class
+        if error_class:
+            result["merge_failure_signal"] = {"error_class": error_class}
+        if channel_id:
+            result["channel_id"] = channel_id
+        if pr:
+            result["pr"] = pr
         self.reader.downloads[artifact_url] = artifact_zip(result)
         runs = self._runs_payload()
         runs.append(
@@ -568,7 +590,8 @@ class MergeTrainTestCase(unittest.TestCase):
         pause_value: str = "false",
         exclude: str = "",
         runs: list[dict] | None = None,
-        max_unavailable_retries: int = mt.DEFAULT_MAX_UNAVAILABLE_RETRIES,
+        max_unavailable_retries: int | None = None,
+        retry: mt.RetryPolicy | None = None,
     ) -> mt.Decision:
         history = mt.RunHistory(
             self.reader, MANAGE_REPO, runs or [], limit=len(runs or [])
@@ -580,6 +603,7 @@ class MergeTrainTestCase(unittest.TestCase):
             manage_app_id=MANAGE_APP_ID,
             pause_value=pause_value,
             history=history,
+            retry=retry,
             max_unavailable_retries=max_unavailable_retries,
             exclude_head_sha=exclude,
         )
@@ -1200,6 +1224,144 @@ class RetryConfigTest(unittest.TestCase):
                 self.assertEqual(value, mt.DEFAULT_RETRY_INTERVAL_SECONDS)
                 self.assertIn("WARNING", stderr.getvalue())
                 self.assertIn(mt.RETRY_INTERVAL_ENV, stderr.getvalue())
+
+
+# ------------------------------------------------- retry policy (PR-M1)
+class RetryPolicyConfigTest(unittest.TestCase):
+    """Декларативные cap'ы: fah.config.yml дефолты, env override, мусор."""
+
+    def policy(self, env: dict[str, str] | None = None) -> mt.RetryPolicy:
+        return mt.retry_policy(env or {}, config_path="/nonexistent/fah.config.yml")
+
+    def test_defaults(self) -> None:
+        policy = self.policy()
+        self.assertEqual(policy, mt.RetryPolicy())
+        self.assertEqual(policy.max_merger_attempts, 2)
+        self.assertEqual(policy.max_pre_review_retries, 2)
+        self.assertEqual(policy.max_merge_failure_retries, 1)
+        self.assertEqual(policy.max_native_reruns, 1)
+        self.assertEqual(
+            policy.native_retryable_conclusions,
+            ("cancelled", "timed_out", "startup_failure"),
+        )
+        self.assertEqual(policy.max_producer_attempts, 2)
+        self.assertEqual(policy.producer_pending_ttl_minutes, 30.0)
+        self.assertEqual(policy.producer_dispatch_limit, 1)
+        self.assertEqual(policy.retry_backoff_seconds, 60.0)
+        self.assertFalse(policy.train_wait_after_dispatch)
+
+    def test_env_overrides_every_knob(self) -> None:
+        policy = self.policy(
+            {
+                mt.MERGER_ATTEMPTS_ENV: "4",
+                mt.PRE_REVIEW_RETRIES_ENV: "0",
+                mt.MERGE_FAILURE_RETRIES_ENV: "3",
+                mt.NATIVE_RERUNS_ENV: "2",
+                mt.NATIVE_RETRYABLE_CONCLUSIONS_ENV: "timed_out, CANCELLED",
+                mt.PRODUCER_ATTEMPTS_ENV: "5",
+                mt.PRODUCER_PENDING_TTL_ENV: "15",
+                mt.PRODUCER_DISPATCH_LIMIT_ENV: "2",
+                mt.RETRY_BACKOFF_ENV: "30",
+                mt.TRAIN_WAIT_AFTER_DISPATCH_ENV: "true",
+            }
+        )
+        self.assertEqual(policy.max_merger_attempts, 4)
+        self.assertEqual(policy.max_pre_review_retries, 0)
+        self.assertEqual(policy.max_merge_failure_retries, 3)
+        self.assertEqual(policy.max_native_reruns, 2)
+        self.assertEqual(
+            policy.native_retryable_conclusions, ("timed_out", "cancelled")
+        )
+        self.assertEqual(policy.max_producer_attempts, 5)
+        self.assertEqual(policy.producer_pending_ttl_minutes, 15.0)
+        self.assertEqual(policy.producer_dispatch_limit, 2)
+        self.assertEqual(policy.retry_backoff_seconds, 30.0)
+        self.assertTrue(policy.train_wait_after_dispatch)
+
+    def test_empty_values_keep_declarative_defaults(self) -> None:
+        empty = {
+            name: ""
+            for name in (
+                mt.MERGER_ATTEMPTS_ENV,
+                mt.PRE_REVIEW_RETRIES_ENV,
+                mt.MERGE_FAILURE_RETRIES_ENV,
+                mt.NATIVE_RERUNS_ENV,
+                mt.NATIVE_RETRYABLE_CONCLUSIONS_ENV,
+                mt.PRODUCER_ATTEMPTS_ENV,
+                mt.PRODUCER_PENDING_TTL_ENV,
+                mt.PRODUCER_DISPATCH_LIMIT_ENV,
+                mt.RETRY_BACKOFF_ENV,
+                mt.TRAIN_WAIT_AFTER_DISPATCH_ENV,
+            )
+        }
+        self.assertEqual(self.policy(empty), mt.RetryPolicy())
+
+    def test_garbage_falls_back_to_default_with_warning(self) -> None:
+        stderr = io.StringIO()
+        with redirect_stderr(stderr):
+            policy = self.policy(
+                {
+                    mt.MERGER_ATTEMPTS_ENV: "garbage",
+                    mt.PRE_REVIEW_RETRIES_ENV: "-1",
+                    mt.RETRY_BACKOFF_ENV: "nan",
+                    mt.NATIVE_RETRYABLE_CONCLUSIONS_ENV: "exploded",
+                    mt.TRAIN_WAIT_AFTER_DISPATCH_ENV: "maybe",
+                }
+            )
+        self.assertEqual(policy, mt.RetryPolicy())
+        self.assertIn("WARNING", stderr.getvalue())
+        self.assertIn(mt.MERGER_ATTEMPTS_ENV, stderr.getvalue())
+
+    def test_legacy_unavailable_name_is_alias(self) -> None:
+        self.assertEqual(
+            self.policy({mt.UNAVAILABLE_RETRIES_ENV: "3"}).max_merger_attempts,
+            3,
+        )
+        self.assertEqual(
+            self.policy(
+                {
+                    mt.UNAVAILABLE_RETRIES_ENV: "3",
+                    mt.MERGER_ATTEMPTS_ENV: "5",
+                }
+            ).max_merger_attempts,
+            5,
+        )
+
+    def test_backoff_is_exponential_with_cap(self) -> None:
+        policy = mt.RetryPolicy(retry_backoff_seconds=60)
+        self.assertEqual(policy.backoff_for(1), 60)
+        self.assertEqual(policy.backoff_for(2), 120)
+        self.assertEqual(policy.backoff_for(3), 240)
+        self.assertEqual(policy.backoff_for(4), mt.MAX_RETRY_BACKOFF_SECONDS)
+        self.assertEqual(policy.backoff_for(50), mt.MAX_RETRY_BACKOFF_SECONDS)
+
+    def test_retry_after_header_wins_over_exponential(self) -> None:
+        policy = mt.RetryPolicy(retry_backoff_seconds=60)
+        error = GitHubError(429, "rate limited")
+        self.assertEqual(mt.retry_delay_seconds(error, policy), 60)
+        error.retry_after = 7  # type: ignore[attr-defined]
+        self.assertEqual(mt.retry_delay_seconds(error, policy), 7)
+
+    def test_canonical_config_defaults_match_builtins(self) -> None:
+        doc = yaml.safe_load((ROOT / "fah.config.yml").read_text(encoding="utf-8"))
+        retry_section = doc["merge"]["retry"]
+        self.assertEqual(
+            set(retry_section),
+            {
+                mt.MERGER_ATTEMPTS_ENV,
+                mt.PRE_REVIEW_RETRIES_ENV,
+                mt.MERGE_FAILURE_RETRIES_ENV,
+                mt.NATIVE_RERUNS_ENV,
+                mt.NATIVE_RETRYABLE_CONCLUSIONS_ENV,
+                mt.PRODUCER_ATTEMPTS_ENV,
+                mt.PRODUCER_PENDING_TTL_ENV,
+                mt.PRODUCER_DISPATCH_LIMIT_ENV,
+                mt.RETRY_BACKOFF_ENV,
+                mt.TRAIN_WAIT_AFTER_DISPATCH_ENV,
+            },
+        )
+        # Пустое окружение -> ровно дефолты fah.config.yml == встроенные.
+        self.assertEqual(mt.retry_policy({}), mt.RetryPolicy())
 
 
 # ----------------------------------------------------------- runs listing
@@ -2232,16 +2394,27 @@ class SkipTest(MergeTrainTestCase):
         self.assertIn("cached meta-review reject", decision.reason)
 
     def test_unavailable_allows_one_retry_then_stops(self) -> None:
+        # Cap считается по merger-попыткам (DispatchRecord), а не по
+        # unavailable check run'ам: один merger run оставляет 2 check run'а.
         policy = channel()
         self.setup_channel(policy, review_runs=[unavailable_run(101)])
-        self.assertTrue(self.evaluate(policy).dispatch)
-
-        self.setup_channel(
-            policy, review_runs=[unavailable_run(101), unavailable_run(102)]
+        self.add_run(
+            910,
+            HEAD_SHA,
+            conclusion="failure",
+            review_unavailable_run_id=101,
         )
-        decision = self.evaluate(policy)
+        self.assertTrue(self.evaluate(policy, runs=self._runs_payload()).dispatch)
+
+        self.add_run(
+            911,
+            HEAD_SHA,
+            conclusion="failure",
+            review_unavailable_run_id=102,
+        )
+        decision = self.evaluate(policy, runs=self._runs_payload())
         self.assertFalse(decision.dispatch)
-        self.assertIn("лимит", decision.reason)
+        self.assertIn("cap", decision.reason)
 
     def test_unattributed_history_run_is_logged(self) -> None:
         # Run без result-artifact не связывается с expected_head_sha:
@@ -2356,16 +2529,25 @@ class IdempotencyTest(MergeTrainTestCase):
         )
         decision = self.evaluate(policy, runs=self._runs_payload())
         self.assertTrue(decision.dispatch)
-        self.assertIn("один повтор", decision.reason)
+        self.assertIn("повтор после failure до meta-review", decision.reason)
 
-    def test_two_pre_review_failures_block(self) -> None:
+    def test_pre_review_retries_are_capped(self) -> None:
+        # HARNESS_MAX_PRE_REVIEW_RETRIES default 2: третья неудача -- стоп.
         policy = channel()
         self.setup_channel(policy)
+        for run_id in (904, 905):
+            self.add_run(
+                run_id,
+                HEAD_SHA,
+                conclusion="failure",
+                meta_review_dispatched=False,
+            )
+        self.assertTrue(self.evaluate(policy, runs=self._runs_payload()).dispatch)
         self.add_run(
-            904, HEAD_SHA, conclusion="failure", meta_review_dispatched=False
-        )
-        self.add_run(
-            905, HEAD_SHA, conclusion="failure", meta_review_dispatched=False
+            906,
+            HEAD_SHA,
+            conclusion="failure",
+            meta_review_dispatched=False,
         )
         decision = self.evaluate(policy, runs=self._runs_payload())
         self.assertFalse(decision.dispatch)
@@ -2402,19 +2584,35 @@ class UnavailableRetryResetTest(MergeTrainTestCase):
         self.setup_channel(
             policy, review_runs=[unavailable_run(101), unavailable_run(102)]
         )
-        decision = self.evaluate(policy)
+        for run_id in (910, 911):
+            self.add_run(
+                run_id,
+                HEAD_SHA,
+                conclusion="failure",
+                review_unavailable_run_id=run_id - 809,
+            )
+        decision = self.evaluate(policy, runs=self._runs_payload())
         self.assertFalse(decision.dispatch)
-        self.assertIn("лимит", decision.reason)
+        self.assertIn("cap", decision.reason)
 
     def test_new_head_sha_resets_counter(self) -> None:
         policy = channel()
         self.setup_channel(
             policy, review_runs=[unavailable_run(101), unavailable_run(102)]
         )
-        self.assertFalse(self.evaluate(policy).dispatch)
-        # PR переехал на новый head: check run'ы старого SHA не считаются.
+        for run_id in (910, 911):
+            self.add_run(
+                run_id,
+                HEAD_SHA,
+                conclusion="failure",
+                review_unavailable_run_id=run_id - 809,
+            )
+        self.assertFalse(
+            self.evaluate(policy, runs=self._runs_payload()).dispatch
+        )
+        # PR переехал на новый head: счётчик старого SHA не применяется.
         self.setup_channel(policy, sha=OTHER_SHA)
-        decision = self.evaluate(policy)
+        decision = self.evaluate(policy, runs=self._runs_payload())
         self.assertTrue(decision.dispatch)
         self.assertEqual(decision.head_sha, OTHER_SHA)
 
@@ -2472,9 +2670,19 @@ class UnavailableRetryResetTest(MergeTrainTestCase):
         self.setup_channel(
             policy, review_runs=[unavailable_run(101), unavailable_run(102)]
         )
-        self.assertFalse(self.evaluate(policy).dispatch)
+        for run_id in (910, 911):
+            self.add_run(
+                run_id,
+                HEAD_SHA,
+                conclusion="failure",
+                review_unavailable_run_id=run_id - 809,
+            )
+        runs = self._runs_payload()
+        self.assertFalse(self.evaluate(policy, runs=runs).dispatch)
         self.assertTrue(
-            self.evaluate(policy, max_unavailable_retries=3).dispatch
+            self.evaluate(
+                policy, runs=runs, max_unavailable_retries=3
+            ).dispatch
         )
 
     def test_zero_limit_disables_retries(self) -> None:
@@ -2482,7 +2690,7 @@ class UnavailableRetryResetTest(MergeTrainTestCase):
         self.setup_channel(policy, review_runs=[unavailable_run(101)])
         decision = self.evaluate(policy, max_unavailable_retries=0)
         self.assertFalse(decision.dispatch)
-        self.assertIn("лимит", decision.reason)
+        self.assertIn("cap", decision.reason)
 
     def test_cli_env_override_is_declarative(self) -> None:
         policy = channel()
@@ -2522,6 +2730,20 @@ class UnavailableRetryResetTest(MergeTrainTestCase):
                 unavailable_run(202, sha="f" * 40),
             ],
         )
+        # Две merger-попытки на каждый capped SHA: cap исчерпан по счётчику
+        # DispatchRecord, а не по числу check run'ов.
+        for run_id, sha in (
+            (910, "d" * 40),
+            (911, "d" * 40),
+            (912, "f" * 40),
+            (913, "f" * 40),
+        ):
+            self.add_run(
+                run_id,
+                sha,
+                conclusion="failure",
+                review_unavailable_run_id=run_id - 809,
+            )
         manifest = self.write_manifest(capped, ready, also_capped)
         code, stdout, stderr = self.run_cli(
             self.base_argv(manifest) + ["--dry-run"]
@@ -2901,14 +3123,20 @@ class ProducerTest(MergeTrainTestCase):
         )
 
     def set_statuses(
-        self, repository: str, sha: str, statuses: list[tuple[str, str]]
+        self, repository: str, sha: str, statuses: list[tuple]
     ) -> None:
+        payload = []
+        for item in statuses:
+            context, state = item[0], item[1]
+            entry: dict = {"context": context, "state": state}
+            if len(item) > 2:
+                entry["description"] = item[2]
+            if len(item) > 3:
+                entry["target_url"] = item[3]
+            payload.append(entry)
         self.reader.on_get(
             f"/repos/{repository}/commits/{sha}/statuses",
-            [
-                {"context": context, "state": state}
-                for context, state in statuses
-            ],
+            payload,
         )
 
     def test_missing_producer_dispatches_producer_not_merger(self) -> None:
@@ -3360,6 +3588,120 @@ class ProducerTest(MergeTrainTestCase):
                 msg=repo,
             )
 
+    # ------------------------------------------------ producer retry (PR-M1)
+    def test_producer_infra_failure_allows_one_retry(self) -> None:
+        policy = self.core_channel()
+        self.setup_channel(policy)
+        self.set_protection(policy.repository, ["harness/verify"])
+        self.set_statuses(
+            policy.repository,
+            HEAD_SHA,
+            [("harness/verify", "failure", "[infra] dispatch failed")],
+        )
+        manifest = self.write_manifest(policy)
+        code, _, stderr = self.run_cli(
+            self.base_argv(manifest) + ["--apply"]
+        )
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual(len(self.app.posts), 1)
+        self.assertIn("verify-pr.yml/dispatches", self.app.posts[0][0])
+        self.assertIn("stage=producer", stderr)
+        self.assertIn("class=retryable action=dispatch", stderr)
+
+    def test_producer_owner_failure_is_not_retried(self) -> None:
+        policy = self.core_channel()
+        self.setup_channel(policy)
+        self.set_protection(policy.repository, ["harness/verify"])
+        self.set_statuses(
+            policy.repository,
+            HEAD_SHA,
+            [("harness/verify", "failure", "[owner] missing permission")],
+        )
+        manifest = self.write_manifest(policy)
+        code, _, _ = self.run_cli(self.base_argv(manifest) + ["--apply"])
+        self.assertEqual(code, 0)
+        self.assertEqual(self.app.posts, [])
+
+    def test_producer_attempts_cap_blocks_retry(self) -> None:
+        policy = self.core_channel()
+        self.setup_channel(policy)
+        self.set_protection(policy.repository, ["harness/verify"])
+        self.set_statuses(
+            policy.repository,
+            HEAD_SHA,
+            [
+                ("harness/verify", "failure", "[infra] first"),
+                ("harness/verify", "failure", "[infra] second"),
+            ],
+        )
+        manifest = self.write_manifest(policy)
+        code, stdout, _ = self.run_cli(
+            self.base_argv(manifest) + ["--apply"]
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(self.app.posts, [])
+        decision = json.loads(stdout)["decisions"][0]
+        self.assertIn("producer-attempt cap", decision["reason"])
+
+    def test_stale_pending_producer_run_allows_retry_after_ttl(self) -> None:
+        policy = self.core_channel()
+        self.setup_channel(policy)
+        self.set_protection(policy.repository, ["harness/verify"])
+        self.set_statuses(
+            policy.repository, HEAD_SHA, [("harness/verify", "pending")]
+        )
+        self.set_producer_runs(
+            policy.repository,
+            "verify-pr.yml",
+            [
+                {
+                    "id": 700,
+                    "status": "in_progress",
+                    "conclusion": None,
+                    "head_sha": HEAD_SHA,
+                    "created_at": "2020-01-01T00:00:00Z",
+                }
+            ],
+        )
+        manifest = self.write_manifest(policy)
+        code, stdout, _ = self.run_cli(
+            self.base_argv(manifest) + ["--apply"]
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(len(self.app.posts), 1)
+        self.assertIn("verify-pr.yml/dispatches", self.app.posts[0][0])
+        producer = json.loads(stdout)["decisions"][0]["producer"]
+        self.assertEqual(producer["kind"], "stale_pending")
+
+    def test_fresh_pending_producer_run_blocks_dispatch(self) -> None:
+        policy = self.core_channel()
+        self.setup_channel(policy)
+        self.set_protection(policy.repository, ["harness/verify"])
+        self.set_statuses(
+            policy.repository, HEAD_SHA, [("harness/verify", "pending")]
+        )
+        # created_at отсутствует -> возраст неизвестен -> консервативно свежий.
+        self.set_producer_runs(
+            policy.repository,
+            "verify-pr.yml",
+            [
+                {
+                    "id": 701,
+                    "status": "in_progress",
+                    "conclusion": None,
+                    "head_sha": HEAD_SHA,
+                }
+            ],
+        )
+        manifest = self.write_manifest(policy)
+        code, stdout, _ = self.run_cli(
+            self.base_argv(manifest) + ["--apply"]
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(self.app.posts, [])
+        producer = json.loads(stdout)["decisions"][0]["producer"]
+        self.assertEqual(producer["kind"], "pending")
+
 
 # --------------------------------------------------- raw artifact download
 class RawArtifactDownloadTest(unittest.TestCase):
@@ -3611,6 +3953,280 @@ class RetryTest(MergeTrainTestCase):
         self.assertEqual(code, 0)
         self.assertEqual(json.loads(stdout)["retry"]["attempts"], 0)
         self.assertEqual(clock.now, 0.0)
+
+
+# --------------------------------------- retry matrix acceptance (PR-M1)
+class RetryMatrixTest(MergeTrainTestCase):
+    """Acceptance-матрица PR-M1: один повтор, стоп, персистентность."""
+
+    def tick(self) -> mt.RunHistory:
+        """Новый тик train: история строится заново из runs payload."""
+        runs = self._runs_payload()
+        return mt.RunHistory(self.reader, MANAGE_REPO, runs, limit=len(runs))
+
+    def evaluate_tick(
+        self,
+        policy: mdm.ChannelPolicy,
+        *,
+        retry: mt.RetryPolicy | None = None,
+    ) -> mt.Decision:
+        return mt.evaluate_channel(
+            self.reader,
+            policy,
+            reviewer_app_id=REVIEWER_APP_ID,
+            manage_app_id=MANAGE_APP_ID,
+            pause_value="false",
+            history=self.tick(),
+            retry=retry,
+        )
+
+    def test_retryable_class_retries_exactly_once_then_stops(self) -> None:
+        policy = channel()
+        self.setup_channel(policy, review_runs=[unavailable_run(101)])
+        self.add_run(
+            910, HEAD_SHA, conclusion="failure", review_unavailable_run_id=101
+        )
+        stderr = io.StringIO()
+        with redirect_stderr(stderr):
+            first = self.evaluate_tick(policy)
+        self.assertTrue(first.dispatch)
+        self.add_run(
+            911, HEAD_SHA, conclusion="failure", review_unavailable_run_id=102
+        )
+        with redirect_stderr(stderr):
+            second = self.evaluate_tick(policy)
+        self.assertFalse(second.dispatch)
+        log = stderr.getvalue()
+        self.assertIn(
+            "stage=meta_review attempt=1 cap=2 class=unavailable action=dispatch",
+            log,
+        )
+        self.assertIn(
+            "stage=meta_review attempt=2 cap=2 class=unavailable action=stop",
+            log,
+        )
+
+    def test_content_class_never_retries_even_with_free_cap(self) -> None:
+        policy = channel()
+        self.setup_channel(policy)
+        self.add_run(910, HEAD_SHA, conclusion="failure", error_class="content")
+        decision = self.evaluate_tick(
+            policy, retry=mt.RetryPolicy(max_merge_failure_retries=99)
+        )
+        self.assertFalse(decision.dispatch)
+        self.assertEqual(decision.retry_class, "content")
+
+    def test_owner_class_never_retries_even_with_free_cap(self) -> None:
+        policy = channel()
+        self.setup_channel(policy)
+        self.add_run(910, HEAD_SHA, conclusion="failure", error_class="owner")
+        decision = self.evaluate_tick(
+            policy, retry=mt.RetryPolicy(max_merge_failure_retries=99)
+        )
+        self.assertFalse(decision.dispatch)
+        self.assertEqual(decision.retry_class, "owner")
+
+    def test_merge_failure_infra_retries_once_then_stops(self) -> None:
+        policy = channel()
+        self.setup_channel(policy)
+        self.add_run(910, HEAD_SHA, conclusion="failure", error_class="infra")
+        self.assertTrue(self.evaluate_tick(policy).dispatch)
+        self.add_run(911, HEAD_SHA, conclusion="failure", error_class="infra")
+        self.assertFalse(self.evaluate_tick(policy).dispatch)
+
+    def test_cached_reject_blocks_same_sha_and_new_sha_unblocks(self) -> None:
+        policy = channel()
+        self.setup_channel(policy, review_runs=[review_run(run_id=103)])
+        self.assertFalse(self.evaluate_tick(policy).dispatch)
+        # PR переехал на новый head: check run'ы старого SHA не читаются.
+        self.setup_channel(policy, sha=OTHER_SHA)
+        decision = self.evaluate_tick(policy)
+        self.assertTrue(decision.dispatch)
+        self.assertEqual(decision.head_sha, OTHER_SHA)
+
+    def test_head_changed_review_is_not_cached_reject(self) -> None:
+        policy = channel()
+        self.setup_channel(
+            policy,
+            review_runs=[
+                review_run(
+                    run_id=104,
+                    title="meta-review: rejected",
+                    summary=(
+                        "Verdict: reject -- stale head: "
+                        "head changed during review"
+                    ),
+                )
+            ],
+        )
+        decision = self.evaluate_tick(policy)
+        self.assertTrue(decision.dispatch)
+        self.assertEqual(decision.retry_class, "stale")
+        self.assertNotIn("cached meta-review reject", decision.reason)
+
+    def test_counter_persists_between_ticks(self) -> None:
+        policy = channel()
+        self.setup_channel(policy, review_runs=[unavailable_run(101)])
+        self.add_run(
+            910, HEAD_SHA, conclusion="failure", review_unavailable_run_id=101
+        )
+        key = {
+            "channel_id": policy.channel_id,
+            "pr": policy.pr,
+            "head_sha": HEAD_SHA,
+            "stage": mt.STAGE_META_REVIEW,
+        }
+        # Два независимых «тика» строят историю из одних и тех же runs: счётчик
+        # не в памяти процесса, а в DispatchRecord.
+        self.assertEqual(self.tick().attempts(**key), 1)
+        self.assertEqual(self.tick().attempts(**key), 1)
+        decision = self.evaluate_tick(policy)
+        self.assertTrue(decision.dispatch)
+        self.assertEqual(decision.attempt, 1)
+
+    def test_garbage_cap_keeps_previous_behavior_without_crash(self) -> None:
+        policy = channel()
+        self.setup_channel(policy)
+        stderr = io.StringIO()
+        with redirect_stderr(stderr):
+            resolved = mt.retry_policy({mt.MERGER_ATTEMPTS_ENV: "garbage"})
+        self.assertEqual(
+            resolved.max_merger_attempts, mt.DEFAULT_MAX_MERGER_ATTEMPTS
+        )
+        self.assertIn("WARNING", stderr.getvalue())
+        self.assertTrue(self.evaluate_tick(policy, retry=resolved).dispatch)
+
+    def test_rate_limit_backs_off_with_fake_clock(self) -> None:
+        # 429 во время self-retry: пауза = max(interval, экспонента), а не
+        # немедленный повтор.
+        policy = channel("aaa")
+        self.setup_channel(policy)
+        calls = {"n": 0}
+
+        def handler(path: str) -> dict:
+            query = parse_qs(urlparse(path).query)
+            name = (query.get("check_name") or [""])[0]
+            if name != "meta-review":
+                return {"check_runs": [native_run(name=name)]}
+            calls["n"] += 1
+            if calls["n"] == 1:
+                return {
+                    "check_runs": [
+                        review_run(status="in_progress", conclusion="")
+                    ]
+                }
+            if calls["n"] == 2:
+                raise GitHubError(429, "rate limited", path)
+            return {"check_runs": [success_run()]}
+
+        self.reader.on_get(
+            f"/repos/{policy.repository}/commits/{HEAD_SHA}/check-runs", handler
+        )
+        manifest = self.write_manifest(policy)
+        clock = FakeClock()
+        with mock.patch.dict(
+            os.environ,
+            {
+                mt.RETRY_BUDGET_ENV: "600",
+                mt.RETRY_INTERVAL_ENV: "10",
+                mt.RETRY_BACKOFF_ENV: "60",
+            },
+        ):
+            code, stdout, stderr = self.run_cli(
+                self.base_argv(manifest) + ["--apply"],
+                clock=clock,
+                sleep=clock.sleep,
+            )
+        self.assertEqual(code, 0, stderr)
+        # раунд 1: interval 10; 429 -> backoff 60; раунд 2: interval 10; success.
+        self.assertEqual(clock.now, 80.0)
+        self.assertEqual(len(self.app.posts), 1)
+        self.assertIn("class=http_429", stderr)
+        self.assertIn("backoff 60s", stderr)
+        self.assertEqual(calls["n"], 3)
+
+
+class NativeRerunTest(MergeTrainTestCase):
+    """Native rerun: только retryable conclusion и только в пределах cap'а."""
+
+    RUN_URL = "/repos/free-autonomy-harness/fah-shell/actions/runs/10"
+
+    def route_run_attempt(self, attempt: int) -> None:
+        self.reader.on_get(
+            self.RUN_URL,
+            {"id": 10, "status": "completed", "run_attempt": attempt},
+        )
+
+    def test_retryable_native_conclusion_requests_one_rerun(self) -> None:
+        policy = channel()
+        self.setup_channel(
+            policy, native_runs=[native_run(conclusion="cancelled")]
+        )
+        self.route_run_attempt(1)
+        manifest = self.write_manifest(policy)
+        code, stdout, stderr = self.run_cli(
+            self.base_argv(manifest) + ["--apply"]
+        )
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual(
+            [path for path, _ in self.app.posts],
+            [
+                f"/repos/{policy.repository}/actions/runs/10/"
+                "rerun-failed-jobs"
+            ],
+        )
+        plan = json.loads(stdout)
+        self.assertEqual(plan["dispatched"][0]["kind"], "native_rerun")
+        self.assertIn(
+            "stage=native attempt=1 cap=1 class=cancelled action=rerun",
+            stderr,
+        )
+
+    def test_native_rerun_cap_reached_is_terminal_skip(self) -> None:
+        policy = channel()
+        self.setup_channel(
+            policy, native_runs=[native_run(conclusion="timed_out")]
+        )
+        self.route_run_attempt(2)  # один rerun уже был
+        manifest = self.write_manifest(policy)
+        code, stdout, stderr = self.run_cli(
+            self.base_argv(manifest) + ["--apply"]
+        )
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual(self.app.posts, [])
+        decision = json.loads(stdout)["decisions"][0]
+        self.assertEqual(decision["action"], "skip")
+        self.assertIn("native rerun cap", decision["reason"])
+        self.assertIn("attempt=2 cap=1 class=timed_out action=stop", stderr)
+
+    def test_native_failure_is_never_rerun(self) -> None:
+        policy = channel()
+        self.setup_channel(
+            policy, native_runs=[native_run(conclusion="failure")]
+        )
+        self.route_run_attempt(1)
+        manifest = self.write_manifest(policy)
+        code, _, _ = self.run_cli(self.base_argv(manifest) + ["--apply"])
+        self.assertEqual(code, 0)
+        self.assertEqual(self.app.posts, [])
+
+    def test_declarative_conclusions_list_controls_rerun(self) -> None:
+        policy = channel()
+        self.setup_channel(
+            policy, native_runs=[native_run(conclusion="cancelled")]
+        )
+        self.route_run_attempt(1)
+        manifest = self.write_manifest(policy)
+        with mock.patch.dict(
+            os.environ,
+            {mt.NATIVE_RETRYABLE_CONCLUSIONS_ENV: "timed_out"},
+        ):
+            code, _, _ = self.run_cli(
+                self.base_argv(manifest) + ["--apply"]
+            )
+        self.assertEqual(code, 0)
+        # cancelled не входит в декларативный список -> rerun нет.
+        self.assertEqual(self.app.posts, [])
 
 
 # --------------------------------------------------------------- auto channels
@@ -4233,6 +4849,28 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(
             env["HARNESS_AUTO_CHANNELS"], "${{ vars.HARNESS_AUTO_CHANNELS }}"
         )
+
+    def test_retry_policy_knobs_are_passed_from_repository_variables(self) -> None:
+        # PR-M1: все cap'ы/backoff -- декларативные repository variables;
+        # пусто -> дефолты fah.config.yml/merge_train.py.
+        steps = {
+            str(step.get("name") or ""): step
+            for step in self.doc["jobs"]["train"]["steps"]
+        }
+        env = steps["Run merge train"]["env"]
+        for name in (
+            mt.MERGER_ATTEMPTS_ENV,
+            mt.PRE_REVIEW_RETRIES_ENV,
+            mt.MERGE_FAILURE_RETRIES_ENV,
+            mt.NATIVE_RERUNS_ENV,
+            mt.NATIVE_RETRYABLE_CONCLUSIONS_ENV,
+            mt.PRODUCER_ATTEMPTS_ENV,
+            mt.PRODUCER_PENDING_TTL_ENV,
+            mt.PRODUCER_DISPATCH_LIMIT_ENV,
+            mt.RETRY_BACKOFF_ENV,
+            mt.TRAIN_WAIT_AFTER_DISPATCH_ENV,
+        ):
+            self.assertEqual(env[name], "${{ vars." + name + " }}", name)
 
 
 class AutoChannelWorkflowTest(unittest.TestCase):

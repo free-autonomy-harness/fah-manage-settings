@@ -25,3 +25,20 @@ providers:
     secret: SUBQ_API_KEY        # SUBQ_API_KEY + _2.._16 (_1 не существует)
     numbered: {from: 2, to: 16}
     limit: 5
+
+# merge: retry-policy merge-train (T133(3) PR-M1). Только имена env и
+# дефолты: значения задаются repository variables в merge-train.yml или
+# остаются дефолтом scripts/merge_train.py. Секретов здесь нет и быть не
+# может. Мусорное/пустое значение не роняет train -- действует дефолт.
+merge:
+  retry:
+    HARNESS_MAX_MERGER_ATTEMPTS: 2
+    HARNESS_MAX_PRE_REVIEW_RETRIES: 2
+    HARNESS_MAX_MERGE_FAILURE_RETRIES: 1
+    HARNESS_MAX_NATIVE_RERUNS: 1
+    HARNESS_NATIVE_RETRYABLE_CONCLUSIONS: [cancelled, timed_out, startup_failure]
+    HARNESS_MAX_PRODUCER_ATTEMPTS: 2
+    HARNESS_PRODUCER_PENDING_TTL_MINUTES: 30
+    HARNESS_PRODUCER_DISPATCH_LIMIT: 1
+    HARNESS_RETRY_BACKOFF_SECONDS: 60
+    HARNESS_TRAIN_WAIT_AFTER_DISPATCH: false

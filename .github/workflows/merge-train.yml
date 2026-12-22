@@ -168,6 +168,20 @@ jobs:
           # variable, пусто -> default 2. Считается unavailable-streak после
           # последнего success; свежий success сбрасывает, cached reject нет.
           HARNESS_MAX_UNAVAILABLE_RETRIES: ${{ vars.HARNESS_MAX_UNAVAILABLE_RETRIES }}
+          # T133(3) PR-M1: декларативная retry-политика (дефолты -- в
+          # fah.config.yml merge.retry). Пусто -> дефолт; мусор -> дефолт +
+          # warning, train не падает. Cached reject/native failure не
+          # ретраятся независимо от значений.
+          HARNESS_MAX_MERGER_ATTEMPTS: ${{ vars.HARNESS_MAX_MERGER_ATTEMPTS }}
+          HARNESS_MAX_PRE_REVIEW_RETRIES: ${{ vars.HARNESS_MAX_PRE_REVIEW_RETRIES }}
+          HARNESS_MAX_MERGE_FAILURE_RETRIES: ${{ vars.HARNESS_MAX_MERGE_FAILURE_RETRIES }}
+          HARNESS_MAX_NATIVE_RERUNS: ${{ vars.HARNESS_MAX_NATIVE_RERUNS }}
+          HARNESS_NATIVE_RETRYABLE_CONCLUSIONS: ${{ vars.HARNESS_NATIVE_RETRYABLE_CONCLUSIONS }}
+          HARNESS_MAX_PRODUCER_ATTEMPTS: ${{ vars.HARNESS_MAX_PRODUCER_ATTEMPTS }}
+          HARNESS_PRODUCER_PENDING_TTL_MINUTES: ${{ vars.HARNESS_PRODUCER_PENDING_TTL_MINUTES }}
+          HARNESS_PRODUCER_DISPATCH_LIMIT: ${{ vars.HARNESS_PRODUCER_DISPATCH_LIMIT }}
+          HARNESS_RETRY_BACKOFF_SECONDS: ${{ vars.HARNESS_RETRY_BACKOFF_SECONDS }}
+          HARNESS_TRAIN_WAIT_AFTER_DISPATCH: ${{ vars.HARNESS_TRAIN_WAIT_AFTER_DISPATCH }}
           # Ограниченный self-retry skip-only цикла (см. шапку workflow):
           # бюджет ожидания и пауза между раундами, секунды. Пусто ->
           # default'ы scripts/merge_train.py (900/120); 0 -> выключено.
