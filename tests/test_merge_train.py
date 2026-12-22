@@ -2884,6 +2884,34 @@ class EventModeTest(MergeTrainTestCase):
         self.assertEqual(self.app.posts, [])
         self.assertIn("игнорируется", json.loads(stdout)["reason"])
 
+    def test_event_from_ci_heartbeat_wakes_train_without_excluding_sha(
+        self,
+    ) -> None:
+        # Heartbeat ci -- обычный workflow_run, но не merger: artifact
+        # завершившегося run'а не читается (его нет), SHA не исключается,
+        # цикл идёт в apply и диспатчит готовый канал.
+        policy = channel()
+        self.setup_channel(policy)
+        manifest = self.write_manifest(policy)
+        event_path = self.event(
+            workflow=mt.CI_WORKFLOW_NAME,
+            path=".github/workflows/ci.yml",
+            run_id=901,
+        )
+        code, stdout, stderr = self.run_cli(
+            self.base_argv(manifest)
+            + ["--event-name", "workflow_run", "--event-path", event_path]
+        )
+        self.assertEqual(code, 0, stderr)
+        plan = json.loads(stdout)
+        self.assertEqual(plan["mode"], "apply")
+        self.assertEqual(plan["exclude_head_sha"], "")
+        self.assertNotIn("WARNING", stderr)
+        self.assertEqual(len(self.app.posts), 1)
+        self.assertIn(
+            "manual-dev-merge.yml/dispatches", self.app.posts[0][0]
+        )
+
     def test_non_terminal_event_run_is_skipped(self) -> None:
         policy = channel()
         self.setup_channel(policy)
@@ -3907,9 +3935,70 @@ class RetryTest(MergeTrainTestCase):
         plan = json.loads(stdout)
         self.assertEqual(plan["retry"]["attempts"], 1)
         self.assertEqual(plan["retry"]["pending"], ["aaa"])
+        # Ровно один отложенный повтор: пауза = interval, не tight-loop.
+        self.assertEqual(clock.now, 60.0)
         self.assertEqual(len(self.app.posts), 1)
         self.assertIn("manual-dev-merge.yml/dispatches", self.app.posts[0][0])
         self.assertEqual(calls["review"], 2)
+
+    def test_dispatch_cycle_does_not_retry(self) -> None:
+        # Реально обработанный PR (dispatch был) завершает цикл без ожидания:
+        # merger-event продолжит цепочку.
+        policy = channel("aaa")
+        self.setup_channel(policy)
+        manifest = self.write_manifest(policy)
+        clock = FakeClock()
+        code, stdout, stderr = self.run_cli(
+            self.base_argv(manifest) + ["--apply"],
+            clock=clock,
+            sleep=clock.sleep,
+        )
+        self.assertEqual(code, 0, stderr)
+        plan = json.loads(stdout)
+        self.assertEqual(plan["retry"]["attempts"], 0)
+        self.assertEqual(plan["retry"]["pending"], [])
+        self.assertEqual(clock.now, 0.0)
+        self.assertEqual(len(self.app.posts), 1)
+
+    def test_empty_queue_does_not_retry(self) -> None:
+        # Пустая очередь enabled-каналов (disabled отфильтрован policy'ю):
+        # ждать нечего.
+        manifest = self.write_manifest(channel("aaa", enabled=False))
+        clock = FakeClock()
+        code, stdout, stderr = self.run_cli(
+            self.base_argv(manifest) + ["--apply"],
+            clock=clock,
+            sleep=clock.sleep,
+        )
+        self.assertEqual(code, 0, stderr)
+        plan = json.loads(stdout)
+        self.assertEqual((plan.get("retry") or {}).get("attempts", 0), 0)
+        self.assertEqual(clock.now, 0.0)
+        self.assertEqual(self.app.posts, [])
+
+    def test_retry_backoff_is_never_shorter_than_interval(self) -> None:
+        # Fake time: каждый раунд ждёт ровно interval, суммарно -- budget,
+        # поэтому повторов не больше budget/interval (нет tight-loop).
+        policy = channel("aaa")
+        self.setup_channel(policy)
+        self.dynamic_review(policy, ready_after=10**6)
+        manifest = self.write_manifest(policy)
+        clock = FakeClock()
+        sleeps: list[float] = []
+
+        def sleep(seconds: float) -> None:
+            sleeps.append(seconds)
+            clock.sleep(seconds)
+
+        with mock.patch.dict(os.environ, {mt.RETRY_BUDGET_ENV: "180"}):
+            code, _, stderr = self.run_cli(
+                self.base_argv(manifest) + ["--apply"],
+                clock=clock,
+                sleep=sleep,
+            )
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual(sleeps, [60.0, 60.0, 60.0])
+        self.assertEqual(clock.now, 180.0)
 
     def test_skip_only_retry_is_bounded_by_budget(self) -> None:
         # meta-review всегда pending: повторяется ровно budget/interval
@@ -4857,7 +4946,9 @@ class WorkflowTest(unittest.TestCase):
 
     def test_triggers(self) -> None:
         event = self.on.get("workflow_run") or {}
-        self.assertEqual(event.get("workflows"), ["manage / manual-dev-merge"])
+        self.assertEqual(
+            event.get("workflows"), ["manage / manual-dev-merge", "ci"]
+        )
         self.assertEqual(event.get("types"), ["completed"])
         dispatch = self.on.get("workflow_dispatch") or {}
         dry_run = (dispatch.get("inputs") or {}).get("dry_run") or {}
@@ -4898,6 +4989,18 @@ class WorkflowTest(unittest.TestCase):
     def test_workflow_run_does_not_watch_itself(self) -> None:
         workflows = (self.on.get("workflow_run") or {}).get("workflows") or []
         self.assertNotIn("manage / merge-train", workflows)
+
+    def test_ci_heartbeat_matches_real_workflow_name(self) -> None:
+        # workflow_run фильтрует по name workflow'а: если ci.yml переименуют,
+        # триггер молча перестанет срабатывать. Держим список и файл вместе.
+        workflows = (self.on.get("workflow_run") or {}).get("workflows") or []
+        self.assertIn(mt.CI_WORKFLOW_NAME, workflows)
+        ci_doc = yaml.safe_load(
+            (ROOT / ".github" / "workflows" / mt.CI_WORKFLOW_FILE).read_text(
+                encoding="utf-8"
+            )
+        ) or {}
+        self.assertEqual(ci_doc.get("name"), mt.CI_WORKFLOW_NAME)
 
     def test_workflow_dispatch_pinned_to_default_branch(self) -> None:
         job = self.doc["jobs"]["train"]

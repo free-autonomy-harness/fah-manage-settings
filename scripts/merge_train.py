@@ -29,10 +29,11 @@ PR/head SHA за цикл не диспатчится дважды. Перед P
 после успешного merge падает «PR не open». Active run без
 распознаваемого lane (старый workflow без run-name) консервативно
 блокирует ВСЕ lane. Следующий цикл запускается событием завершения
-merger'а или cron-watchdog'ом.
+merger'а, частым heartbeat'ом завершения `ci` или cron-watchdog'ом.
 
 Ограниченный self-retry (GitHub коалесцирует частые schedule-запуски, а
-event у train'а только один -- завершение merger'а): если цикл ничего не
+event-driven триггеры -- завершение merger'а и heartbeat `ci` -- могут
+молчать, пока ничего не происходит): если цикл ничего не
 диспатчил, но есть канал в НЕ терминальном состоянии, train ждёт
 ``HARNESS_TRAIN_RETRY_INTERVAL_SECONDS`` (default 120) и переоценивает
 только такие каналы, пока не истечёт ``HARNESS_TRAIN_RETRY_BUDGET_SECONDS``
@@ -44,6 +45,9 @@ pause и SHA, только что обработанный merger'ом. Любо
 
 * ``workflow_run`` completed от ``manual-dev-merge`` -- event-driven
   продолжение цепочки; default = apply;
+* ``workflow_run`` completed от ``ci`` -- частый heartbeat (GitHub
+  коалесцирует schedule); только будит цикл, SHA не исключает; default =
+  apply;
 * ``schedule`` */15 -- fallback-watchdog; workflow явно передаёт --apply;
 * ``workflow_dispatch`` -- ручной запуск; default = dry-run, реальный
   dispatch только при явном ``dry_run=false``. Разрешён только с default
@@ -188,6 +192,12 @@ DEFAULT_MANIFEST = ROOT / "manual-dev-channels.yml"
 
 MERGER_WORKFLOW_FILE = "manual-dev-merge.yml"
 MERGER_WORKFLOW_NAME = "manage / manual-dev-merge"
+# Частый heartbeat-триггер того же workflow: завершение любого ci-run'а
+# (PR/push) просто будит цикл, потому что GitHub коалесцирует schedule.
+# Это не merger: artifact завершившегося run'а train не читает и SHA не
+# исключает.
+CI_WORKFLOW_FILE = "ci.yml"
+CI_WORKFLOW_NAME = "ci"
 # run-name merger'а: `manual-dev-merge <lane> <channel_id> <sha>`.
 # Lane виден в runs API без result-artifact, поэтому планировщик строит карту
 # занятости полос по именам runs, не дожидаясь их завершения.
@@ -1066,11 +1076,20 @@ class EventContext:
         return self.workflow_path.endswith("/" + TRAIN_WORKFLOW_FILE)
 
     @property
+    def is_ci_workflow(self) -> bool:
+        """Частый heartbeat `ci`: будит цикл, но не является merger'ом."""
+        if self.workflow_name == CI_WORKFLOW_NAME:
+            return True
+        return self.workflow_path.endswith("/" + CI_WORKFLOW_FILE)
+
+    @property
     def ignored(self) -> bool:
         """workflow_run от собственного workflow не должен запускать цикл."""
         if self.name != "workflow_run":
             return False
-        return self.is_train_workflow or not self.is_merger_workflow
+        if self.is_train_workflow:
+            return True
+        return not (self.is_merger_workflow or self.is_ci_workflow)
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -3776,7 +3795,8 @@ def run_train(
     if event.ignored:
         plan["reason"] = (
             f"workflow_run от {event.workflow_name or event.workflow_path or 'unknown'} "
-            "игнорируется: train реагирует только на завершение manual-dev-merge"
+            "игнорируется: train реагирует только на завершение "
+            f"{MERGER_WORKFLOW_NAME} и heartbeat {CI_WORKFLOW_NAME}"
         )
         emit()
         return 0
@@ -3855,7 +3875,10 @@ def run_train(
     plan["lanes_blocked_all"] = occupancy.block_all or occupancy.truncated
     plan["active_merger_run_ids"] = list(occupancy.run_ids)
 
-    if event.name == "workflow_run":
+    if event.name == "workflow_run" and event.is_merger_workflow:
+        # Только завершившийся merger run несёт expected_head_sha в artifact'е
+        # и требует исключения уже обработанного SHA. Heartbeat `ci` -- просто
+        # пробуждение цикла: artifact'а merger'а у него нет.
         exclude = _trigger_sha(gh_read, args.repo, event)
         plan["exclude_head_sha"] = exclude
         if not exclude:
@@ -4036,6 +4059,10 @@ def run_train(
     )
 
     pending: list[str] = []
+    # Каналы, из-за которых реально был запланирован отложенный повтор.
+    # plan["retry"]["pending"] -- именно они, а не все не терминальные
+    # решения последнего раунда: после успешного dispatch ожидания нет.
+    retry_pending: list[str] = []
     while True:
         # Snap -- только порядок готовых кандидатов (перестановка). Все жёсткие
         # гейты ниже применяются к его порядку независимо, поэтому Snap не
@@ -4098,6 +4125,7 @@ def run_train(
         ):
             break
         retry_rounds += 1
+        retry_pending = pending
         # Backoff: пауза не меньше interval и не меньше максимального
         # backoff'а не терминальных решений (экспонента с капом) -- без
         # tight-loop на retryable-стадиях.
@@ -4126,7 +4154,7 @@ def run_train(
         ]
     plan["retry"] = {
         "attempts": retry_rounds,
-        "pending": pending,
+        "pending": retry_pending,
         "budget_seconds": retry_budget,
         "interval_seconds": retry_interval,
     }
