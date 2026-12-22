@@ -9288,3 +9288,36 @@ channels:
     allowed_paths:
       - manual-dev-channels.yml
       - tests/test_manual_dev_merge.py
+
+  fah-manage-settings-164:
+    # Verified head ae436f43a7d85cb33a30a24562fa3bb945e62a44; native test=success
+    # mergeable_state=clean; added 2026-12-23 for free-autonomy-harness/fah-manage-settings#164
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-manage-settings
+    base_ref: main
+    head_ref: fix/auto-channel-git-identity
+    pr: 164
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - scripts/auto_channel.py
+      - tests/test_auto_channel.py
+      - tests/test_merge_train.py
+
+  fah-manage-settings-165:
+    # Verified head 05d6d5672d3815f6e5fa940f18ff1dc1d20516c4; native test=queued
+    # mergeable_state=blocked; added 2026-12-23 for free-autonomy-harness/fah-manage-settings#165
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-manage-settings
+    base_ref: main
+    head_ref: policy/channel-164
+    pr: 165
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - manual-dev-channels.yml
+      - tests/test_manual_dev_merge.py
