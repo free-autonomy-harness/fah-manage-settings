@@ -41,6 +41,7 @@ def _spec() -> dict:
         "repo": "free-autonomy-harness/fah-shell",
         "pr": 52,
         "head_sha": HEAD_SHA,
+        "base_sha": "c" * 40,
         "head_ref": "fuzz13-adversarial",
         "review_run_id": 123,
         "details_url": "https://github.com/free-autonomy-harness/fah-verify/actions/runs/123",
