@@ -2309,13 +2309,15 @@ def attach_merge_failure_signal(
 
 
 def _core_safe_text(value: Any, limit: int) -> Any:
-    """Текст, гарантированно проходящий строгую валидацию fah-core.
+    """Текст, проходящий лимиты ядра и его secret-name/bearer формы.
 
     Ядро отклоняет payload целиком, если в тексте есть bearer-форма или
     env-подобное имя секрета (``SUBQ_API_KEY``, ``GH_TOKEN``...), даже когда
-    это просто упоминание имени в ревью. Merger обязан отправить событие
-    в пригодной форме: такие формы заменяются на ``REDACTED`` (сама замена
-    не матчится регексами ядра), затем текст обрезается до лимита ядра.
+    это просто упоминание имени в ревью. Merger заменяет такие формы на
+    ``REDACTED`` (сама замена не матчится регексами ядра) и обрезает текст до
+    лимита ядра. Иные причины отказа ядра (секрет-значение вида private key,
+    управляющие символы) здесь не воспроизводятся: их merger не генерирует,
+    а при появлении ядро откажет явно, без эха значения.
     """
     if not isinstance(value, str):
         return value
@@ -2364,9 +2366,20 @@ def _merge_failure_coords_valid(signal: dict[str, Any]) -> bool:
     repo = signal.get("repo")
     pr = signal.get("pr")
     head = signal.get("head_sha")
+    repo_ok = False
+    if isinstance(repo, str) and CORE_REVIEW_FIX_REPO_RE.fullmatch(repo) is not None:
+        owner, name = repo.split("/", 1)
+        # Те же отказы, что у ядра: path-сегменты, .git-хвост, вырожденные
+        # имена и owner с хвостом '-'/'.' не считаются координатами.
+        repo_ok = (
+            ".." not in repo
+            and name not in (".", "..")
+            and not name.endswith(".git")
+            and not owner.endswith(("-", "."))
+            and not name.endswith(".")
+        )
     return (
-        isinstance(repo, str)
-        and CORE_REVIEW_FIX_REPO_RE.fullmatch(repo) is not None
+        repo_ok
         and isinstance(pr, int)
         and not isinstance(pr, bool)
         and pr > 0

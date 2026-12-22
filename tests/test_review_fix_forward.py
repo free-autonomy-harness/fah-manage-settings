@@ -145,25 +145,36 @@ class ReviewFixForwardTest(unittest.TestCase):
 
     # --- контракт с fah-core: лимиты и secret-формы (core dispatch.py) ---
     def test_title_and_points_fit_core_limits(self) -> None:
+        # Литеральные лимиты контракта fah-core (dispatch.py): 500/2000/1000/8000.
+        # Не mdm-константы: дрейф значений core должен ловиться здесь.
         spec = _spec()
         spec["title"] = "t" * 600
+        spec["summary"] = "s" * 2500
         spec["points"] = ["p" * 1200]
+        spec["instruction"] = "i" * 9000
         gh = RecordingGH()
         mdm.forward_failure_events(gh, {"review_fix_spec": spec})
         client = gh.calls[0][1]["client_payload"]
-        self.assertLessEqual(len(client["title"]), mdm.CORE_REVIEW_FIX_TITLE_LIMIT)
-        self.assertLessEqual(
-            len(client["points"][0]), mdm.CORE_REVIEW_FIX_POINT_LIMIT
-        )
+        self.assertEqual(len(client["title"]), 500)
+        self.assertEqual(len(client["summary"]), 2000)
+        self.assertEqual(len(client["points"][0]), 1000)
+        self.assertEqual(len(client["instruction"]), 8000)
 
     def test_secret_name_forms_are_masked_for_core(self) -> None:
         spec = _spec()
         spec["title"] = "SUBQ_API_KEY не задан"
         spec["summary"] = "Authorization: Bearer abc.def"
-        spec["points"] = ["GH_TOKEN истёк", "key=abcdef123456"]
+        # Низкоэнтропийные значения: ядро видит форму key=..., а gitleaks
+        # (generic-api-key по энтропии) на таком литерале не срабатывает.
+        spec["points"] = ["GH_TOKEN истёк", "token=xxxxxxxx"]
         gh = RecordingGH()
         mdm.forward_failure_events(gh, {"review_fix_spec": spec})
         client = gh.calls[0][1]["client_payload"]
+        # Позитивные проверки результата: форма вырезана, остальной текст цел.
+        self.assertEqual(client["title"], "REDACTED не задан")
+        self.assertEqual(client["summary"], "Authorization: REDACTED")
+        self.assertEqual(client["points"][0], "REDACTED истёк")
+        self.assertEqual(client["points"][1], "REDACTED")
         for field in ("title", "summary"):
             self.assertIsNone(
                 mdm.CORE_REVIEW_FIX_SECRET_NAME_RE.search(client[field]), field
@@ -183,22 +194,44 @@ class ReviewFixForwardTest(unittest.TestCase):
         self.assertIsNone(gh.calls[0][1]["client_payload"]["review_run_id"])
 
     def test_capped_spec_is_not_forwarded(self) -> None:
-        spec = _spec()
-        spec["emitted"] = False
-        spec["capped"] = True
-        spec["action"] = "cap-reached"
+        # Реальная capped-форма maybe_emit_review_fix_spec: короткий record
+        # без title/summary/points/instruction.
+        spec = {
+            "version": 1,
+            "kind": "review-fix-spec",
+            "emitted": False,
+            "repo": "free-autonomy-harness/fah-shell",
+            "pr": 52,
+            "head_sha": HEAD_SHA,
+            "head_ref": "fuzz13-adversarial",
+            "signal_ordinal": 3,
+            "cap": 2,
+            "capped": True,
+            "action": "cap-reached",
+        }
         gh = RecordingGH()
         self.assertEqual(mdm.forward_failure_events(gh, {"review_fix_spec": spec}), [])
         self.assertEqual(gh.calls, [])
 
     def test_merge_failure_without_coords_is_not_sent(self) -> None:
-        signal = _signal()
-        signal.update({"repo": "", "pr": 0, "head_sha": ""})
-        gh = RecordingGH()
-        self.assertEqual(
-            mdm.forward_failure_events(gh, {"merge_failure_signal": signal}), []
+        cases = (
+            {"repo": "", "pr": 0, "head_sha": ""},
+            {"repo": "a/b.git"},
+            {"repo": "a../b"},
+            {"repo": "owner-/repo"},
+            {"pr": True},
+            {"head_sha": HEAD_SHA.upper()},
         )
-        self.assertEqual(gh.calls, [])
+        for patch in cases:
+            with self.subTest(patch=patch):
+                signal = _signal()
+                signal.update(patch)
+                gh = RecordingGH()
+                self.assertEqual(
+                    mdm.forward_failure_events(gh, {"merge_failure_signal": signal}),
+                    [],
+                )
+                self.assertEqual(gh.calls, [])
 
     def test_failed_review_fix_dispatch_does_not_fall_back(self) -> None:
         class FailOnceGH(RecordingGH):
