@@ -9271,3 +9271,20 @@ channels:
       - tests/test_publish_stagnation.py
       - tests/test_state_normalize.py
       - tests/test_update_branch.py
+
+  fah-manage-settings-159:
+    # verified live at dispatch; merger re-checks exact head
+    # native test enforced live by the merger, no audit SHA claimed (self channel)
+    # added 2026-12-22 for free-autonomy-harness/fah-manage-settings#159
+    # precedent: identical self-channel merged in #148/#150/#151/#152 (same allowed_paths)
+    enabled: true
+    repository: free-autonomy-harness/fah-manage-settings
+    base_ref: main
+    head_ref: policy/wave-2026-12-22b
+    pr: 159
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - manual-dev-channels.yml
+      - tests/test_manual_dev_merge.py
