@@ -226,7 +226,7 @@ read-only drift-check; `plan` — предпросмотр без записей
 
 | Секция | Смысл |
 |---|---|
-| `default_permissions` | ожидаемые права, выданные App: `administration`, `contents`, `issues`, `pull_requests`, `actions`, `pages`, `variables` — `write`, `checks`, `statuses` — `read`, `metadata` — `read`. Право `variables` выдано 2026-12-04 и подтверждено фактом (живой смоук поставил `HARNESS_TARGET`, проба `GET /repos/{repo}/actions/variables` отвечает 200). Нюанс: в карте прав установки (`GET /app/installations`) ключа `variables` нет — GitHub не отдаёт его там, поэтому проверка подтверждает его практической пробой. `pull_requests: write` подтверждено живым прогоном (run 47627002710), `checks` — живым merge мета-правки (run 48067435843): App читает check-runs. `Checks: write` нужен App ревьюера, который создаёт check run `meta-review` (run 47694129282 показал, что с одним `Checks: read` токен ревьюера не выдавался), Admin App его только читает. `statuses: read` нужен merger'ам: `kernel_merge.py` читает commit statuses `harness/verify`/`external/verify` |
+| `default_permissions` | ожидаемые права, выданные App: `administration`, `contents`, `issues`, `pull_requests`, `actions`, `pages`, `variables`, `workflows` — `write`, `checks`, `statuses` — `read`, `metadata` — `read`. Право `variables` выдано 2026-12-04 и подтверждено фактом (живой смоук поставил `HARNESS_TARGET`, проба `GET /repos/{repo}/actions/variables` отвечает 200). Нюанс: в карте прав установки (`GET /app/installations`) ключа `variables` нет — GitHub не отдаёт его там, поэтому проверка подтверждает его практической пробой. `pull_requests: write` подтверждено живым прогоном (run 47627002710), `checks` — живым merge мета-правки (run 48067435843): App читает check-runs. `Checks: write` нужен App ревьюера, который создаёт check run `meta-review` (run 47694129282 показал, что с одним `Checks: read` токен ревьюера не выдавался), Admin App его только читает. `statuses: read` нужен merger'ам: `kernel_merge.py` читает commit statuses `harness/verify`/`external/verify` |
 | `required_permissions` | обязательные права и уровень: `administration`, `contents`, `issues`, `variables`, `pull_requests` — `write`, `checks`, `statuses` — `read`. Проверка сравнивает факт с этим списком и при нехватке завершается с кодом 1 (fail-closed). Если факт ниже манифеста, `manage / app-permissions` честно падает — это сигнал выдать право в UI, а не сбой харнеса |
 | `permission_usage` | где нужно каждое право — по 403 сразу понятно, что чинить |
 | `installation` | `owner: free-autonomy-harness`, `repository_access: all` — иначе новые репозитории не подхватятся |
@@ -323,7 +323,7 @@ python3 scripts/app_permissions.py \
 пути (см. `tests/test_immunity.py`).
 
 Workflow `.github/workflows/harness-edit-merge.yml` запускается только вручную.
-Инпуты: `repo` (по умолчанию `free-autonomy-harness/fah-work`), `pr`.
+Инпуты: `pr` (target repo захардкожен: `free-autonomy-harness/fah-work`).
 Токен — Admin App (без `permission-*`, как в `spec-merge`): нужен
 `Administration: write`, чтобы обойти branch protection (`enforce_admins=false`
 в целевых репо), плюс `Pull requests: write` (чтение PR/files и merge),
@@ -437,7 +437,7 @@ core (`vars` publish workflow). Если dispatch невозможен (нет
   если запись канала совпадает с main-записью либо это новый `channel_id`;
   любое расхождение существующей записи отклоняется до мутаций. Для обычных
   каналов `policy_ref` обязан быть `main`;
-- запускать может только actor из `vars.HARNESS_OPERATOR`;
+- запускать может `vars.HARNESS_OPERATOR` или trusted merger bot merge-train'а `free-autonomy-harness-settings[bot]`;
 - repository, base ref, head ref, номер PR, native checks, issue-контекст и
   path-policy берутся только из `manual-dev-channels.yml`; неизвестное поле,
   неизвестный или disabled канал отклоняются fail-closed;
@@ -468,14 +468,14 @@ issue close/delete или label mutation.
 
 | Channel | Repository | PR | Base / head | Native | Issue | Paths |
 |---|---|---:|---|---|---:|---|
-| `fah-shell-1` | `fah-shell` | 1 | `main` / `manual/harness2-extraction-231` | `unit` | 231 | весь PR |
-| `fah-shell-2` | `fah-shell` | 2 | `main` / `manual/ab-analysis-extraction-231` | `unit` | 231 | весь PR |
-| `fah-docs-1` | `fah-docs` | 1 | `main` / `manual/docs-migration-230` | `docs` | 230 | весь PR |
-| `harness-work-8` | `harness-work` | 8 | `main` / `feat/provider-smoke` | `test` | 232 | весь PR |
+| `fah-shell-1` | `fah-shell` | 1 | `main` / `manual/harness2-extraction-231` | `unit` | null | весь PR |
+| `fah-shell-2` | `fah-shell` | 2 | `main` / `manual/ab-analysis-extraction-231` | `unit` | null | весь PR |
+| `fah-docs-1` | `fah-docs` | 1 | `main` / `manual/docs-migration-230` | `docs` | null | весь PR |
+| `harness-work-8` | `harness-work` | 8 | `main` / `feat/provider-smoke` | `test` | null | весь PR |
 | `harness-work-9` | `harness-work` | 9 | `main` / `fix/test-user-request-ledger` | `test` | — (PR body) | ровно 6 файлов test-user dedup ledger |
-| `core-233` | `harness-core` | 233 | `main` / `manual/leaf-verify-manifests-230-231` | `test` | — | ровно `targets/fah-docs.yml`, `targets/fah-shell.yml`, `tests/test_targets.py` |
+| `core-233` | `fah-core` | 233 | `main` / `manual/leaf-verify-manifests-230-231` | `test` | — | ровно `targets/fah-docs.yml`, `targets/fah-shell.yml`, `tests/test_targets.py` |
 | `core-238` | `harness-core` | 238 | `main` / `harness/issue-223` | `test` | 223 | ровно шесть файлов active-queue repair |
-| `fah-verify-1` | `fah-verify` | 1 | `main` / `manual/leaf-modes-230-231` | `test` | — | **disabled** до merge bridge |
+| `fah-verify-1` | `fah-verify` | 7 | `main` / `harness/issue-2-manual-rebased` | `test` | — | **disabled** (PR #7 merged) |
 
 `fah-shell-2` намеренно требует `base_ref=main`: stacked PR на ветку PR #1
 должен быть сначала перестроен на `main`; после retarget нужен новый exact SHA
@@ -508,8 +508,9 @@ duplicate-quarantine marker, а не владелец задачи. Exact path-s
    каждом target-repo нужна `HARNESS_PAUSED` со значением `false` (или `true`
    для явной остановки); отсутствие считается unknown и запрещает merge.
 4. Admin App должен быть установлен на репозитории каналов: `fah-core`,
-   `fah-work`, `fah-console`, `fah-shell`, `fah-docs`, `fah-verify`, `dev-oauth`
-   и `fah-manage-settings` (ровно этот список в `repositories:` workflow) и
+   `fah-work`, `fah-console`, `fah-shell`, `fah-docs`, `fah-verify`, `dev-oauth`,
+   `fah-manage-settings`, `fah-connection` и `fah-proxy` (ровно этот список в
+   `repositories:` workflow) и
    иметь фактические права на merge/dispatch/read checks/statuses/variables.
    Token workflow ограничен этими репозиториями.
 5. Оператор передаёт exact текущий 40-символьный SHA выбранного PR. Старый
@@ -626,7 +627,7 @@ app-permissions` и запишет результат в дневник.
 Admin App нужен `administration: write` (защита веток, создание репо),
 `contents: write` (ветки, rebase), `pull_requests: write` (merge),
 `checks` (read) и `statuses: read` (вердикт и commit
-statuses), `issues: write`, `variables: read`. Если бы эти права были у
+statuses), `issues: write`, `variables: write` (read входит в write). Если бы эти права были у
 `free-autonomy-harness-bot`, модель из `work/agent` потенциально могла бы
 менять защиту веток. Разделение ключей не даёт рантайм-агенту админских прав.
 
