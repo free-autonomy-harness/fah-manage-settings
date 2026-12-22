@@ -11,8 +11,10 @@ task_branch_prefix: "harness/issue-"
 # видит все репо установки, а manage / settings (cron каждые 30 мин) applies
 # default_protection к тем, кого нет в явном списке ниже.
 discover_repositories: true
-exclude_repositories:
-  - free-autonomy-harness/fah-manage-settings
+# Явные записи из `repositories` применяются всегда и discovery их пропускает,
+# поэтому fah-manage-settings больше не исключён: его защита ветки задаётся
+# декларативно ниже (owner 2026-12-22: ручная правка через API = drift).
+exclude_repositories: []
 # Префиксы имён репо, которые не трогаем: смоук-репо repo-new (harness-test-*)
 # создаются и удаляются за один прогон, им не нужна защита веток.
 exclude_prefixes:
@@ -51,6 +53,28 @@ repositories:
     protection:
       required_checks:
         - verify
+      require_pull_request: true
+      enforce_admins: false
+      allow_force_pushes: false
+      allow_deletions: false
+  # fah-manage-settings: защита main управляется этим манифестом, а не ручным
+  # API. channel-policy -- отдельный job ci.yml (offline strict check policy-файлов).
+  - repo: free-autonomy-harness/fah-manage-settings
+    branch: main
+    protection:
+      required_checks:
+        - test
+        - channel-policy
+      require_pull_request: true
+      enforce_admins: false
+      allow_force_pushes: false
+      allow_deletions: false
+  - repo: free-autonomy-harness/fah-shell
+    branch: main
+    protection:
+      required_checks:
+        - unit
+        - parity
       require_pull_request: true
       enforce_admins: false
       allow_force_pushes: false
