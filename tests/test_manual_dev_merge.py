@@ -118,6 +118,23 @@ def reject_run(**overrides: object) -> dict:
     return review_run(**base)
 
 
+def stale_run(**overrides: object) -> dict:
+    """Failure-вердикт «вердикт относится к прежнему head»: не content reject."""
+    base: dict = {
+        "id": 400,
+        "conclusion": "failure",
+        "output": {
+            "title": "meta-review: head changed",
+            "summary": (
+                "head changed during review: verdict is not valid for the "
+                "current head"
+            ),
+        },
+    }
+    base.update(overrides)
+    return review_run(**base)
+
+
 class FakeGH:
     """Local API double; ни одного live request."""
 
@@ -140,6 +157,8 @@ class FakeGH:
         merged: bool = False,
         mergeable_state: str = "clean",
         mergeable_state_after_dispatch: str | None = None,
+        mergeable_state_sequence: list[str] | None = None,
+        pulls_errors: list[BaseException | None] | None = None,
         mergeable: bool | None = True,
         title: str = "manual channel PR",
         body: str = "Explicit frozen manual development change.",
@@ -182,6 +201,9 @@ class FakeGH:
         self.merged = merged
         self.mergeable_state = mergeable_state
         self.mergeable_state_after_dispatch = mergeable_state_after_dispatch
+        self.mergeable_state_sequence = list(mergeable_state_sequence or [])
+        self.pulls_errors = list(pulls_errors or [])
+        self.pull_requests: list[str] = []
         self.mergeable = mergeable
         self.title = title
         self.body = body
@@ -243,6 +265,8 @@ class FakeGH:
         return self.native_runs
 
     def _current_mergeable_state(self) -> str:
+        if self.mergeable_state_sequence:
+            return self.mergeable_state_sequence.pop(0)
         if self.mergeable_state_after_dispatch is not None and self.dispatches:
             return self.mergeable_state_after_dispatch
         return self.mergeable_state
@@ -336,7 +360,14 @@ class FakeGH:
             if self.pr_list is not None:
                 return [dict(item) for item in self.pr_list]
             return [self._pr_payload()]
+        if "/pulls/" in path and path.split("?", 1)[0].endswith("/commits"):
+            return [{"sha": self.head_sha}]
         if "/pulls/" in path:
+            self.pull_requests.append(path)
+            if self.pulls_errors:
+                error = self.pulls_errors.pop(0)
+                if error is not None:
+                    raise error
             return self._pr_payload()
         raise AssertionError(f"unexpected GET {path}")
 
@@ -6132,8 +6163,9 @@ class BlockedMergeableStateTest(unittest.TestCase):
                     mergeable_state="blocked",
                     mergeable_state_after_dispatch=state,
                 )
-                with self.assertRaises(mdm.ManualDevMergeError):
-                    merge(gh)
+                with mock.patch.object(mdm.time, "sleep"):
+                    with self.assertRaises(mdm.ManualDevMergeError):
+                        merge(gh)
                 self.assertEqual(len(gh.dispatches), 1)
                 self.assertEqual(gh.merge_calls, [])
 
@@ -6210,8 +6242,9 @@ class BlockedMergeableStateTest(unittest.TestCase):
         ):
             with self.subTest(kwargs=kwargs):
                 gh = FakeGH(**kwargs)
-                with self.assertRaises(mdm.ManualDevMergeError):
-                    merge(gh)
+                with mock.patch.object(mdm.time, "sleep"):
+                    with self.assertRaises(mdm.ManualDevMergeError):
+                        merge(gh)
                 self.assertEqual(gh.dispatches, [])
                 self.assertEqual(gh.merge_calls, [])
 
@@ -6219,6 +6252,40 @@ class BlockedMergeableStateTest(unittest.TestCase):
         gh = FakeGH(mergeable_state="clean")
         self.assertTrue(merge(gh)["merged"])
         self.assertEqual(len(gh.merge_calls), 1)
+
+    def test_initial_mergeable_unknown_retries_once_then_merges(self) -> None:
+        gh = FakeGH(mergeable_state_sequence=["unknown", "clean"])
+        with mock.patch.object(mdm.time, "sleep") as sleep:
+            result = merge(gh)
+        self.assertTrue(result["merged"])
+        # initial read + один повтор unknown + TOCTOU-чтение перед merge
+        self.assertEqual(len(gh.pull_requests), 3)
+        self.assertEqual(sleep.call_count, 1)
+        self.assertEqual(result["mergeable_retries"][0]["state"], "unknown")
+        self.assertEqual(len(gh.merge_calls), 1)
+
+    def test_initial_mergeable_unknown_twice_is_retryable_without_dispatch(
+        self,
+    ) -> None:
+        gh = FakeGH(mergeable_state_sequence=["unknown", "unknown"])
+        with mock.patch.object(mdm.time, "sleep") as sleep:
+            with self.assertRaises(mdm.ManualDevMergeError) as ctx:
+                merge(gh)
+        self.assertIn("mergeable_state=unknown", str(ctx.exception))
+        self.assertEqual(gh.dispatches, [])
+        self.assertEqual(sleep.call_count, 1)
+        self.assertEqual(
+            mdm._fallback_error_class(str(ctx.exception), http_status=None),
+            "retryable",
+        )
+
+    def test_final_mergeable_unknown_retries_once_then_rejects(self) -> None:
+        gh = FakeGH(mergeable_state="clean", mergeable_state_after_dispatch="unknown")
+        with mock.patch.object(mdm.time, "sleep") as sleep:
+            with self.assertRaises(mdm.ManualDevMergeError):
+                merge(gh)
+        self.assertEqual(sleep.call_count, 1)
+        self.assertEqual(gh.merge_calls, [])
 
     def test_validate_pr_gate_depends_on_phase(self) -> None:
         gh = FakeGH(mergeable_state="blocked")
@@ -6235,6 +6302,92 @@ class BlockedMergeableStateTest(unittest.TestCase):
         pr = gh.get(f"/repos/{gh.policy.repository}/pulls/{gh.policy.pr}")
         with self.assertRaises(mdm.ManualDevMergeError):
             mdm.validate_pr(pr, gh.policy, HEAD_SHA, allow_blocked=True)
+
+
+class ApiRetryTest(unittest.TestCase):
+    """429/rate-limit: ровно один повтор с backoff, без tight-loop."""
+
+    def test_429_backs_off_once_then_merges(self) -> None:
+        gh = FakeGH(pulls_errors=[GitHubError(429, "rate limit exceeded")])
+        with mock.patch.object(mdm.time, "sleep") as sleep:
+            result = merge(gh)
+        self.assertTrue(result["merged"])
+        # 429 + повтор, затем TOCTOU-чтение перед merge
+        self.assertEqual(len(gh.pull_requests), 3)
+        self.assertEqual(
+            [call.args[0] for call in sleep.call_args_list],
+            [mdm.DEFAULT_RETRY_BACKOFF_SECONDS],
+        )
+        self.assertEqual(result["api_retries"][0]["status"], 429)
+
+    def test_429_twice_is_terminal_after_one_retry(self) -> None:
+        gh = FakeGH(
+            pulls_errors=[
+                GitHubError(429, "rate limit"),
+                GitHubError(429, "rate limit"),
+            ]
+        )
+        with mock.patch.object(mdm.time, "sleep"):
+            with self.assertRaises(GitHubError):
+                merge(gh)
+        self.assertEqual(len(gh.pull_requests), 2)
+
+    def test_backoff_env_override(self) -> None:
+        gh = FakeGH(pulls_errors=[GitHubError(429, "rate limit")])
+        with mock.patch.dict(
+            os.environ, {mdm.RETRY_BACKOFF_ENV: "0.25"}
+        ), mock.patch.object(mdm.time, "sleep") as sleep:
+            merge(gh)
+        self.assertEqual(sleep.call_args_list[0].args[0], 0.25)
+
+    def test_retry_after_value_wins_when_client_exposes_it(self) -> None:
+        error = GitHubError(429, "rate limit")
+        error.retry_after = 2  # заголовок Retry-After, если клиент его отдал
+        gh = FakeGH(pulls_errors=[error])
+        with mock.patch.object(mdm.time, "sleep") as sleep:
+            merge(gh)
+        self.assertEqual(sleep.call_args_list[0].args[0], 2.0)
+
+    def test_403_without_rate_limit_body_is_not_retried(self) -> None:
+        gh = FakeGH(
+            pulls_errors=[GitHubError(403, "Resource not accessible by integration")]
+        )
+        with mock.patch.object(mdm.time, "sleep") as sleep:
+            with self.assertRaises(GitHubError):
+                merge(gh)
+        self.assertEqual(sleep.call_count, 0)
+        self.assertEqual(len(gh.pull_requests), 1)
+
+    def test_backoff_env_garbage_falls_back_to_default(self) -> None:
+        with mock.patch.dict(os.environ, {mdm.RETRY_BACKOFF_ENV: "not-a-number"}):
+            self.assertEqual(
+                mdm.retry_backoff_seconds(), mdm.DEFAULT_RETRY_BACKOFF_SECONDS
+            )
+
+
+class ReviewWaitBudgetTest(unittest.TestCase):
+    """Per-attempt ожидание review ограничено 900s даже при большем env."""
+
+    def test_default_and_cap_are_within_900(self) -> None:
+        self.assertLessEqual(mdm.DEFAULT_REVIEW_WAIT_SECONDS, 900.0)
+        self.assertLessEqual(mdm.MAX_REVIEW_WAIT_SECONDS, 900.0)
+
+    def test_large_review_wait_is_clamped_and_visible(self) -> None:
+        gh = FakeGH()
+        result = mdm.merge_manual_dev_pr(
+            gh,
+            gh.policy,
+            HEAD_SHA,
+            reviewer_app_id=REVIEWER_APP_ID,
+            manage_app_id=MANAGE_APP_ID,
+            pause_value="false",
+            review_wait_seconds=1500.0,
+            poll_interval=0.001,
+            lane=gh.policy.repository,
+        )
+        self.assertTrue(result["merged"])
+        self.assertEqual(result["review_wait_seconds"], 900.0)
+        self.assertEqual(result["review_wait_clamped_from"], 1500.0)
 
 
 class PathPolicyTest(unittest.TestCase):
@@ -6635,6 +6788,98 @@ class ReviewTest(unittest.TestCase):
         result = merge(gh)
         self.assertTrue(result["merged"])
         self.assertEqual(len(gh.dispatches), 2)
+
+    def test_stale_head_changed_is_not_reject_and_retries_once(self) -> None:
+        gh = FakeGH(dispatched_reviews=[stale_run(id=401), review_run(id=402)])
+        with mock.patch.object(mdm.time, "sleep"):
+            result = merge(gh)
+        self.assertTrue(result["merged"])
+        self.assertEqual(len(gh.dispatches), 2)
+        self.assertEqual(result["meta_review_dispatch_count"], 2)
+        self.assertEqual(result["review_stale_run_id"], 401)
+        # stale виден в JSON-отчёте даже после успешного повтора.
+        self.assertEqual(result["review_class"], "approved")
+        self.assertEqual(result["review_class_history"], ["stale", "approved"])
+        self.assertEqual(len(gh.merge_calls), 1)
+
+    def test_cached_stale_head_changed_does_not_block_fresh_dispatch(self) -> None:
+        gh = FakeGH(review_runs=[stale_run(id=42)])
+        result = merge(gh)
+        self.assertTrue(result["merged"])
+        self.assertEqual(len(gh.dispatches), 1)
+        self.assertEqual(result["baseline_review_ids"], [42])
+
+    def test_stale_twice_stops_after_exactly_one_retry(self) -> None:
+        gh = FakeGH(dispatched_reviews=[stale_run(id=401), stale_run(id=402)])
+        result: dict = {}
+        with mock.patch.object(mdm.time, "sleep"):
+            with self.assertRaises(mdm.ManualDevMergeError) as ctx:
+                mdm.merge_manual_dev_pr(
+                    gh,
+                    gh.policy,
+                    HEAD_SHA,
+                    reviewer_app_id=REVIEWER_APP_ID,
+                    manage_app_id=MANAGE_APP_ID,
+                    pause_value="false",
+                    review_wait_seconds=0.0,
+                    poll_interval=0.001,
+                    lane=gh.policy.repository,
+                    result=result,
+                )
+        reason = str(ctx.exception)
+        self.assertIn("verdict=stale", reason)
+        self.assertIn("единственного повтора", reason)
+        self.assertEqual(len(gh.dispatches), 2)
+        self.assertEqual(result["review_class"], "stale")
+        self.assertEqual(gh.merge_calls, [])
+
+    def test_stale_with_real_head_change_skips_second_dispatch(self) -> None:
+        gh = FakeGH(
+            dispatched_reviews=[stale_run(id=401)],
+            head_after_dispatch=NEW_HEAD_SHA,
+        )
+        with self.assertRaises(mdm.ManualDevMergeError) as ctx:
+            merge(gh)
+        self.assertEqual(len(gh.dispatches), 1)
+        self.assertIn("head изменился", str(ctx.exception))
+        self.assertEqual(gh.merge_calls, [])
+
+    def test_content_reject_is_not_stale(self) -> None:
+        self.assertFalse(mdm._review_is_stale(reject_run()))
+        self.assertEqual(mdm._review_class(reject_run()), "reject")
+        self.assertIsNone(mdm._review_retry_class(reject_run()))
+
+    def test_stale_wins_over_reject_label_for_head_changed(self) -> None:
+        run = reject_run(
+            output={
+                "title": "meta-review: reject",
+                "summary": (
+                    "head changed during review: verdict is not valid for "
+                    "the current head"
+                ),
+            }
+        )
+        self.assertTrue(mdm._review_is_stale(run))
+        self.assertFalse(mdm._review_is_reject(run))
+        self.assertEqual(mdm._review_class(run), "stale")
+
+    def test_stale_output_with_secret_does_not_leak(self) -> None:
+        secret = "ghp_" + "A" * 30
+        gh = FakeGH(
+            dispatched_reviews=[
+                stale_run(
+                    id=401,
+                    output={
+                        "title": "meta-review: head changed",
+                        "summary": "head changed during review; token " + secret,
+                    },
+                ),
+                review_run(id=402),
+            ]
+        )
+        with mock.patch.object(mdm.time, "sleep"):
+            result = merge(gh)
+        self.assertNotIn(secret, json.dumps(result))
 
     def test_reject_is_not_retried_and_reason_names_check(self) -> None:
         gh = FakeGH(dispatched_reviews=[reject_run(id=301)])
@@ -7624,6 +7869,128 @@ class MainTest(unittest.TestCase):
         )
         self.assertEqual(rc, 1)
 
+    def _merge_argv(
+        self, tmp: str, policy: mdm.ChannelPolicy, channel_id: str
+    ) -> list[str]:
+        return [
+            "--channel-id",
+            channel_id,
+            "--manifest",
+            self._single_channel_manifest(tmp, policy),
+            "--expected-head-sha",
+            HEAD_SHA,
+            "--reviewer-app-id",
+            str(REVIEWER_APP_ID),
+            "--manage-app-id",
+            str(MANAGE_APP_ID),
+            "--pause-value",
+            "false",
+            "--lane",
+            policy.repository,
+        ]
+
+    def test_main_forwards_review_fix_to_core_after_reject(self) -> None:
+        policy = _enabled_fixture(POLICIES["core-233"])
+        gh = FakeGH(
+            policy=policy,
+            files=list(policy.allowed_paths or ()),
+            native_runs=[native_run("test")],
+            dispatched_reviews=[reject_run(id=301)],
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            rc, data = self._run(gh, self._merge_argv(tmp, policy, "core-233"))
+        self.assertEqual(rc, 1)
+        self.assertFalse(data and data["merged"])
+        self.assertEqual(len(gh.core_dispatches), 1)
+        path, payload = gh.core_dispatches[0]
+        self.assertTrue(path.startswith(f"/repos/{mdm.CORE_REPO}/dispatches"))
+        self.assertEqual(payload["event_type"], "review-fix")
+        spec = payload["client_payload"]
+        self.assertEqual(spec["repo"], policy.repository)
+        self.assertEqual(spec["pr"], policy.pr)
+        self.assertEqual(spec["head_sha"], HEAD_SHA)
+        self.assertEqual(spec["head_ref"], policy.head_ref)
+
+    def test_main_skips_review_fix_dispatch_for_invalid_head_ref(self) -> None:
+        # "feat/x." проходит REF_RE канала, но core отклоняет tail-'.' ветки:
+        # такой dispatch только сделал бы job в core красным.
+        policy = _enabled_fixture(
+            replace(POLICIES["core-233"], head_ref="feat/x.")
+        )
+        gh = FakeGH(
+            policy=policy,
+            files=list(policy.allowed_paths or ()),
+            native_runs=[native_run("test")],
+            dispatched_reviews=[reject_run(id=301)],
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            rc, _data = self._run(gh, self._merge_argv(tmp, policy, "core-233"))
+        self.assertEqual(rc, 1)
+        self.assertEqual(gh.core_dispatches, [])
+
+    def test_main_sanitizes_control_chars_in_review_fix_payload(self) -> None:
+        policy = _enabled_fixture(POLICIES["core-233"])
+        gh = FakeGH(
+            policy=policy,
+            files=list(policy.allowed_paths or ()),
+            native_runs=[native_run("test")],
+            dispatched_reviews=[
+                reject_run(
+                    id=301,
+                    output={
+                        "title": "meta-review: reject",
+                        "summary": "Verdict: reject\r\n\r- line\x0b",
+                    },
+                )
+            ],
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            self._run(gh, self._merge_argv(tmp, policy, "core-233"))
+        self.assertEqual(len(gh.core_dispatches), 1)
+        payload = gh.core_dispatches[0][1]["client_payload"]
+        blob = json.dumps(payload)
+        self.assertNotIn("\r", blob)
+        self.assertNotIn("\x0b", blob)
+        self.assertIn("Verdict: reject", payload["summary"])
+
+    def test_main_masks_secret_in_forwarded_review_fix(self) -> None:
+        policy = _enabled_fixture(POLICIES["core-233"])
+        secret = "ghp_" + "B" * 30
+        gh = FakeGH(
+            policy=policy,
+            files=list(policy.allowed_paths or ()),
+            native_runs=[native_run("test")],
+            dispatched_reviews=[
+                reject_run(
+                    id=301,
+                    output={
+                        "title": "meta-review: reject",
+                        "summary": "Verdict: reject\n\n- leak " + secret,
+                    },
+                )
+            ],
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            self._run(gh, self._merge_argv(tmp, policy, "core-233"))
+        self.assertEqual(len(gh.core_dispatches), 1)
+        payload = gh.core_dispatches[0][1]
+        self.assertNotIn(secret, json.dumps(payload))
+
+    def test_main_forwards_merge_failure_not_review_fix_for_stale(self) -> None:
+        policy = _enabled_fixture(POLICIES["core-233"])
+        gh = FakeGH(
+            policy=policy,
+            files=list(policy.allowed_paths or ()),
+            native_runs=[native_run("test")],
+            dispatched_reviews=[stale_run(id=401), stale_run(id=402)],
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            rc, data = self._run(gh, self._merge_argv(tmp, policy, "core-233"))
+        self.assertEqual(rc, 1)
+        self.assertIsNone((data or {}).get("review_fix_spec"))
+        self.assertEqual(len(gh.core_dispatches), 1)
+        self.assertEqual(gh.core_dispatches[0][1]["event_type"], "merge-failure")
+
     def test_main_requires_token(self) -> None:
         rc, _data = self._run(
             FakeGH(),
@@ -7681,9 +8048,11 @@ class WorkflowTest(unittest.TestCase):
     def test_merge_job_timeout_covers_review_retry_budget(self) -> None:
         doc = self._doc()
         job = (doc.get("jobs") or {}).get("merge") or {}
-        # 2 попытки meta-review × 1500s budget + merge/read-back overhead
-        # физически не вмещаются в 45 минут.
+        # 2 попытки meta-review × MAX_REVIEW_WAIT_SECONDS (900s, workflow
+        # может передать больше, скрипт ужимает) + merge/read-back overhead
+        # с запасом вмещаются в 120 минут.
         self.assertEqual(job.get("timeout-minutes"), 120)
+        self.assertLessEqual(mdm.MAX_REVIEW_WAIT_SECONDS * 2, 120 * 60)
 
     def test_merge_job_has_main_branch_ref_guard(self) -> None:
         # Паритет с merge-train: workflow_dispatch с не-main ветки исполнял бы

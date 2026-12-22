@@ -154,6 +154,11 @@ CORE_REVIEW_FIX_REPO_RE = re.compile(
     r"[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*"
 )
 CORE_REVIEW_FIX_SHA_RE = re.compile(r"[0-9a-f]{40}")
+# Ядро отклоняет текст с управляющими символами, кроме \n и \t
+# (dispatch.py: `ord(ch) < 32 and ch not in "\n\t"`).  \r в summary ревью
+# отклонил бы событие целиком и сигнал бы потерялся -- такие символы
+# заменяются пробелом до отправки.
+CORE_REVIEW_FIX_CONTROL_RE = re.compile(r"[\x00-\x08\x0b-\x1f]")
 # Замена не должна сама матчиться core-регексами (проверено на них).
 CORE_REDACTED = "REDACTED"
 # Новый self-канал (channel_id отсутствует в main) допускается только в
@@ -168,10 +173,23 @@ NEW_SELF_CHANNEL_ALLOWED_PATHS = (
 )
 DEFAULT_POLICY_REF = "main"
 DEFAULT_MANIFEST = ROOT / "manual-dev-channels.yml"
-DEFAULT_REVIEW_WAIT_SECONDS = 1500.0
+# Ожидание одного прогона meta-review: не больше 15 минут.  Workflow может
+# передать большее значение (var MANUAL_DEV_MERGE_REVIEW_WAIT_SECONDS), но
+# merger ужимает его до MAX и фиксирует это в результате: два повтора по 25
+# минут не оставляли резерва публикации в 120-минутном job timeout.
+DEFAULT_REVIEW_WAIT_SECONDS = 900.0
+MAX_REVIEW_WAIT_SECONDS = 900.0
 DEFAULT_POLL_SECONDS = 10.0
 MAX_CHECK_RUN_PAGES = 50
 MAX_FILE_PAGES = 40
+# Транзиентные ответы GitHub и неготовый mergeability: ровно один повтор на
+# класс с backoff из env.  Без этого 429 уходил в терминальный failure, а
+# mergeable_state=unknown -- в «PR не mergeable» без повтора.
+API_RETRY_LIMIT = 1
+MERGEABLE_UNKNOWN_RETRIES = 1
+RETRY_BACKOFF_ENV = "HARNESS_MERGER_RETRY_BACKOFF_SECONDS"
+DEFAULT_RETRY_BACKOFF_SECONDS = 30.0
+MAX_RETRY_BACKOFF_SECONDS = 300.0
 # Contents API на exact SHA используется только когда GitHub не отдал
 # textual patch (большой текстовый файл).  Лимит совпадает с практическим
 # пределом contents payload и не даёт раздуть проверку произвольным blob.
@@ -234,6 +252,10 @@ _RETRYABLE_MARKERS = (
     "connection",
     "ещё не завершён",
     "не завершён",
+    # Транзиентные классы P1: mergeability ещё считается / head сдвинулся.
+    "mergeable_state=unknown",
+    "stale/incorrect head sha",
+    "head изменился",
 )
 # Токен-паттерны маскируются независимо от env: check-run summary может нести
 # секрет, которого нет в окружении этого процесса.
@@ -325,6 +347,22 @@ class PauseUnknownError(ManualDevMergeError):
     def __init__(self, message: str, status: int) -> None:
         super().__init__(message)
         self.status = status
+
+
+class StaleHeadError(ManualDevMergeError):
+    """PR head больше не равен ожидаемому exact SHA.
+
+    Это не content reject и не повод кешировать reject: вердикт/проверки
+    относились к прежнему head, а работа продолжается на НОВОМ head.  Класс
+    ошибки виден в результате (``review_class=stale``) и сигнале (retryable).
+    """
+
+    def __init__(self, expected: str, actual: str) -> None:
+        self.expected = expected
+        self.actual = actual
+        super().__init__(
+            f"stale/incorrect head SHA: expected {expected}, got {actual or 'missing'}"
+        )
 
 
 @dataclass(frozen=True)
@@ -1079,11 +1117,142 @@ def validate_policy_ref_pin(
 
 
 # ----------------------------------------------------------------------- API
-def get_pr(gh: Any, policy: ChannelPolicy) -> dict[str, Any]:
-    data = gh.get(f"/repos/{policy.repository}/pulls/{policy.pr}") or {}
+def retry_backoff_seconds() -> float:
+    """Backoff повтора из env с дефолтом; мусор/отрицательное -- дефолт.
+
+    Env-значение ограничено сверху MAX_RETRY_BACKOFF_SECONDS: ретрай не
+    должен превращаться в многочасовое ожидание внутри job.
+    """
+    raw = os.environ.get(RETRY_BACKOFF_ENV, "").strip()
+    if not raw:
+        return DEFAULT_RETRY_BACKOFF_SECONDS
+    try:
+        value = float(raw)
+    except ValueError:
+        return DEFAULT_RETRY_BACKOFF_SECONDS
+    if value != value or value < 0:  # NaN или отрицательное
+        return DEFAULT_RETRY_BACKOFF_SECONDS
+    return min(value, MAX_RETRY_BACKOFF_SECONDS)
+
+
+def _retry_delay_seconds(error: GitHubError) -> float:
+    """Retry-After из ошибки (если клиент его отдал), иначе env-backoff."""
+    retry_after = getattr(error, "retry_after", None)
+    if (
+        isinstance(retry_after, (int, float))
+        and not isinstance(retry_after, bool)
+        and retry_after >= 0
+    ):
+        return min(float(retry_after), MAX_RETRY_BACKOFF_SECONDS)
+    return retry_backoff_seconds()
+
+
+def _is_rate_limit_error(error: GitHubError) -> bool:
+    """429 всегда; 403 -- только когда тело говорит о rate limit/abuse."""
+    if error.status == 429:
+        return True
+    if error.status == 403:
+        body = str(getattr(error, "body", "") or "").casefold()
+        return (
+            "rate limit" in body
+            or "abuse" in body
+            or "retry-after" in body
+        )
+    return False
+
+
+def _api_get(
+    gh: Any,
+    path: str,
+    *,
+    result: dict[str, Any] | None = None,
+    context: str = "",
+) -> Any:
+    """GET с ровно одним повтором на 429/rate-limit 403 и backoff.
+
+    Без этого 429 от GitHub был терминальным failure merger'а, а плотный
+    цикл повторов запрещён: один повтор с задержкой (Retry-After, если он
+    есть у ошибки, иначе env-backoff) и дальше исходная ошибка.
+    """
+    attempt = 0
+    while True:
+        try:
+            return gh.get(path)
+        except GitHubError as exc:
+            if attempt >= API_RETRY_LIMIT or not _is_rate_limit_error(exc):
+                raise
+            attempt += 1
+            delay = _retry_delay_seconds(exc)
+            label = context or path
+            if result is not None:
+                result.setdefault("api_retries", []).append(
+                    {
+                        "context": label,
+                        "status": exc.status,
+                        "backoff_seconds": delay,
+                    }
+                )
+            print(
+                f"manual_dev_merge: GitHub {exc.status} на {label} — "
+                f"повтор {attempt}/{API_RETRY_LIMIT} через {delay:g}s",
+                file=sys.stderr,
+            )
+            time.sleep(delay)
+
+
+def get_pr(
+    gh: Any,
+    policy: ChannelPolicy,
+    *,
+    result: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    data = _api_get(
+        gh,
+        f"/repos/{policy.repository}/pulls/{policy.pr}",
+        result=result,
+        context=f"pulls/{policy.pr}",
+    ) or {}
     if not isinstance(data, dict):
         raise ManualDevMergeError("GitHub вернул неожиданный payload PR")
     return data
+
+
+def _get_pr_settled(
+    gh: Any,
+    policy: ChannelPolicy,
+    result: dict[str, Any],
+    *,
+    context: str,
+) -> dict[str, Any]:
+    """PR с посчитанным mergeability: ровно один повтор на unknown.
+
+    GitHub отдаёт ``mergeable_state=unknown``/``mergeable=null`` пока
+    асинхронно считает mergeability -- это транзиент, а не «PR не mergeable»:
+    один повтор с backoff, затем явный retryable-отказ.
+    """
+    attempt = 0
+    while True:
+        pr = get_pr(gh, policy, result=result)
+        state = str(pr.get("mergeable_state") or "")
+        if state != "unknown":
+            return pr
+        if attempt >= MERGEABLE_UNKNOWN_RETRIES:
+            raise ManualDevMergeError(
+                "PR не mergeable (mergeable_state=unknown) после "
+                f"{MERGEABLE_UNKNOWN_RETRIES} повтора ({context}): GitHub не "
+                "успел посчитать mergeability"
+            )
+        attempt += 1
+        delay = retry_backoff_seconds()
+        result.setdefault("mergeable_retries", []).append(
+            {"context": context, "state": state, "backoff_seconds": delay}
+        )
+        print(
+            f"manual_dev_merge: mergeable_state=unknown ({context}) — "
+            f"повтор {attempt}/{MERGEABLE_UNKNOWN_RETRIES} через {delay:g}s",
+            file=sys.stderr,
+        )
+        time.sleep(delay)
 
 
 def _required_checks_not_satisfied_detail(pr: dict[str, Any]) -> str:
@@ -1193,9 +1362,7 @@ def validate_pr(
             "expected_head_sha должен быть exact 40-символьным lowercase SHA"
         )
     if head_sha != expected_head_sha:
-        raise ManualDevMergeError(
-            f"stale/incorrect head SHA: expected {expected_head_sha}, got {head_sha or 'missing'}"
-        )
+        raise StaleHeadError(expected_head_sha, head_sha)
     base_sha = str(base.get("sha") or "")
     if not SHA_RE.fullmatch(base_sha):
         raise ManualDevMergeError(
@@ -1255,8 +1422,10 @@ def list_check_runs(gh: Any, repo: str, sha: str, name: str) -> list[dict[str, A
         }
     )
     while True:
-        data = gh.get(
-            f"/repos/{repo}/commits/{sha}/check-runs?{query}"
+        data = _api_get(
+            gh,
+            f"/repos/{repo}/commits/{sha}/check-runs?{query}",
+            context=f"check-runs {name}@{sha[:12]}",
         ) or {}
         if not isinstance(data, dict):
             raise ManualDevMergeError("GitHub вернул неожиданный payload check runs")
@@ -1693,6 +1862,15 @@ def review_runs_for_sha(
 
 
 _VERDICT_RE = re.compile(r"verdict\W{0,4}(unavailable|reject)\b")
+# Вердикт относится к ПРЕЖНЕМУ head (force-push во время review): это не
+# content reject -- замечаний к содержимому нет, нужен новый прогон на новом
+# head.  Маркеры -- точные фразы fah-verify, а не общее слово "stale".
+_STALE_MARKERS = (
+    "head changed during review",
+    "not valid for the current head",
+    "stale head",
+)
+_REVIEW_RETRY_CLASSES = ("stale", "unavailable")
 
 
 def _review_output_texts(run: dict[str, Any]) -> tuple[str, str]:
@@ -1733,13 +1911,82 @@ def _review_is_unavailable(run: dict[str, Any]) -> bool:
     return "reviewer unavailable" in summary_l
 
 
+def _review_is_stale(run: dict[str, Any]) -> bool:
+    """Completed ``failure`` с маркером «вердикт не для текущего head».
+
+    Такой run -- не reject по содержанию: reviewer сам говорит, что вердикт
+    устарел после смены head.  Кешировать его как reject нельзя (иначе новый
+    head навсегда заблокирован), а повторять на этом SHA имеет смысл только
+    пока head действительно не сдвинулся (см. merge-функцию).
+    """
+    if str(run.get("status") or "") != "completed":
+        return False
+    if str(run.get("conclusion") or "") != "failure":
+        return False
+    title, summary = _review_output_texts(run)
+    text = f"{title}\n{summary}".casefold()
+    return any(marker in text for marker in _STALE_MARKERS)
+
+
 def _review_is_reject(run: dict[str, Any]) -> bool:
-    """Completed ``failure`` без unavailable-признака — именно reject для merger."""
+    """Completed ``failure`` без unavailable/stale-признака -- именно reject."""
     return (
         str(run.get("status") or "") == "completed"
         and str(run.get("conclusion") or "") == "failure"
         and not _review_is_unavailable(run)
+        and not _review_is_stale(run)
     )
+
+
+def _review_class(run: dict[str, Any] | None) -> str:
+    """Класс вердикта для JSON-отчёта: stale/unavailable/reject/..."""
+    if not isinstance(run, dict):
+        return "missing"
+    if _review_is_stale(run):
+        return "stale"
+    if _review_is_unavailable(run):
+        return "unavailable"
+    if _review_is_reject(run):
+        return "reject"
+    return str(run.get("conclusion") or run.get("status") or "unknown")
+
+
+def _mark_stale_head(result: dict[str, Any], error: StaleHeadError) -> None:
+    """Зафиксировать stale-класс в результате: не reject и не cached reject."""
+    result["review_class"] = "stale"
+    result["review_head_changed"] = {
+        "expected": error.expected,
+        "actual": error.actual,
+    }
+
+
+def _review_retry_class(run: dict[str, Any] | None) -> str | None:
+    """Класс, для которого разрешён ровно один повтор: stale/unavailable."""
+    cls = _review_class(run)
+    return cls if cls in _REVIEW_RETRY_CLASSES else None
+
+
+def _record_review_class(
+    result: dict[str, Any], run: dict[str, Any] | None, *, ok: bool
+) -> str:
+    """Записать класс вердикта в результат; stale ещё и в лог решения.
+
+    История классов сохраняется: после успешного повтора ``review_class``
+    становится ``approved``, но предшествующий ``stale`` остаётся видимым в
+    ``review_class_history`` -- никакой тихой подмены класса.
+    """
+    cls = "approved" if ok else _review_class(run)
+    result["review_class"] = cls
+    history = result.setdefault("review_class_history", [])
+    if not history or history[-1] != cls:
+        history.append(cls)
+    if cls == "stale":
+        print(
+            "manual_dev_merge: meta-review class=stale "
+            f"(вердикт для другого head): {result.get('review') or ''}",
+            file=sys.stderr,
+        )
+    return cls
 
 
 def _review_run_ref(run: dict[str, Any]) -> str:
@@ -1776,7 +2023,9 @@ def review_verdict(
     if status != "completed":
         return False, f"новый meta-review ещё не завершён ({status})", latest
     if conclusion != "success":
-        if _review_is_unavailable(latest):
+        if _review_is_stale(latest):
+            kind = "stale"
+        elif _review_is_unavailable(latest):
             kind = "unavailable"
         elif _review_is_reject(latest):
             kind = "reject"
@@ -2314,14 +2563,16 @@ def _core_safe_text(value: Any, limit: int) -> Any:
     Ядро отклоняет payload целиком, если в тексте есть bearer-форма или
     env-подобное имя секрета (``SUBQ_API_KEY``, ``GH_TOKEN``...), даже когда
     это просто упоминание имени в ревью. Merger заменяет такие формы на
-    ``REDACTED`` (сама замена не матчится регексами ядра) и обрезает текст до
-    лимита ядра. Иные причины отказа ядра (секрет-значение вида private key,
-    управляющие символы) здесь не воспроизводятся: их merger не генерирует,
+    ``REDACTED`` (сама замена не матчится регексами ядра), убирает
+    управляющие символы кроме ``\\n``/``\\t`` (ядро их тоже отклоняет) и
+    обрезает текст до лимита ядра. Иные причины отказа ядра (секрет-значение
+    вида private key) здесь не воспроизводятся: их merger не генерирует,
     а при появлении ядро откажет явно, без эха значения.
     """
     if not isinstance(value, str):
         return value
-    text = CORE_REVIEW_FIX_BEARER_RE.sub(CORE_REDACTED, value)
+    text = CORE_REVIEW_FIX_CONTROL_RE.sub(" ", value)
+    text = CORE_REVIEW_FIX_BEARER_RE.sub(CORE_REDACTED, text)
     text = CORE_REVIEW_FIX_SECRET_NAME_RE.sub(CORE_REDACTED, text)
     return text[:limit]
 
@@ -2357,6 +2608,25 @@ def _review_fix_dispatch_payload(spec: dict[str, Any]) -> dict[str, Any]:
     return payload
 
 
+def _core_repo_valid(repo: Any) -> bool:
+    """owner/name по форме ядра: regex + те же отказы, что у core."""
+    if (
+        not isinstance(repo, str)
+        or CORE_REVIEW_FIX_REPO_RE.fullmatch(repo) is None
+    ):
+        return False
+    owner, name = repo.split("/", 1)
+    # Те же отказы, что у ядра: path-сегменты, .git-хвост, вырожденные
+    # имена и owner с хвостом '-'/'.' не считаются координатами.
+    return (
+        ".." not in repo
+        and name not in (".", "..")
+        and not name.endswith(".git")
+        and not owner.endswith(("-", "."))
+        and not name.endswith(".")
+    )
+
+
 def _merge_failure_coords_valid(signal: dict[str, Any]) -> bool:
     """Координаты сигнала должны проходить строгую валидацию ядра.
 
@@ -2366,25 +2636,59 @@ def _merge_failure_coords_valid(signal: dict[str, Any]) -> bool:
     repo = signal.get("repo")
     pr = signal.get("pr")
     head = signal.get("head_sha")
-    repo_ok = False
-    if isinstance(repo, str) and CORE_REVIEW_FIX_REPO_RE.fullmatch(repo) is not None:
-        owner, name = repo.split("/", 1)
-        # Те же отказы, что у ядра: path-сегменты, .git-хвост, вырожденные
-        # имена и owner с хвостом '-'/'.' не считаются координатами.
-        repo_ok = (
-            ".." not in repo
-            and name not in (".", "..")
-            and not name.endswith(".git")
-            and not owner.endswith(("-", "."))
-            and not name.endswith(".")
-        )
     return (
-        repo_ok
+        _core_repo_valid(repo)
         and isinstance(pr, int)
         and not isinstance(pr, bool)
         and pr > 0
         and isinstance(head, str)
         and CORE_REVIEW_FIX_SHA_RE.fullmatch(head) is not None
+    )
+
+
+def _review_fix_head_ref_valid(ref: Any) -> bool:
+    """head_ref по правилам core (git check-ref-format, без shell).
+
+    Зеркало ``_review_fix_ref`` из core dispatch.py: merger обязан отсеять
+    невалидную ветку ДО отправки, иначе ядро отклонит событие целиком и job
+    станет красным без полезного сигнала.
+    """
+    if not isinstance(ref, str):
+        return False
+    value = ref
+    if not value or len(value) > 255 or value == "@":
+        return False
+    if any(
+        ord(ch) < 32 or ch == "\x7f" or ch in " ~^:?*[\\" for ch in value
+    ):
+        return False
+    if ".." in value or "@{" in value or "//" in value:
+        return False
+    if value.startswith(("/", "-", ".")) or value.endswith(("/", ".")):
+        return False
+    for part in value.split("/"):
+        if not part or part.startswith(".") or part.endswith((".", ".lock")):
+            return False
+    return True
+
+
+def _review_fix_coords_valid(spec: dict[str, Any]) -> bool:
+    """repo/pr/head_sha/head_ref спеки проходят валидацию координат ядра.
+
+    Core валидирует их до запуска work-контура; невалидные координаты =
+    отклонённое событие и красный job, поэтому merger проверяет их сам
+    (сигнал при этом не отправляется).
+    """
+    head = spec.get("head_sha")
+    pr = spec.get("pr")
+    return (
+        _core_repo_valid(spec.get("repo"))
+        and isinstance(pr, int)
+        and not isinstance(pr, bool)
+        and pr > 0
+        and isinstance(head, str)
+        and CORE_REVIEW_FIX_SHA_RE.fullmatch(head) is not None
+        and _review_fix_head_ref_valid(spec.get("head_ref"))
     )
 
 
@@ -2406,6 +2710,13 @@ def forward_failure_events(gh: Any, result: dict[str, Any]) -> list[str]:
     spec = result.get("review_fix_spec")
     signal = result.get("merge_failure_signal")
     if isinstance(spec, dict) and spec.get("emitted") is True:
+        if not _review_fix_coords_valid(spec):
+            print(
+                "manual_dev_merge: review-fix spec без валидных координат "
+                "(repo/pr/head_sha/head_ref) -- dispatch пропущен",
+                file=sys.stderr,
+            )
+            return forwarded
         try:
             gh.post(
                 f"/repos/{CORE_REPO}/dispatches",
@@ -2610,12 +2921,34 @@ def merge_manual_dev_pr(
         }
     )
 
+    # Per-attempt бюджет ожидания review ограничен сверху: workflow может
+    # передать большее значение, но два повтора по 25 минут не оставляли
+    # резерва публикации.  Ужатие видимо в результате, не тихое.
+    requested_review_wait = float(review_wait_seconds)
+    if requested_review_wait != requested_review_wait:  # NaN
+        requested_review_wait = 0.0
+    review_wait_seconds = min(
+        max(0.0, requested_review_wait), MAX_REVIEW_WAIT_SECONDS
+    )
+    result["review_wait_seconds"] = review_wait_seconds
+    if review_wait_seconds != requested_review_wait:
+        result["review_wait_clamped_from"] = requested_review_wait
+        print(
+            f"manual_dev_merge: ожидание review {requested_review_wait:g}s "
+            f"ужато до {review_wait_seconds:g}s (MAX_REVIEW_WAIT_SECONDS)",
+            file=sys.stderr,
+        )
+
     # Initial scope/snapshot.  `blocked` is expected here because the fresh
     # meta-review has not been dispatched yet; it never permits merge by itself.
-    pr = get_pr(gh, policy)
-    head_sha, base_sha = validate_pr(
-        pr, policy, expected_head_sha, allow_blocked=True
-    )
+    pr = _get_pr_settled(gh, policy, result, context="первый снимок PR")
+    try:
+        head_sha, base_sha = validate_pr(
+            pr, policy, expected_head_sha, allow_blocked=True
+        )
+    except StaleHeadError as exc:
+        _mark_stale_head(result, exc)
+        raise
     # policy_ref прочитан по exact SHA ветки: если он не равен head PR, policy
     # относится к другому коммиту (force-push между чтением policy и проверкой
     # PR) -- merge под чужой policy запрещён до dispatch/review.
@@ -2720,16 +3053,37 @@ def merge_manual_dev_pr(
         poll=poll_interval,
     )
     result["review"] = reason
-    if not ok and review_run is not None and _review_is_unavailable(review_run):
-        # Ровно один повтор на merge-запуск, только для unavailable.
-        # Первый unavailable-run уходит в baseline, иначе ожидание ниже
-        # снова увидело бы именно его как latest candidate.
-        first_unavailable = review_run
-        result["review_unavailable_run_id"] = _run_id(first_unavailable)
+    _record_review_class(result, review_run, ok=ok)
+    retry_class = None if ok else _review_retry_class(review_run)
+    if retry_class is not None:
+        # Ровно один повтор на merge-запуск: stale (вердикт относится к
+        # другому head) и unavailable.  Первый run уходит в baseline, иначе
+        # ожидание ниже снова увидело бы именно его как latest candidate.
+        first_run = review_run
+        result[f"review_{retry_class}_run_id"] = _run_id(first_run)
+        result["review_retry_count"] = 1
+        if retry_class == "stale":
+            # Если PR уже на другом head, повтор на этом SHA бессмысленен:
+            # нужен новый merge-запуск на новом head, а не второй dispatch.
+            current_pr = _get_pr_settled(
+                gh, policy, result, context="stale review retry"
+            )
+            current_head = str((current_pr.get("head") or {}).get("sha") or "")
+            if current_head != head_sha:
+                result["review_head_changed"] = {
+                    "expected": head_sha,
+                    "actual": current_head,
+                }
+                raise ManualDevMergeError(
+                    f"meta-review stale: head изменился во время review "
+                    f"({head_sha} -> {current_head or 'missing'}); вердикт не "
+                    "относится к текущему head -- нужен новый merge-запуск на "
+                    "новом head (retryable)"
+                )
         baseline_ids = set(baseline_ids)
-        baseline_ids.add(_run_id(first_unavailable))
+        baseline_ids.add(_run_id(first_run))
         # Повторный dispatch — с тем же правилом выбора потока: свободный
-        # с наименьшим номером по свежему списку (к моменту unavailable
+        # с наименьшим номером по свежему списку (к моменту stale/unavailable
         # занятость потоков могла измениться).
         retry_stream, retry_busy, retry_fallbacks = select_review_stream(
             gh, VERIFY_REPO
@@ -2756,12 +3110,14 @@ def merge_manual_dev_pr(
             poll=poll_interval,
         )
         result["review"] = reason
-        if not ok and review_run is not None and _review_is_unavailable(review_run):
+        final_retry_class = None if ok else _review_retry_class(review_run)
+        _record_review_class(result, review_run, ok=ok)
+        if final_retry_class is not None:
             _record_review_run(result, review_run)
             raise ManualDevMergeError(
                 reason
-                + "; meta-review unavailable после единственного повтора "
-                f"(первый {_review_run_ref(first_unavailable)}; "
+                + f"; meta-review {final_retry_class} после единственного повтора "
+                f"(первый {_review_run_ref(first_run)}; "
                 f"повтор {_review_run_ref(review_run)}); merge запрещён"
             )
     if not ok:
@@ -2782,10 +3138,15 @@ def merge_manual_dev_pr(
     _record_review_run(result, review_run)
 
     # TOCTOU pass: re-read every mutable gate immediately before merge.
-    final_pr = get_pr(gh, policy)
-    final_sha, final_base_sha = validate_pr(final_pr, policy, expected_head_sha)
+    final_pr = _get_pr_settled(gh, policy, result, context="TOCTOU перед merge")
+    try:
+        final_sha, final_base_sha = validate_pr(final_pr, policy, expected_head_sha)
+    except StaleHeadError as exc:
+        _mark_stale_head(result, exc)
+        raise
     validate_pr_context(final_pr, policy)
     if final_sha != head_sha:
+        result["review_class"] = "stale"
         raise ManualDevMergeError("head SHA изменился во время review")
     if final_base_sha != base_sha:
         raise ManualDevMergeError("base SHA изменился во время review")
@@ -2824,6 +3185,7 @@ def merge_manual_dev_pr(
         final_runs, final_sha, reviewer_app_id, baseline_ids
     )
     result["review"] = review_reason
+    _record_review_class(result, final_review, ok=review_ok)
     if not review_ok:
         _record_review_run(result, final_review)
         maybe_emit_review_fix_spec(
