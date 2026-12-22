@@ -369,6 +369,30 @@ class ManageSettingsGitleaksCiTest(unittest.TestCase):
         self.assertIn("github.event.before", base_expr)
         self.assertIn("HEAD^", run, "ci.yml: нет fallback при пустом/нулевом before")
 
+    def test_gitleaks_base_resolution_and_fetch_before_scan(self) -> None:
+        _, step = _find_step(self.steps, "gitleaks detect")
+        self.assertIsNotNone(step, "ci.yml: нет шага gitleaks detect")
+        run = _step_run(step)
+        env = step.get("env") or {}
+        self.assertIn(
+            "github.event_name",
+            str(env.get("EVENT_NAME") or ""),
+            "ci.yml: шаг должен знать event, чтобы выбрать базу",
+        )
+        self.assertIn("HEAD^1", run, "ci.yml: merge-ref PR должен брать первого родителя")
+        self.assertIn("--unshallow", run, "ci.yml: shallow-история должна добираться")
+        self.assertIn("refs/heads/*:refs/remotes/origin/*", run)
+        self.assertLess(
+            run.find("refs/heads/*:refs/remotes/origin/*"),
+            run.find("gitleaks detect"),
+            "ci.yml: fetch базы должен быть ДО скана",
+        )
+        self.assertIn(
+            "is not available locally or from origin",
+            run,
+            "ci.yml: после fetch база обязана падать явно, а не скипаться",
+        )
+
     def test_gitleaks_steps_order_install_scan_tests(self) -> None:
         install_idx, _ = _find_step(self.steps, "gitleaks_${version}_linux_x64.tar.gz")
         scan_idx, _ = _find_step(self.steps, "gitleaks detect")
@@ -493,9 +517,13 @@ class ManageSettingsGitleaksBehaviorTest(unittest.TestCase):
         base: str,
         bindir: Path | None = None,
         path_override: str | None = None,
+        event_name: str = "push",
+        gh_token: str = "test-token-not-real",
     ) -> subprocess.CompletedProcess[str]:
         env = os.environ.copy()
         env["BASE_SHA"] = base
+        env["EVENT_NAME"] = event_name
+        env["GH_TOKEN"] = gh_token
         env["RUNNER_TEMP"] = str(runner_temp)
         if path_override is not None:
             env["PATH"] = path_override
@@ -574,7 +602,24 @@ class ManageSettingsGitleaksBehaviorTest(unittest.TestCase):
             self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
             self.assertIn("gitleaks binary missing", proc.stdout + proc.stderr)
 
-    def test_unavailable_base_fails_closed(self) -> None:
+    def test_unavailable_base_after_fetch_fails_closed(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="manage-gitleaks-") as tmp:
+            root = Path(tmp)
+            repo = self._make_repo(root)
+            runner_temp = root / "runner"
+            runner_temp.mkdir()
+            bindir = self._install_fake_gitleaks(root)
+            self._commit(repo, "safe = true\n", "base fixture")
+
+            proc = self._run_scan(repo, runner_temp, "deadbeef" * 5, bindir)
+            output = proc.stdout + proc.stderr
+            self.assertEqual(proc.returncode, 1, output)
+            self.assertIn("fetching/deepening from origin", output)
+            self.assertIn("is not available locally or from origin", output)
+
+    def test_zero_base_on_single_commit_repo_falls_back_to_root(self) -> None:
+        # `git rev-parse HEAD^` без --verify печатает "HEAD^" и не падает,
+        # поэтому раньше fallback на корневой коммит не срабатывал.
         with tempfile.TemporaryDirectory(prefix="manage-gitleaks-") as tmp:
             root = Path(tmp)
             repo = self._make_repo(root)
@@ -584,8 +629,80 @@ class ManageSettingsGitleaksBehaviorTest(unittest.TestCase):
             self._commit(repo, "safe = true\n", "base fixture")
 
             proc = self._run_scan(repo, runner_temp, "0" * 40, bindir)
-            self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
-            self.assertIn("is not available", proc.stdout + proc.stderr)
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            added = (runner_temp / "added-lines.txt").read_text(encoding="utf-8")
+            self.assertEqual(added, "")
+
+    def test_missing_base_is_fetched_from_origin_before_scan(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="manage-gitleaks-") as tmp:
+            root = Path(tmp)
+            origin = root / "origin"
+            origin.mkdir()
+            self._git(origin, "init", "-q")
+            self._git(origin, "config", "user.name", "CI test")
+            self._git(origin, "config", "user.email", "ci-test@example.invalid")
+            (origin / "fixture.txt").write_text("safe = true\n", encoding="utf-8")
+            self._git(origin, "add", "fixture.txt")
+            self._git(origin, "commit", "-q", "-m", "base")
+            base = self._git(origin, "rev-parse", "HEAD")
+            (origin / "fixture.txt").write_text(
+                "safe = true\nfetched = true\n", encoding="utf-8"
+            )
+            self._git(origin, "commit", "-qam", "head")
+
+            repo = root / "repo"
+            subprocess.run(
+                ["git", "clone", "-q", "--depth", "1", f"file://{origin}", str(repo)],
+                text=True,
+                capture_output=True,
+                check=True,
+            )
+            missing = subprocess.run(
+                ["git", "cat-file", "-e", base], cwd=repo, capture_output=True
+            )
+            self.assertNotEqual(missing.returncode, 0, "base не должен быть в shallow-клоне")
+
+            runner_temp = root / "runner"
+            runner_temp.mkdir()
+            bindir = self._install_fake_gitleaks(root)
+            proc = self._run_scan(repo, runner_temp, base, bindir)
+            output = proc.stdout + proc.stderr
+            self.assertEqual(proc.returncode, 0, output)
+            self.assertIn("fetching/deepening from origin", output)
+            added = (runner_temp / "added-lines.txt").read_text(encoding="utf-8")
+            self.assertIn("fetched = true", added)
+
+    def test_pull_request_merge_ref_ignores_stale_event_base(self) -> None:
+        # event base.sha может отставать от merge-ref: чужие строки из main
+        # не должны попадать в added-lines скан этого PR.
+        with tempfile.TemporaryDirectory(prefix="manage-gitleaks-") as tmp:
+            root = Path(tmp)
+            repo = self._make_repo(root)
+            runner_temp = root / "runner"
+            runner_temp.mkdir()
+            bindir = self._install_fake_gitleaks(root)
+
+            stale_base = self._commit(repo, "safe = true\n", "fork point")
+            main_branch = self._git(repo, "rev-parse", "--abbrev-ref", "HEAD")
+            (repo / "other.txt").write_text(
+                f'other = "{_FAKE_SECRET}"\n', encoding="utf-8"
+            )
+            self._git(repo, "add", "other.txt")
+            self._git(repo, "commit", "-q", "-m", "main moved after fork")
+
+            self._git(repo, "checkout", "-q", "-b", "pr", stale_base)
+            self._commit(repo, "safe = true\npr = true\n", "pr change")
+            self._git(repo, "checkout", "-q", main_branch)
+            self._git(repo, "merge", "--no-ff", "-q", "-m", "merge pr", "pr")
+
+            proc = self._run_scan(
+                repo, runner_temp, stale_base, bindir, event_name="pull_request"
+            )
+            output = proc.stdout + proc.stderr
+            self.assertEqual(proc.returncode, 0, output)
+            added = (runner_temp / "added-lines.txt").read_text(encoding="utf-8")
+            self.assertNotIn(_FAKE_SECRET, added)
+            self.assertIn("pr = true", added)
 
     def test_false_positive_handling_is_documented(self) -> None:
         text = CI_YML.read_text(encoding="utf-8")

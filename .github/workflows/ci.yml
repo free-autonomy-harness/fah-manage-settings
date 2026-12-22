@@ -51,20 +51,55 @@ jobs:
       - name: Gitleaks (added lines only)
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          EVENT_NAME: ${{ github.event_name }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           if ! command -v gitleaks >/dev/null 2>&1; then
             echo "::error::gitleaks binary missing: guard is fail-closed, not skipped"
             exit 1
           fi
-          base="$BASE_SHA"
-          case "$base" in
-            ""|0000000000000000000000000000000000000000)
-              base="$(git rev-parse HEAD^ 2>/dev/null || git rev-list --max-parents=0 HEAD | head -n 1)"
-              ;;
-          esac
+          # База diff'а:
+          #  * pull_request: HEAD -- merge-ref PR, его первый родитель -- ровно
+          #    та база, на которую PR смерджен. event base.sha может отставать
+          #    (не видит поздних merge в main), и тогда в added-lines попадают
+          #    чужие строки;
+          #  * push: event.before; пустой/нулевой (новая ветка) -> HEAD^, иначе
+          #    корневой коммит. `--verify` обязателен: без него rev-parse печатает
+          #    неразрешённый аргумент и fallback никогда не срабатывает.
+          resolve_base() {
+            if [ "${EVENT_NAME:-}" = "pull_request" ] \
+               && [ "$(git rev-list --parents -n 1 HEAD | wc -w)" -ge 3 ]; then
+              git rev-parse HEAD^1
+              return 0
+            fi
+            case "${BASE_SHA:-}" in
+              ""|0000000000000000000000000000000000000000)
+                git rev-parse --verify HEAD^ 2>/dev/null \
+                  || git rev-list --max-parents=0 HEAD | head -n 1
+                ;;
+              *)
+                printf '%s\n' "$BASE_SHA"
+                ;;
+            esac
+          }
+          base="$(resolve_base)"
+          # Базы нет в локальной истории (shallow checkout, force-push, база
+          # ушла из refs): один явный fetch/deepen ДО скана, а не тихий skip.
+          # Токен передаётся только через env для этого fetch'а (checkout идёт
+          # с persist-credentials: false) и никогда не печатается.
           if ! git rev-parse --verify "${base}^{commit}" >/dev/null 2>&1; then
-            echo "::error::base commit ${base} is not available: cannot build added-lines diff (fail-closed)"
+            echo "base ${base} is not in local history; fetching/deepening from origin"
+            fetch_args=(--no-tags origin)
+            if [ -e "$(git rev-parse --git-path shallow)" ]; then
+              fetch_args=(--unshallow "${fetch_args[@]}")
+            fi
+            GIT_TERMINAL_PROMPT=0 \
+              git -c credential.helper='!f() { echo username=x-access-token; echo "password=${GH_TOKEN}"; }; f' \
+              fetch "${fetch_args[@]}" '+refs/heads/*:refs/remotes/origin/*' || true
+          fi
+          if ! git rev-parse --verify "${base}^{commit}" >/dev/null 2>&1; then
+            echo "::error::base commit ${base} is not available locally or from origin: cannot build added-lines diff (fail-closed)"
             exit 1
           fi
           git diff -U0 --no-color "${base}...HEAD" | awk '
