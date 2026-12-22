@@ -254,6 +254,7 @@ _RETRYABLE_MARKERS = (
     "не завершён",
     # Транзиентные классы P1: mergeability ещё считается / head сдвинулся.
     "mergeable_state=unknown",
+    "mergeability",
     "stale/incorrect head sha",
     "head изменился",
 )
@@ -1224,32 +1225,39 @@ def _get_pr_settled(
     *,
     context: str,
 ) -> dict[str, Any]:
-    """PR с посчитанным mergeability: ровно один повтор на unknown.
+    """PR с посчитанным mergeability: ровно один повтор на pending.
 
-    GitHub отдаёт ``mergeable_state=unknown``/``mergeable=null`` пока
-    асинхронно считает mergeability -- это транзиент, а не «PR не mergeable»:
-    один повтор с backoff, затем явный retryable-отказ.
+    GitHub отдаёт ``mergeable_state=unknown``/``mergeable=null`` (а иногда
+    пустой state при ``mergeable=null``) пока асинхронно считает
+    mergeability -- это транзиент, а не «PR не mergeable»: один повтор с
+    backoff, затем явный retryable-отказ.
     """
     attempt = 0
     while True:
         pr = get_pr(gh, policy, result=result)
         state = str(pr.get("mergeable_state") or "")
-        if state != "unknown":
+        pending = state == "unknown" or (
+            not state and pr.get("mergeable") is None
+        )
+        if not pending:
             return pr
         if attempt >= MERGEABLE_UNKNOWN_RETRIES:
             raise ManualDevMergeError(
-                "PR не mergeable (mergeable_state=unknown) после "
+                "PR не mergeable "
+                f"(mergeable_state={state or 'missing'}, "
+                f"mergeable={pr.get('mergeable')!r}) после "
                 f"{MERGEABLE_UNKNOWN_RETRIES} повтора ({context}): GitHub не "
                 "успел посчитать mergeability"
             )
         attempt += 1
         delay = retry_backoff_seconds()
         result.setdefault("mergeable_retries", []).append(
-            {"context": context, "state": state, "backoff_seconds": delay}
+            {"context": context, "state": state or "missing", "backoff_seconds": delay}
         )
         print(
-            f"manual_dev_merge: mergeable_state=unknown ({context}) — "
-            f"повтор {attempt}/{MERGEABLE_UNKNOWN_RETRIES} через {delay:g}s",
+            f"manual_dev_merge: mergeable_state={state or 'missing'} "
+            f"({context}) — повтор {attempt}/{MERGEABLE_UNKNOWN_RETRIES} "
+            f"через {delay:g}s",
             file=sys.stderr,
         )
         time.sleep(delay)
@@ -1951,9 +1959,17 @@ def _review_class(run: dict[str, Any] | None) -> str:
     return str(run.get("conclusion") or run.get("status") or "unknown")
 
 
+def _append_review_class(result: dict[str, Any], cls: str) -> None:
+    """Добавить класс в историю (без дублей подряд): stale не теряется."""
+    history = result.setdefault("review_class_history", [])
+    if not history or history[-1] != cls:
+        history.append(cls)
+
+
 def _mark_stale_head(result: dict[str, Any], error: StaleHeadError) -> None:
     """Зафиксировать stale-класс в результате: не reject и не cached reject."""
     result["review_class"] = "stale"
+    _append_review_class(result, "stale")
     result["review_head_changed"] = {
         "expected": error.expected,
         "actual": error.actual,
@@ -1977,9 +1993,7 @@ def _record_review_class(
     """
     cls = "approved" if ok else _review_class(run)
     result["review_class"] = cls
-    history = result.setdefault("review_class_history", [])
-    if not history or history[-1] != cls:
-        history.append(cls)
+    _append_review_class(result, cls)
     if cls == "stale":
         print(
             "manual_dev_merge: meta-review class=stale "
@@ -2926,7 +2940,10 @@ def merge_manual_dev_pr(
     # резерва публикации.  Ужатие видимо в результате, не тихое.
     requested_review_wait = float(review_wait_seconds)
     if requested_review_wait != requested_review_wait:  # NaN
-        requested_review_wait = 0.0
+        # NaN нельзя тихо превращать в 0: это скрыло бы сломанный вход.
+        raise ManualDevMergeError(
+            "review_wait_seconds: NaN недопустим (нужно конечное число секунд)"
+        )
     review_wait_seconds = min(
         max(0.0, requested_review_wait), MAX_REVIEW_WAIT_SECONDS
     )

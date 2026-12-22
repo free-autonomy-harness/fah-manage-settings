@@ -2,6 +2,8 @@
 """Минимальный GitHub REST-клиент для manage-settings (только stdlib)."""
 from __future__ import annotations
 
+import datetime
+import email.utils
 import json
 import os
 import urllib.error
@@ -13,11 +15,51 @@ API = "https://api.github.com"
 USER_AGENT = "free-autonomy-harness-settings"
 
 
+def parse_retry_after(raw: Any) -> float | None:
+    """Retry-After -> секунды ожидания (число секунд или HTTP-date).
+
+    GitHub отдаёт заголовок и числом секунд, и HTTP-date.  Мусор/прошлая
+    дата/отрицательное число -> None (вызывающий возьмёт свой backoff).
+    """
+    text = str(raw or "").strip()
+    if not text:
+        return None
+    try:
+        seconds = float(text)
+    except ValueError:
+        pass
+    else:
+        if seconds != seconds or seconds < 0:  # NaN или отрицательное
+            return None
+        return seconds
+    try:
+        when = email.utils.parsedate_to_datetime(text)
+    except (TypeError, ValueError):
+        return None
+    if when is None:
+        return None
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=datetime.timezone.utc)
+    delta = (
+        when - datetime.datetime.now(datetime.timezone.utc)
+    ).total_seconds()
+    return max(0.0, delta)
+
+
 class GitHubError(RuntimeError):
-    def __init__(self, status: int, body: str, url: str = "") -> None:
+    def __init__(
+        self,
+        status: int,
+        body: str,
+        url: str = "",
+        retry_after: float | None = None,
+    ) -> None:
         self.status = status
         self.body = body
         self.url = url
+        # Секунды из Retry-After (если сервер их прислал): merger делает по
+        # ним backoff вместо своего дефолта.
+        self.retry_after = retry_after
         super().__init__(f"GitHub API {status} for {url}: {body[:600]}")
 
 
@@ -43,7 +85,13 @@ class GitHub:
             with urllib.request.urlopen(req, timeout=60) as resp:
                 payload = resp.read()
         except urllib.error.HTTPError as exc:
-            raise GitHubError(exc.code, exc.read().decode("utf-8", "replace"), url) from exc
+            headers = exc.headers or {}
+            raise GitHubError(
+                exc.code,
+                exc.read().decode("utf-8", "replace"),
+                url,
+                retry_after=parse_retry_after(headers.get("Retry-After")),
+            ) from exc
         except urllib.error.URLError as exc:
             raise RuntimeError(f"network error for {url}: {exc.reason}") from exc
         if not payload:
