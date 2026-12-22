@@ -9142,3 +9142,132 @@ channels:
     allowed_paths:
       - manual-dev-channels.yml
       - tests/test_manual_dev_merge.py
+
+  # Policy wave 2026-12-22b: verified open PR queue (bootstrap wave; after
+  # fah-manage-settings#157 merges, auto channel generation is the harness's job).
+  # Each entry was checked live against origin/main first: no duplicate
+  # repository+PR or repository+head_ref channel.
+  fah-verify-50:
+    # Verified head 42c09450a95bcd275bbc596104b0bcf30be5a1a5; native test=success
+    # mergeable_state=clean; added 2026-12-22 for free-autonomy-harness/fah-verify#50
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-verify
+    base_ref: main
+    head_ref: feat/review-streams-stack-20261221
+    pr: 50
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - .github/workflows/meta-review.yml
+      - README.md
+      - fah.config.yml
+      - scripts/meta_review.py
+      - scripts/review_streams.py
+      - tests/test_meta_review.py
+      - tests/test_meta_review_workflow.py
+      - tests/test_review_streams.py
+
+  fah-manage-settings-157:
+    # Verified head 706e8080d448f194caebc826186493ec115c6a9d; native test=success
+    # mergeable_state=clean; added 2026-12-22 for free-autonomy-harness/fah-manage-settings#157
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-manage-settings
+    base_ref: main
+    head_ref: feat/auto-channel-gen
+    pr: 157
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - .github/workflows/auto-channel.yml
+      - .github/workflows/merge-train.yml
+      - scripts/auto_channel.py
+      - scripts/channel_gen.py
+      - scripts/merge_train.py
+      - tests/test_auto_channel.py
+      - tests/test_merge_train.py
+
+  fah-manage-settings-158:
+    # Verified head 573da40d8e9ac18ceb323ced21138d09ae9c9897; native test=success
+    # mergeable_state=clean; added 2026-12-22 for free-autonomy-harness/fah-manage-settings#158
+    # Head may be updated by a nit fix: not pinned; the comment is audit only and
+    # the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-manage-settings
+    base_ref: main
+    head_ref: feat/declarative-protection
+    pr: 158
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - README.md
+      - settings.yml
+      - tests/test_apply.py
+      - tests/test_immunity.py
+
+  fah-work-99:
+    # Verified head bd610d44c50d23ebf3088391843b76f3784f7bf6; native test=success
+    # mergeable_state=clean; added 2026-12-22 for free-autonomy-harness/fah-work#99
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-work
+    base_ref: main
+    head_ref: feat/model-stack-return-20261221
+    pr: 99
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - .github/workflows/agent.yml
+      - .github/workflows/check-models.yml
+      - .github/workflows/provider-smoke.yml
+      - README.md
+      - scripts/complexity.py
+      - scripts/model_chain.json
+      - scripts/provider_smoke.py
+      - scripts/run_chain.py
+      - tests/test_chain.py
+      - tests/test_complexity.py
+      - tests/test_en_prompt_ru_response.py
+      - tests/test_fetch_issue.py
+      - tests/test_freellmapi.py
+      - tests/test_harness2_candidates.py
+      - tests/test_model_stack.py
+      - tests/test_provider_smoke.py
+      - tests/test_smoke_deep.py
+      - tests/test_subagent.py
+      - tests/test_subq_chain.py
+      - tests/test_test_user.py
+
+  core-386:
+    # Verified head 0dc39323ff534b568d82593325722543613db875; native test=success
+    # mergeable_state=blocked; added 2026-12-22 for free-autonomy-harness/fah-core#386
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-core
+    base_ref: main
+    head_ref: feat/d4-progress-gate
+    pr: 386
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - publish/run.py
+      - scripts/common.py
+      - scripts/failures.py
+      - scripts/progress_check.py
+      - tests/test_common.py
+      - tests/test_flow.py
+      - tests/test_merge_robust.py
+      - tests/test_per_issue_failures.py
+      - tests/test_progress_check.py
+      - tests/test_publish_deps.py
+      - tests/test_publish_pr_hardening.py
+      - tests/test_publish_progress_gate.py
+      - tests/test_publish_stagnation.py
+      - tests/test_state_normalize.py
+      - tests/test_update_branch.py

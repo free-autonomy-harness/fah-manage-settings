@@ -614,6 +614,9 @@ class ManifestTest(unittest.TestCase):
         # policy wave 2026-12-22a: добавляет fah-work-95, core-389/390/391
         # и fah-manage-settings-155 (native test=in_progress на момент
         # добавления; merger перепроверяет live) + self-156 → ровно 237 enabled.
+        # policy wave 2026-12-22b: добавляет fah-verify-50,
+        # fah-manage-settings-157/158, fah-work-99, core-386 (verified head
+        # audit only; merger перепроверяет live) + self-<PR> → 242+1 enabled.
         self.assertEqual(
             {cid for cid, p in POLICIES.items() if p.enabled},
             {
@@ -923,12 +926,17 @@ class ManifestTest(unittest.TestCase):
                 "core-391",
                 "fah-manage-settings-155",
                 "fah-manage-settings-156",
+                "fah-verify-50",
+                "fah-manage-settings-157",
+                "fah-manage-settings-158",
+                "fah-work-99",
+                "core-386",
             },
         )
 
     def test_required_channels_and_frozen_policy_are_exact(self) -> None:
-        self.assertEqual(len(POLICIES), 511)
-        self.assertEqual(sum(1 for policy in POLICIES.values() if policy.enabled), 237)
+        self.assertEqual(len(POLICIES), 516)
+        self.assertEqual(sum(1 for policy in POLICIES.values() if policy.enabled), 242)
         self.assertEqual(
             set(POLICIES),
             {
@@ -1501,6 +1509,11 @@ class ManifestTest(unittest.TestCase):
                 "core-391",
                 "fah-manage-settings-155",
                 "fah-manage-settings-156",
+                "fah-verify-50",
+                "fah-manage-settings-157",
+                "fah-manage-settings-158",
+                "fah-work-99",
+                "core-386",
             },
         )
         # P4 cleanup: merged-enabled channels are audit records now.
