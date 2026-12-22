@@ -311,20 +311,12 @@ STAGE_PRODUCER = "producer"
 CONFIG_PATH = ROOT / "fah.config.yml"
 _TRUE_VALUES = frozenset({"1", "true", "yes", "on"})
 _FALSE_VALUES = frozenset({"0", "false", "no", "off"})
-# Допустимые conclusion'ы check run'а + startup_failure (conclusion workflow
-# run'а): список ретраится только по этим именим, мусор не принимается.
-_NATIVE_CONCLUSIONS = frozenset(
-    {
-        "action_required",
-        "cancelled",
-        "failure",
-        "neutral",
-        "skipped",
-        "stale",
-        "startup_failure",
-        "success",
-        "timed_out",
-    }
+# Матрица PR-M1: rerun разрешён ТОЛЬКО для этих conclusion'ов. failure и
+# success через env включить нельзя: failure детерминирован (нужен фикс), а
+# success не нуждается в повторе. Неизвестное/небезопасное значение
+# отбрасывается с warning, а не расширяет rerun.
+NATIVE_RERUNNABLE_CONCLUSIONS = frozenset(
+    {"cancelled", "timed_out", "startup_failure"}
 )
 
 # Default branch: единственный ref, с которого разрешён ручной
@@ -564,6 +556,12 @@ def _float_setting(
 def _conclusions_setting(
     source: Mapping[str, str], config: Mapping[str, Any]
 ) -> tuple[str, ...]:
+    """Rerun-список conclusion'ов: только безопасный набор из матрицы.
+
+    failure/success и прочие значения игнорируются с warning: rerun
+    детерминированного провала или успешного check'а запрещён независимо от
+    конфигурации. Пустой после фильтра список = дефолт.
+    """
     raw = _setting_raw(source, config, NATIVE_RETRYABLE_CONCLUSIONS_ENV)
     if raw is None:
         return DEFAULT_NATIVE_RETRYABLE_CONCLUSIONS
@@ -573,16 +571,18 @@ def _conclusions_setting(
             str(item).strip().lower() for item in items if str(item).strip()
         )
     )
-    unknown = [item for item in cleaned if item not in _NATIVE_CONCLUSIONS]
-    if not cleaned or unknown:
+    allowed = tuple(
+        item for item in cleaned if item in NATIVE_RERUNNABLE_CONCLUSIONS
+    )
+    rejected = [item for item in cleaned if item not in NATIVE_RERUNNABLE_CONCLUSIONS]
+    if rejected:
         _warn_setting(
             NATIVE_RETRYABLE_CONCLUSIONS_ENV,
             raw,
-            "CSV conclusion'ов: " + ", ".join(sorted(_NATIVE_CONCLUSIONS)),
-            ",".join(DEFAULT_NATIVE_RETRYABLE_CONCLUSIONS),
+            "только " + ", ".join(sorted(NATIVE_RERUNNABLE_CONCLUSIONS)),
+            ",".join(allowed or DEFAULT_NATIVE_RETRYABLE_CONCLUSIONS),
         )
-        return DEFAULT_NATIVE_RETRYABLE_CONCLUSIONS
-    return cleaned
+    return allowed or DEFAULT_NATIVE_RETRYABLE_CONCLUSIONS
 
 
 def _bool_setting(
@@ -712,6 +712,29 @@ def retry_delay_seconds(
     if explicit is not None:
         return explicit
     return retry.backoff_for(attempt)
+
+
+def is_rate_limit_error(error: BaseException) -> bool:
+    """403 -- это rate limit (а не «нет прав»), 429 -- всегда.
+
+    403 без признаков лимита остаётся прежним unreadable-skip: backoff
+    бессмысленен, если токену действительно не хватает прав. Признаки:
+    Retry-After (атрибут/заголовок, если клиент его отдал) или текст тела
+    про rate limit/abuse.
+    """
+    if getattr(error, "status", None) == 429:
+        return True
+    if getattr(error, "status", None) != 403:
+        return False
+    if retry_after_seconds(error) is not None:
+        return True
+    body = str(getattr(error, "body", "") or "").casefold()
+    return (
+        "rate limit" in body
+        or "secondary rate" in body
+        or "abuse" in body
+        or "retry-after" in body
+    )
 
 
 def log_retry_decision(
@@ -1361,10 +1384,18 @@ class DispatchRecord:
 
 
 def dispatch_stage(record: DispatchRecord) -> str:
-    """Стадия попытки merger'а -- четвёртый ключ счётчика повторов."""
+    """Стадия попытки merger'а -- четвёртый ключ счётчика повторов.
+
+    ``failure`` и ``cancelled`` расходуют dispatch-попытку одинаково: отмена
+    тоже потратила прогон, и не считать её значило бы разрешить бесконечный
+    цикл dispatch -> cancelled -> dispatch. При этом сама history-логика
+    (решение о повторе) смотрит только ``failure``: cancelled не создаёт
+    failure-барьер и не запирает SHA -- cap лишь ограничивает число попыток.
+    Прочие conclusion'ы (success без merge, skipped, ...) попыткой не считаются.
+    """
     if record.merged:
         return "merged"
-    if record.conclusion != "failure":
+    if record.conclusion not in ("failure", "cancelled"):
         return "conclusion:" + (record.conclusion or "unknown")
     if record.review_class in ("unavailable", "stale"):
         return STAGE_META_REVIEW
@@ -2774,6 +2805,16 @@ def evaluate_channel(
                         "; повтор после failure до meta-review "
                         f"(run {latest.run_id}, attempt {pre_attempts}/{cap})"
                     )
+                    log_retry_decision(
+                        channel_id=policy.channel_id,
+                        pr=policy.pr,
+                        head_sha=head_sha,
+                        stage=stage,
+                        attempt=attempt,
+                        cap=cap,
+                        retry_class=retry_class,
+                        action="retry",
+                    )
                 elif latest.error_class in ("infra", "retryable"):
                     merge_attempts = history.attempts(
                         channel_id=policy.channel_id,
@@ -2791,6 +2832,16 @@ def evaluate_channel(
                             "; повтор после merge failure "
                             f"error_class={latest.error_class} "
                             f"(attempt {merge_attempts}/{cap})"
+                        )
+                        log_retry_decision(
+                            channel_id=policy.channel_id,
+                            pr=policy.pr,
+                            head_sha=head_sha,
+                            stage=stage,
+                            attempt=attempt,
+                            cap=cap,
+                            retry_class=retry_class,
+                            action="retry",
                         )
                     else:
                         log_retry_decision(
@@ -3912,6 +3963,10 @@ def run_train(
                 protection_gh=protection_gh,
             )
         except GitHubError as exc:
+            if exc.status == 403 and is_rate_limit_error(exc):
+                # Rate-limit 403 -- не «repository недоступен»: один
+                # выдержанный backoff в evaluate_with_backoff, затем повтор.
+                raise
             if exc.status not in (403, 404):
                 raise
             reason = f"{channels[channel_id].repository}: HTTP {exc.status}"

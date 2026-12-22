@@ -1335,6 +1335,29 @@ class RetryPolicyConfigTest(unittest.TestCase):
         self.assertEqual(policy.backoff_for(4), mt.MAX_RETRY_BACKOFF_SECONDS)
         self.assertEqual(policy.backoff_for(50), mt.MAX_RETRY_BACKOFF_SECONDS)
 
+    def test_unsafe_conclusions_are_ignored_with_warning(self) -> None:
+        # failure/success через env не включаются: матрица разрешает rerun
+        # только для cancelled/timed_out/startup_failure.
+        stderr = io.StringIO()
+        with redirect_stderr(stderr):
+            policy = self.policy(
+                {
+                    mt.NATIVE_RETRYABLE_CONCLUSIONS_ENV: (
+                        "failure,success,cancelled"
+                    )
+                }
+            )
+        self.assertEqual(policy.native_retryable_conclusions, ("cancelled",))
+        self.assertIn("WARNING", stderr.getvalue())
+        with redirect_stderr(io.StringIO()):
+            only_unsafe = self.policy(
+                {mt.NATIVE_RETRYABLE_CONCLUSIONS_ENV: "failure"}
+            )
+        self.assertEqual(
+            only_unsafe.native_retryable_conclusions,
+            mt.DEFAULT_NATIVE_RETRYABLE_CONCLUSIONS,
+        )
+
     def test_retry_after_header_wins_over_exponential(self) -> None:
         policy = mt.RetryPolicy(retry_backoff_seconds=60)
         error = GitHubError(429, "rate limited")
@@ -4096,6 +4119,122 @@ class RetryMatrixTest(MergeTrainTestCase):
         self.assertIn("WARNING", stderr.getvalue())
         self.assertTrue(self.evaluate_tick(policy, retry=resolved).dispatch)
 
+    def test_audit_line_on_allowed_pre_review_retry(self) -> None:
+        policy = channel()
+        self.setup_channel(policy)
+        self.add_run(
+            910, HEAD_SHA, conclusion="failure", meta_review_dispatched=False
+        )
+        stderr = io.StringIO()
+        with redirect_stderr(stderr):
+            decision = self.evaluate_tick(policy)
+        self.assertTrue(decision.dispatch)
+        self.assertIn(
+            "stage=pre_review attempt=1 cap=2 class=pre_review action=retry",
+            stderr.getvalue(),
+        )
+
+    def test_audit_line_on_allowed_merge_failure_retry(self) -> None:
+        policy = channel()
+        self.setup_channel(policy)
+        self.add_run(910, HEAD_SHA, conclusion="failure", error_class="infra")
+        stderr = io.StringIO()
+        with redirect_stderr(stderr):
+            decision = self.evaluate_tick(policy)
+        self.assertTrue(decision.dispatch)
+        self.assertIn(
+            "stage=merge_failure attempt=1 cap=1 class=infra action=retry",
+            stderr.getvalue(),
+        )
+
+    def test_cancelled_merger_run_counts_as_attempt(self) -> None:
+        # Отмена тоже потратила прогон: она входит в merger-attempt счётчик,
+        # иначе цикл dispatch -> cancelled -> dispatch был бы бесконечным.
+        policy = channel()
+        self.setup_channel(policy, review_runs=[unavailable_run(101)])
+        for run_id in (910, 911):
+            self.add_run(
+                run_id,
+                HEAD_SHA,
+                conclusion="cancelled",
+                review_unavailable_run_id=run_id - 809,
+            )
+        decision = self.evaluate_tick(policy)
+        self.assertFalse(decision.dispatch)
+        self.assertIn("cap", decision.reason)
+
+    def test_cancelled_merger_run_does_not_block_retry(self) -> None:
+        # Но cancelled сам по себе не failure-барьер: повтор разрешён.
+        policy = channel()
+        self.setup_channel(policy)
+        self.add_run(910, HEAD_SHA, conclusion="cancelled")
+        self.assertTrue(self.evaluate_tick(policy).dispatch)
+
+    def test_rate_limit_403_backs_off_instead_of_unreadable(self) -> None:
+        # 403 с rate-limit -- retryable backoff, а не unreadable-skip.
+        policy = channel("aaa")
+        self.setup_channel(policy)
+        calls = {"n": 0}
+
+        def handler(path: str) -> dict:
+            query = parse_qs(urlparse(path).query)
+            name = (query.get("check_name") or [""])[0]
+            if name != "meta-review":
+                return {"check_runs": [native_run(name=name)]}
+            calls["n"] += 1
+            if calls["n"] == 1:
+                return {
+                    "check_runs": [
+                        review_run(status="in_progress", conclusion="")
+                    ]
+                }
+            if calls["n"] == 2:
+                raise GitHubError(403, "API rate limit exceeded", path)
+            return {"check_runs": [success_run()]}
+
+        self.reader.on_get(
+            f"/repos/{policy.repository}/commits/{HEAD_SHA}/check-runs", handler
+        )
+        manifest = self.write_manifest(policy)
+        clock = FakeClock()
+        with mock.patch.dict(
+            os.environ,
+            {
+                mt.RETRY_BUDGET_ENV: "600",
+                mt.RETRY_INTERVAL_ENV: "10",
+                mt.RETRY_BACKOFF_ENV: "60",
+            },
+        ):
+            code, stdout, stderr = self.run_cli(
+                self.base_argv(manifest) + ["--apply"],
+                clock=clock,
+                sleep=clock.sleep,
+            )
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual(clock.now, 80.0)
+        self.assertEqual(len(self.app.posts), 1)
+        self.assertIn("class=http_403", stderr)
+        self.assertEqual(json.loads(stdout)["unreadable"], {})
+
+    def test_plain_403_is_unreadable_skip(self) -> None:
+        # 403 без признаков лимита -- прежнее поведение: канал пропущен,
+        # train продолжает работу.
+        policy = channel("aaa")
+        self.setup_channel(policy)
+        self.reader.on_get(
+            f"/repos/{policy.repository}/commits/{HEAD_SHA}/check-runs",
+            lambda _path: (_ for _ in ()).throw(GitHubError(403, "Forbidden")),
+        )
+        manifest = self.write_manifest(policy)
+        code, stdout, stderr = self.run_cli(
+            self.base_argv(manifest) + ["--apply"]
+        )
+        self.assertEqual(code, 0, stderr)
+        self.assertIn("WARNING repository недоступен", stderr)
+        plan = json.loads(stdout)
+        self.assertIn(policy.channel_id, plan["unreadable"])
+        self.assertEqual(self.app.posts, [])
+
     def test_rate_limit_backs_off_with_fake_clock(self) -> None:
         # 429 во время self-retry: пауза = max(interval, экспонента), а не
         # немедленный повтор.
@@ -4226,6 +4365,23 @@ class NativeRerunTest(MergeTrainTestCase):
             )
         self.assertEqual(code, 0)
         # cancelled не входит в декларативный список -> rerun нет.
+        self.assertEqual(self.app.posts, [])
+
+    def test_failure_cannot_be_enabled_for_rerun_by_env(self) -> None:
+        policy = channel()
+        self.setup_channel(
+            policy, native_runs=[native_run(conclusion="failure")]
+        )
+        self.route_run_attempt(1)
+        manifest = self.write_manifest(policy)
+        with mock.patch.dict(
+            os.environ,
+            {mt.NATIVE_RETRYABLE_CONCLUSIONS_ENV: "failure"},
+        ):
+            code, _, _ = self.run_cli(
+                self.base_argv(manifest) + ["--apply"]
+            )
+        self.assertEqual(code, 0)
         self.assertEqual(self.app.posts, [])
 
 
