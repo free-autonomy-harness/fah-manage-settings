@@ -259,8 +259,24 @@ _RETRYABLE_MARKERS = (
     "head изменился",
 )
 # Токен-паттерны маскируются независимо от env: check-run summary может нести
-# секрет, которого нет в окружении этого процесса.
+# секрет, которого нет в окружении этого процесса.  Private-key block и JWT --
+# те же формы, которые core (common.py SECRET_VALUE_RES) и work
+# (FORBIDDEN_PATTERNS) отвергают целиком: без маскирования событие теряется.
 _MASK_PATTERNS = (
+    (
+        re.compile(
+            r"-----BEGIN [A-Z ]*PRIVATE KEY-----"
+            r".*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)",
+            re.DOTALL,
+        ),
+        "***",
+    ),
+    (
+        re.compile(
+            r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"
+        ),
+        "***",
+    ),
     (re.compile(r"github_pat_[A-Za-z0-9_]{20,}"), "***"),
     (re.compile(r"gh[pousr]_[A-Za-z0-9]{20,}"), "***"),
     (re.compile(r"sk-[A-Za-z0-9_-]{16,}"), "***"),
@@ -2178,12 +2194,15 @@ def build_review_fix_spec(
     *,
     prior_signals: int,
     secrets: list[str],
+    base_sha: str | None = None,
 ) -> dict[str, Any]:
     """Masked task-спека для следующего прогона на ветке PR (issue не нужен).
 
-    Содержит exact head, masked title/summary/points, ordinal и cap.  Текст
-    всегда проходит redaction и обрезается: artifact не должен нести ни
-    секретов, ни неограниченной простыни ревью.
+    Содержит exact head/base, masked title/summary/points, ordinal и cap.
+    ``base_sha`` -- реальный base PR: core подставляет head только при
+    отсутствии base, а work отвергает base==head, поэтому врать нельзя.
+    Текст всегда проходит redaction и обрезается: artifact не должен нести
+    ни секретов, ни неограниченной простыни ревью.
     """
     title, summary = _review_output_texts(review_run)
     masked_title = _truncate_review_text(
@@ -2194,7 +2213,7 @@ def build_review_fix_spec(
     )
     ordinal = max(0, int(prior_signals)) + 1
     capped = ordinal > REVIEW_FIX_MAX_SIGNALS
-    return {
+    spec = {
         "version": REVIEW_FIX_SPEC_VERSION,
         "kind": "review-fix-spec",
         "emitted": True,
@@ -2217,6 +2236,9 @@ def build_review_fix_spec(
         # ничего не запускает и ничего не мутирует.
         "action": "cap-reached" if capped else "spec-only",
     }
+    if isinstance(base_sha, str) and base_sha:
+        spec["base_sha"] = base_sha
+    return spec
 
 
 def maybe_emit_review_fix_spec(
@@ -2227,6 +2249,7 @@ def maybe_emit_review_fix_spec(
     result: dict[str, Any],
     *,
     reviewer_app_id: int,
+    base_sha: str | None = None,
 ) -> dict[str, Any] | None:
     """Best-effort: на reject собрать спеку; только чтения, ноль мутаций.
 
@@ -2253,6 +2276,7 @@ def maybe_emit_review_fix_spec(
             review_run,
             prior_signals=prior,
             secrets=secrets,
+            base_sha=base_sha,
         )
     except Exception as exc:  # noqa: BLE001 -- reject остаётся reject'ом
         result["review_fix_spec"] = {
@@ -2687,13 +2711,15 @@ def _review_fix_head_ref_valid(ref: Any) -> bool:
 
 
 def _review_fix_coords_valid(spec: dict[str, Any]) -> bool:
-    """repo/pr/head_sha/head_ref спеки проходят валидацию координат ядра.
+    """repo/pr/head_sha/head_ref/base_sha спеки проходят валидацию ядра.
 
     Core валидирует их до запуска work-контура; невалидные координаты =
     отклонённое событие и красный job, поэтому merger проверяет их сам
-    (сигнал при этом не отправляется).
+    (сигнал при этом не отправляется).  ``base_sha`` обязателен и не равен
+    head: work review_fix_run отвергает base==head как «нечего чинить».
     """
     head = spec.get("head_sha")
+    base = spec.get("base_sha")
     pr = spec.get("pr")
     return (
         _core_repo_valid(spec.get("repo"))
@@ -2703,6 +2729,9 @@ def _review_fix_coords_valid(spec: dict[str, Any]) -> bool:
         and isinstance(head, str)
         and CORE_REVIEW_FIX_SHA_RE.fullmatch(head) is not None
         and _review_fix_head_ref_valid(spec.get("head_ref"))
+        and isinstance(base, str)
+        and CORE_REVIEW_FIX_SHA_RE.fullmatch(base) is not None
+        and base != head
     )
 
 
@@ -3037,6 +3066,7 @@ def merge_manual_dev_pr(
                 cached_latest,
                 result,
                 reviewer_app_id=reviewer_app_id,
+                base_sha=base_sha,
             )
             raise _reject_error(cached_reason, result.get("review_fix_spec"))
 
@@ -3146,6 +3176,7 @@ def merge_manual_dev_pr(
             review_run,
             result,
             reviewer_app_id=reviewer_app_id,
+            base_sha=base_sha,
         )
         # Reject по содержанию несёт review-fix spec; таймаут, pending или
         # сбой workflow -- инфраструктурный сигнал, а не content reject.
@@ -3212,6 +3243,7 @@ def merge_manual_dev_pr(
             final_review,
             result,
             reviewer_app_id=reviewer_app_id,
+            base_sha=final_base_sha,
         )
         if _is_content_reject_run(final_review):
             raise _reject_error(

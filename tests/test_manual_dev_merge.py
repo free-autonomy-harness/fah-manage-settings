@@ -6980,6 +6980,41 @@ class ReviewTest(unittest.TestCase):
             result = merge(gh)
         self.assertNotIn(secret, json.dumps(result))
 
+    def test_review_fix_spec_masks_private_key_and_jwt(self) -> None:
+        private_key = (
+            "-----BEGIN RSA PRIVATE KEY-----\n"
+            "MIIEowIBAAKCAQEAsecretkeymaterial\n"
+            "-----END RSA PRIVATE KEY-----"
+        )
+        jwt = (
+            "eyJhbGciOiJIUzI1NiJ9."
+            "eyJzdWIiOiIxMjM0NTY3ODkwIn0."
+            "dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U"
+        )
+        run = reject_run(
+            output={
+                "title": "meta-review: reject",
+                "summary": f"Verdict: reject\n\n{private_key}\n- jwt {jwt}",
+            }
+        )
+        spec = mdm.build_review_fix_spec(
+            TEST_POLICY,
+            HEAD_SHA,
+            run,
+            prior_signals=0,
+            secrets=[],
+            base_sha="c" * 40,
+        )
+        self.assertEqual(spec["base_sha"], "c" * 40)
+        blob = json.dumps(spec)
+        self.assertNotIn("-----BEGIN", blob)
+        self.assertNotIn("eyJ", blob)
+        # Та же masked-форма остаётся валидной для dispatch-слоя.
+        payload = mdm._review_fix_dispatch_payload(spec)
+        payload_blob = json.dumps(payload)
+        self.assertNotIn("-----BEGIN", payload_blob)
+        self.assertNotIn("eyJ", payload_blob)
+
     def test_reject_is_not_retried_and_reason_names_check(self) -> None:
         gh = FakeGH(dispatched_reviews=[reject_run(id=301)])
         with self.assertRaises(mdm.ManualDevMergeError) as ctx:
@@ -8019,6 +8054,9 @@ class MainTest(unittest.TestCase):
         self.assertEqual(spec["pr"], policy.pr)
         self.assertEqual(spec["head_sha"], HEAD_SHA)
         self.assertEqual(spec["head_ref"], policy.head_ref)
+        # Реальный base PR, не head: work отвергает base==head.
+        self.assertEqual(spec["base_sha"], "c" * 40)
+        self.assertNotEqual(spec["base_sha"], spec["head_sha"])
 
     def test_main_skips_review_fix_dispatch_for_invalid_head_ref(self) -> None:
         # "feat/x." проходит REF_RE канала, но core отклоняет tail-'.' ветки:
@@ -8031,6 +8069,22 @@ class MainTest(unittest.TestCase):
             files=list(policy.allowed_paths or ()),
             native_runs=[native_run("test")],
             dispatched_reviews=[reject_run(id=301)],
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            rc, _data = self._run(gh, self._merge_argv(tmp, policy, "core-233"))
+        self.assertEqual(rc, 1)
+        self.assertEqual(gh.core_dispatches, [])
+
+    def test_main_skips_review_fix_dispatch_for_base_equal_head(self) -> None:
+        # work отвергает base_sha==head_sha: такой dispatch гарантированно
+        # потерялся бы, поэтому merger его не отправляет.
+        policy = _enabled_fixture(POLICIES["core-233"])
+        gh = FakeGH(
+            policy=policy,
+            files=list(policy.allowed_paths or ()),
+            native_runs=[native_run("test")],
+            dispatched_reviews=[reject_run(id=301)],
+            base_sha=HEAD_SHA,
         )
         with tempfile.TemporaryDirectory() as tmp:
             rc, _data = self._run(gh, self._merge_argv(tmp, policy, "core-233"))
