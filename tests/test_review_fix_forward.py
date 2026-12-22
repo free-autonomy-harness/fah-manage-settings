@@ -194,20 +194,13 @@ class ReviewFixForwardTest(unittest.TestCase):
         self.assertIsNone(gh.calls[0][1]["client_payload"]["review_run_id"])
 
     def test_capped_spec_is_not_forwarded(self) -> None:
-        # Реальная capped-форма maybe_emit_review_fix_spec: короткий record
-        # без title/summary/points/instruction.
+        # Реальная capped-форма maybe_emit_review_fix_spec
+        # (scripts/manual_dev_merge.py:2000-2006): ровно четыре ключа.
         spec = {
-            "version": 1,
-            "kind": "review-fix-spec",
             "emitted": False,
-            "repo": "free-autonomy-harness/fah-shell",
-            "pr": 52,
-            "head_sha": HEAD_SHA,
-            "head_ref": "fuzz13-adversarial",
-            "signal_ordinal": 3,
-            "cap": 2,
             "capped": True,
-            "action": "cap-reached",
+            "cap": 2,
+            "signal_ordinal": 3,
         }
         gh = RecordingGH()
         self.assertEqual(mdm.forward_failure_events(gh, {"review_fix_spec": spec}), [])
