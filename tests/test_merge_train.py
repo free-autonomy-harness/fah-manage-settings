@@ -2409,12 +2409,17 @@ class SkipTest(MergeTrainTestCase):
         self.assertFalse(decision.dispatch)
         self.assertIn("не найден", decision.reason)
 
-    def test_cached_reject_is_skipped(self) -> None:
+    def test_cached_reject_dispatches_merger_once(self) -> None:
+        # Reject не мержится, но merger -- единственный эмиттер review-fix:
+        # первый тик диспатчит его ровно один раз на exact SHA.
         policy = channel()
         self.setup_channel(policy, review_runs=[review_run()])
         decision = self.evaluate(policy)
-        self.assertFalse(decision.dispatch)
-        self.assertIn("cached meta-review reject", decision.reason)
+        self.assertTrue(decision.dispatch)
+        self.assertTrue(decision.review_fix)
+        self.assertEqual(decision.head_sha, HEAD_SHA)
+        self.assertEqual(decision.retry_class, "reject")
+        self.assertIn("reject", decision.reason)
 
     def test_unavailable_allows_one_retry_then_stops(self) -> None:
         # Cap считается по merger-попыткам (DispatchRecord), а не по
@@ -2598,6 +2603,174 @@ class IdempotencyTest(MergeTrainTestCase):
         self.add_run(903, OTHER_SHA, conclusion="failure", merged=False)
         decision = self.evaluate(policy, runs=self._runs_payload())
         self.assertTrue(decision.dispatch)
+
+
+# ------------------------------------- reject: один review-fix dispatch
+class RejectReviewFixDispatchTest(MergeTrainTestCase):
+    """Reject не мержится, но merger диспатчится ровно один раз на SHA.
+
+    Merger -- единственный эмиттер ``review-fix`` в fah-core; train делает
+    один dispatch на (channel, pr, exact SHA), дедуп -- по истории
+    DispatchRecord. Reject остаётся в отчёте (review_fix_ready), а не
+    выдаётся за готовый merge.
+    """
+
+    def setup_reject(self, policy: mdm.ChannelPolicy) -> None:
+        self.setup_channel(policy, review_runs=[review_run(run_id=103)])
+
+    def test_reject_dispatches_merger_with_review_fix_flag(self) -> None:
+        policy = channel()
+        self.setup_reject(policy)
+        decision = self.evaluate(policy)
+        self.assertEqual(decision.action, "dispatch_merger")
+        self.assertTrue(decision.dispatch)
+        self.assertTrue(decision.review_fix)
+        self.assertEqual(decision.head_sha, HEAD_SHA)
+        self.assertEqual(decision.retry_class, "reject")
+        self.assertIn("review-fix", decision.reason)
+
+    def test_apply_posts_one_merger_dispatch_for_reject(self) -> None:
+        policy = channel()
+        self.setup_reject(policy)
+        manifest = self.write_manifest(policy)
+        code, stdout, stderr = self.run_cli(
+            self.base_argv(manifest) + ["--apply"]
+        )
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual(len(self.app.posts), 1)
+        path, data = self.app.posts[0]
+        self.assertIn("manual-dev-merge.yml/dispatches", path)
+        self.assertEqual(data["inputs"]["channel_id"], policy.channel_id)
+        self.assertEqual(data["inputs"]["expected_head_sha"], HEAD_SHA)
+        plan = json.loads(stdout)
+        # Reject не маскируется под готовый merge, но остаётся в отчёте.
+        self.assertEqual(plan["ready"], [])
+        self.assertEqual(plan["review_fix_ready"], [policy.channel_id])
+        self.assertEqual(plan["selected"], [policy.channel_id])
+        self.assertTrue(plan["decisions"][0]["review_fix"])
+
+    def test_repeat_tick_same_sha_does_not_redispatch(self) -> None:
+        policy = channel()
+        self.setup_reject(policy)
+        self.add_run(
+            910, HEAD_SHA, conclusion="failure", review_class="reject"
+        )
+        decision = self.evaluate(policy, runs=self._runs_payload())
+        self.assertFalse(decision.dispatch)
+        self.assertIn("уже диспатчился", decision.reason)
+
+    def test_new_sha_dispatches_again(self) -> None:
+        policy = channel()
+        self.setup_reject(policy)
+        self.add_run(
+            910, HEAD_SHA, conclusion="failure", review_class="reject"
+        )
+        self.setup_channel(
+            policy,
+            sha=OTHER_SHA,
+            review_runs=[review_run(run_id=104, sha=OTHER_SHA)],
+        )
+        decision = self.evaluate(policy, runs=self._runs_payload())
+        self.assertTrue(decision.dispatch)
+        self.assertEqual(decision.head_sha, OTHER_SHA)
+
+    def test_unavailable_and_missing_review_do_not_trigger_review_fix(
+        self,
+    ) -> None:
+        # Не регресс: unavailable идёт прежним merger-путём (cap), а
+        # отсутствие meta-review -- обычный dispatch без review-fix.
+        policy = channel()
+        self.setup_channel(policy, review_runs=[unavailable_run(101)])
+        decision = self.evaluate(policy)
+        self.assertTrue(decision.dispatch)
+        self.assertFalse(decision.review_fix)
+
+        self.setup_channel(policy, review_runs=[])
+        decision = self.evaluate(policy)
+        self.assertTrue(decision.dispatch)
+        self.assertFalse(decision.review_fix)
+
+    def test_reject_respects_pause(self) -> None:
+        policy = channel()
+        self.setup_reject(policy)
+        decision = self.evaluate(policy, pause_value="true")
+        self.assertFalse(decision.dispatch)
+        self.assertIn("HARNESS_PAUSED", decision.reason)
+
+    def test_reject_respects_merger_attempt_cap(self) -> None:
+        policy = channel()
+        self.setup_reject(policy)
+        decision = self.evaluate(
+            policy, retry=mt.RetryPolicy(max_merger_attempts=0)
+        )
+        self.assertFalse(decision.dispatch)
+        self.assertIn("cap", decision.reason)
+
+    def test_reject_dispatch_respects_lane_concurrency(self) -> None:
+        policy = channel()
+        self.setup_reject(policy)
+        self.set_runs(
+            [
+                {
+                    "id": 55,
+                    "status": "in_progress",
+                    "conclusion": None,
+                    "display_title": (
+                        f"manual-dev-merge {policy.repository} "
+                        f"{policy.channel_id} {HEAD_SHA}"
+                    ),
+                }
+            ]
+        )
+        manifest = self.write_manifest(policy)
+        code, stdout, stderr = self.run_cli(
+            self.base_argv(manifest) + ["--apply"]
+        )
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual(self.app.posts, [])
+        plan = json.loads(stdout)
+        self.assertIn("заняты", plan["reason"])
+
+    def test_reject_dispatch_post_failure_is_not_success(self) -> None:
+        # Сбой POST не превращается в success: exit 2, плана нет. Запись в
+        # историю не появляется -- следующий тик снова диспатчит (retryable).
+        policy = channel()
+        self.setup_reject(policy)
+        manifest = self.write_manifest(policy)
+
+        def boom() -> None:
+            raise GitHubError(502, "Bad Gateway")
+
+        self.app.post_hook = boom
+        code, stdout, _ = self.run_cli(
+            self.base_argv(manifest) + ["--apply"]
+        )
+        self.assertEqual(code, 2)
+        self.assertEqual(stdout, "")
+        self.app.post_hook = None
+        code, _, stderr = self.run_cli(
+            self.base_argv(manifest) + ["--apply"]
+        )
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual(len(self.app.posts), 2)
+
+    def test_reject_retryable_merger_failure_retries_within_cap(self) -> None:
+        # Merger упал retryable до обработки reject: это обычный retry
+        # (не review-fix), ограниченный прежним cap'ом.
+        policy = channel()
+        self.setup_reject(policy)
+        self.add_run(
+            910, HEAD_SHA, conclusion="failure", error_class="retryable"
+        )
+        decision = self.evaluate(policy, runs=self._runs_payload())
+        self.assertTrue(decision.dispatch)
+        self.assertFalse(decision.review_fix)
+        self.assertEqual(decision.retry_class, "retryable")
+        self.add_run(
+            911, HEAD_SHA, conclusion="failure", error_class="retryable"
+        )
+        decision = self.evaluate(policy, runs=self._runs_payload())
+        self.assertFalse(decision.dispatch)
 
 
 # ------------------------------------ unavailable retry cap and recovery
@@ -2927,9 +3100,13 @@ class EventModeTest(MergeTrainTestCase):
 
     def test_event_mode_defaults_to_apply_when_trigger_sha_unknown(self) -> None:
         # Artifact недоступен: SHA не исключается, но cached reject/history
-        # остаются; train не падает и работает в apply.
+        # остаются; train не падает и работает в apply. История уже несёт
+        # reject-прогон merger'а -- повторного review-fix dispatch'а нет.
         policy = channel()
         self.setup_channel(policy, review_runs=[review_run()])
+        self.add_run(
+            905, HEAD_SHA, conclusion="failure", review_class="reject"
+        )
         manifest = self.write_manifest(policy)
         event_path = self.event(run_id=999)
         code, stdout, stderr = self.run_cli(
@@ -3316,14 +3493,20 @@ class ProducerTest(MergeTrainTestCase):
         )
 
     def test_cached_reject_blocks_producer(self) -> None:
+        # Reject приоритетнее producer'а: merger диспатчится только для
+        # review-fix, producer-прогон не запускается.
         policy = self.core_channel()
         self.setup_channel(policy, review_runs=[review_run()])
         self.set_protection(policy.repository, ["harness/verify"])
         self.set_statuses(policy.repository, HEAD_SHA, [])
         manifest = self.write_manifest(policy)
-        code, _, _ = self.run_cli(self.base_argv(manifest) + ["--apply"])
+        code, stdout, _ = self.run_cli(self.base_argv(manifest) + ["--apply"])
         self.assertEqual(code, 0)
-        self.assertEqual(self.app.posts, [])
+        self.assertEqual(len(self.app.posts), 1)
+        self.assertIn("manual-dev-merge.yml/dispatches", self.app.posts[0][0])
+        plan = json.loads(stdout)
+        self.assertEqual(plan["producer_ready"], [])
+        self.assertEqual(plan["review_fix_ready"], [policy.channel_id])
 
     def test_one_producer_dispatch_per_run(self) -> None:
         first = self.core_channel("core-318", pr=318)
@@ -4149,9 +4332,21 @@ class RetryMatrixTest(MergeTrainTestCase):
     def test_cached_reject_blocks_same_sha_and_new_sha_unblocks(self) -> None:
         policy = channel()
         self.setup_channel(policy, review_runs=[review_run(run_id=103)])
+        # Первый тик: один dispatch merger'а для review-fix на exact SHA.
+        first = self.evaluate_tick(policy)
+        self.assertTrue(first.dispatch)
+        self.assertTrue(first.review_fix)
+        # Merger отработал reject: тот же SHA больше не диспатчится.
+        self.add_run(
+            905, HEAD_SHA, conclusion="failure", review_class="reject"
+        )
         self.assertFalse(self.evaluate_tick(policy).dispatch)
-        # PR переехал на новый head: check run'ы старого SHA не читаются.
-        self.setup_channel(policy, sha=OTHER_SHA)
+        # PR переехал на новый head: reject нового SHA -- снова один dispatch.
+        self.setup_channel(
+            policy,
+            sha=OTHER_SHA,
+            review_runs=[review_run(run_id=104, sha=OTHER_SHA)],
+        )
         decision = self.evaluate_tick(policy)
         self.assertTrue(decision.dispatch)
         self.assertEqual(decision.head_sha, OTHER_SHA)
