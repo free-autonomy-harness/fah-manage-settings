@@ -29,12 +29,18 @@ env-переменные ``HARNESS_DECISION_BASE_URL``, ``HARNESS_DECISION_MODEL
 
 Ретраи: только ``429``/``5xx`` с ``Retry-After`` или backoff в пределах общего
 ``timeout``; прочие ``4xx`` не лечатся повтором.
+
+Политика хранения: клиент не отправляет провайдеру флаг сохранения (``store``
+не входит в контракт NVIDIA chat-completions), ответ валидируется и
+возвращается вызывающему; сам харнес решений не хранит. ``finish_reason:
+length`` -- явная ошибка: обрезанный JSON не принимается.
 """
 from __future__ import annotations
 
 import json
 import math
 import os
+import sys
 import time
 import urllib.error
 import urllib.request
@@ -59,7 +65,19 @@ BASE_URL_ENV = "HARNESS_DECISION_BASE_URL"
 MODEL_ENV = "HARNESS_DECISION_MODEL"
 TIMEOUT_ENV = "HARNESS_DECISION_TIMEOUT"
 
+# Старые SubQ-имена остаются deprecated-fallback'ом (новое имя приоритетнее),
+# чтобы операторский env не ломался молча; каждое имя предупреждает один раз.
+_DEPRECATED_ENV = {
+    "SUBQ_BASE_URL": BASE_URL_ENV,
+    "SUBQ_SNAP_MODEL": MODEL_ENV,
+    "SUBQ_SNAP_TIMEOUT": TIMEOUT_ENV,
+}
+_WARNED_ENV: set[str] = set()
+
 CHAT_COMPLETIONS_PATH = "chat/completions"
+# 8192 токенов хватает типичному батчу вопросов; при MAX_QUESTIONS ответ
+# может не поместиться, поэтому finish_reason=length -- явная ошибка, а не
+# молча обрезанный JSON.
 MAX_OUTPUT_TOKENS = 8192
 
 MAX_QUESTIONS = 256
@@ -186,6 +204,25 @@ def _alias_entry(alias: str) -> dict[str, Any]:
     return entry
 
 
+def _deprecated_env(name: str) -> str | None:
+    """Старое SUBQ_* env-значение с одноразовым warning; None, если пусто.
+
+    Новое ``HARNESS_DECISION_*`` имя всегда приоритетнее старого. Значение
+    возвращается только вызывающему и никогда не печатается.
+    """
+    raw = os.environ.get(name)
+    if raw is None or not str(raw).strip():
+        return None
+    replacement = _DEPRECATED_ENV[name]
+    if name not in _WARNED_ENV:
+        _WARNED_ENV.add(name)
+        print(
+            f"decision_model: {name} is deprecated; use {replacement}",
+            file=sys.stderr,
+        )
+    return str(raw)
+
+
 def resolve_config(alias: str = DEFAULT_ALIAS) -> dict[str, Any]:
     """Несекретная конфигурация alias'а: config-файл, затем env, затем дефолты.
 
@@ -200,7 +237,10 @@ def resolve_config(alias: str = DEFAULT_ALIAS) -> dict[str, Any]:
             f"(decision client speaks {DEFAULT_PROVIDER!r} chat-completions)"
         )
     base_url = str(
-        entry.get("base_url") or os.environ.get(BASE_URL_ENV) or DEFAULT_BASE_URL
+        entry.get("base_url")
+        or os.environ.get(BASE_URL_ENV)
+        or _deprecated_env("SUBQ_BASE_URL")
+        or DEFAULT_BASE_URL
     ).strip().rstrip("/")
     if not base_url.startswith(("http://", "https://")):
         raise DecisionModelError(f"models.{alias}: base_url must be an http(s) URL")
@@ -208,13 +248,17 @@ def resolve_config(alias: str = DEFAULT_ALIAS) -> dict[str, Any]:
     if not key_env:
         raise DecisionModelError(f"models.{alias}: key_env must name an env variable")
     model = str(
-        entry.get("model") or os.environ.get(MODEL_ENV) or DEFAULT_MODEL
+        entry.get("model")
+        or os.environ.get(MODEL_ENV)
+        or _deprecated_env("SUBQ_SNAP_MODEL")
+        or DEFAULT_MODEL
     ).strip()
     if not model:
         raise DecisionModelError(f"models.{alias}: model must not be empty")
     raw_timeout = (
         entry.get("timeout")
         or os.environ.get(TIMEOUT_ENV)
+        or _deprecated_env("SUBQ_SNAP_TIMEOUT")
         or DEFAULT_TIMEOUT
     )
     timeout = _number(raw_timeout)
@@ -472,7 +516,11 @@ def _request_body(
     state: Any,
     questions: list[dict[str, Any]],
 ) -> dict[str, Any]:
-    """OpenAI-совместимое тело chat-completions с state и вопросами."""
+    """OpenAI-совместимое тело chat-completions с state и вопросами.
+
+    ``store`` не отправляется: NVIDIA chat-completions не определяет этот
+    флаг, а харнес не просит провайдера хранить решения.
+    """
     user_content = json.dumps(
         {"state": state, "questions": questions},
         ensure_ascii=False,
@@ -509,6 +557,11 @@ def _message_content(data: dict[str, Any]) -> str:
     if not isinstance(choices, list) or not choices:
         raise DecisionModelError("decision API returned no choices")
     first = choices[0]
+    if isinstance(first, dict) and first.get("finish_reason") == "length":
+        raise DecisionModelError(
+            "decision answer was truncated (finish_reason=length); "
+            "reduce the number of questions per request"
+        )
     message = first.get("message") if isinstance(first, dict) else None
     content = message.get("content") if isinstance(message, dict) else None
     if not isinstance(content, str) or not content.strip():

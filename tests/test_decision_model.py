@@ -25,6 +25,9 @@ ENV_NAMES = (
     "HARNESS_DECISION_BASE_URL",
     "HARNESS_DECISION_MODEL",
     "HARNESS_DECISION_TIMEOUT",
+    "SUBQ_BASE_URL",
+    "SUBQ_SNAP_MODEL",
+    "SUBQ_SNAP_TIMEOUT",
     "FAH_TEST_KEY",
 )
 NO_CONFIG = Path(tempfile.gettempdir()) / "fah-no-such-config.yml"
@@ -310,6 +313,32 @@ class ConfigTest(DecisionTestCase):
         self.assertEqual(config["key_env"], "NVIDIA_API_KEY")
         self.assertEqual(config["queue"], "")
 
+    def test_deprecated_subq_env_falls_back_with_warning(self) -> None:
+        decision_model._WARNED_ENV.clear()
+        os.environ["SUBQ_BASE_URL"] = "https://legacy.test/v1"
+        os.environ["SUBQ_SNAP_MODEL"] = "legacy-model"
+        os.environ["SUBQ_SNAP_TIMEOUT"] = "7"
+        stderr = io.StringIO()
+        with mock.patch("sys.stderr", stderr):
+            config = decision_model.resolve_config()
+        self.assertEqual(config["base_url"], "https://legacy.test/v1")
+        self.assertEqual(config["model"], "legacy-model")
+        self.assertEqual(config["timeout"], 7.0)
+        text = stderr.getvalue()
+        self.assertIn("SUBQ_SNAP_MODEL is deprecated", text)
+        self.assertIn("HARNESS_DECISION_MODEL", text)
+        self.assertNotIn("legacy-model", text)
+
+    def test_new_env_wins_over_deprecated(self) -> None:
+        decision_model._WARNED_ENV.clear()
+        os.environ["SUBQ_SNAP_MODEL"] = "legacy-model"
+        os.environ["HARNESS_DECISION_MODEL"] = "new-model"
+        stderr = io.StringIO()
+        with mock.patch("sys.stderr", stderr):
+            config = decision_model.resolve_config()
+        self.assertEqual(config["model"], "new-model")
+        self.assertNotIn("deprecated", stderr.getvalue())
+
 
 class FailClosedTest(DecisionTestCase):
     def test_missing_key_fails_before_http(self) -> None:
@@ -368,6 +397,42 @@ class FailClosedTest(DecisionTestCase):
     def test_empty_body(self) -> None:
         self.urlopen(_raw_response(b""))
         with self.assertRaisesRegex(DecisionModelError, "empty body"):
+            decide("s", [_noul_question()])
+
+    def test_chat_envelope_without_choices(self) -> None:
+        self.urlopen(_raw_response(json.dumps({"choices": []}).encode()))
+        with self.assertRaisesRegex(DecisionModelError, "no choices"):
+            decide("s", [_noul_question()])
+
+    def test_chat_envelope_empty_content(self) -> None:
+        body = {"choices": [{"message": {"content": "   "}}]}
+        self.urlopen(_raw_response(json.dumps(body).encode()))
+        with self.assertRaisesRegex(DecisionModelError, "empty answer"):
+            decide("s", [_noul_question()])
+
+    def test_chat_envelope_non_object_json(self) -> None:
+        body = {"choices": [{"message": {"content": "[1, 2]"}}]}
+        self.urlopen(_raw_response(json.dumps(body).encode()))
+        with self.assertRaisesRegex(DecisionModelError, "JSON object"):
+            decide("s", [_noul_question()])
+
+    def test_chat_envelope_invalid_json(self) -> None:
+        body = {"choices": [{"message": {"content": "not json"}}]}
+        self.urlopen(_raw_response(json.dumps(body).encode()))
+        with self.assertRaisesRegex(DecisionModelError, "not valid JSON"):
+            decide("s", [_noul_question()])
+
+    def test_truncated_answer_fails_closed(self) -> None:
+        body = {
+            "choices": [
+                {
+                    "finish_reason": "length",
+                    "message": {"content": '{"answers": {}}'},
+                }
+            ]
+        }
+        self.urlopen(_raw_response(json.dumps(body).encode()))
+        with self.assertRaisesRegex(DecisionModelError, "truncated"):
             decide("s", [_noul_question()])
 
     def test_response_without_answers(self) -> None:

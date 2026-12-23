@@ -3,7 +3,7 @@
 
 Merge-train последовательный: за прогон он будит ровно один merger, поэтому
 порядок обхода готовых каналов решает, что смержится раньше. Детерминированный
-порядок (channel_id) остаётся fallback'ом; Nemotron decision даёт мнение о приоритете,
+порядок (channel_id) остаётся fallback'ом; decision-слой даёт мнение о приоритете,
 а пороги и действия остаются за кодом.
 
 Контракт::
@@ -31,10 +31,14 @@ Merge-train последовательный: за прогон он будит 
 порядок -- ``sort(-E, channel_id)``. Margin -- разрыв E между первым и вторым
 кандидатом: слишком близкие оценки не дают права менять порядок.
 
-Клиент Snap загружается лениво из core-checkout (``HARNESS_CORE_SCRIPTS``
-или ``core-checkout/scripts``); без него модуль работает в no-op режиме
-(``None``). Kill-switch: ``HARNESS_SNAP_DECISIONS=0``. Таймаут:
-``SNAP_PRIORITY_TIMEOUT`` в секундах (default 15).
+Клиент decision-слоя загружается лениво из core-checkout
+(``HARNESS_CORE_SCRIPTS`` или ``core-checkout/scripts``); модель и протокол
+задаёт конфиг ЭТОГО клиента, а не ``HARNESS_DECISION_*`` manage-settings.
+После перехода fah-core на Nemotron это Nemotron; пока core отдаёт legacy
+SubQ-клиент, приоритизация честно отключается (warning в stderr, ``None``),
+и merge-train сохраняет детерминированный порядок. Kill-switch:
+``HARNESS_SNAP_DECISIONS=0``. Таймаут: ``SNAP_PRIORITY_TIMEOUT`` в секундах
+(default 15).
 """
 from __future__ import annotations
 
@@ -42,6 +46,7 @@ import importlib.util
 import json
 import math
 import os
+import sys
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
@@ -151,10 +156,32 @@ def _load_decision_model() -> Any | None:
     return None
 
 
+_LEGACY_WARNED = False
+
+
+def _warn_legacy_client() -> None:
+    """Один раз сказать в stderr, что core-клиент ещё не Nemotron."""
+    global _LEGACY_WARNED
+    if _LEGACY_WARNED:
+        return
+    _LEGACY_WARNED = True
+    print(
+        "snap_priority: core-checkout decision_model is not the Nemotron "
+        "client; Snap priority disabled (HARNESS_DECISION_* applies only to "
+        "the local client)",
+        file=sys.stderr,
+    )
+
+
 def _snap_decide() -> DecideFn | None:
     """decide_fn поверх decision_model.decide с таймаутом priority-слоя."""
     module = _load_decision_model()
     if module is None:
+        return None
+    if getattr(module, "DEFAULT_PROVIDER", "") != "nvidia":
+        # Legacy SubQ-клиент в core-checkout: не выдаём его за Nemotron и не
+        # трогаем чужие SUBQ_* env -- честный no-op до перехода core.
+        _warn_legacy_client()
         return None
     timeout = _timeout()
 
@@ -319,7 +346,7 @@ def rank_ready(
 
     ``state`` -- policy-метаданные каналов (см. STATE_FIELDS), ``candidate_ids``
     -- готовые каналы. ``decide_fn(state, questions)`` подменяется в тестах;
-    без него используется ленивый клиент Snap из core-checkout.
+    без него используется ленивый decision-клиент из core-checkout.
 
     ``expected_out`` -- необязательный audit-словарь: при валидном ответе Snap
     заполняется ``{channel_id: E}`` (ожидаемая оценка), не влияя на контракт

@@ -18,9 +18,11 @@
 # Inventory и число слотов считает scripts/key_inventory.py. При пустом
 # наборе ключей сохраняется прежний коридор HARNESS_KEY_SLOTS.
 #
-# models.<alias> описывает decision-модель Nemotron (NVIDIA, тот же клиент,
-# что в fah-core): key_env -- ИМЯ env-переменной с ключом (сам ключ сюда не
-# попадает). Значений секретов здесь нет и быть не может.
+# models.<alias> описывает decision-модель Nemotron (NVIDIA): key_env --
+# ИМЯ env-переменной с ключом (сам ключ сюда не попадает). Значений секретов
+# здесь нет и быть не может. Env-override: HARNESS_DECISION_BASE_URL,
+# HARNESS_DECISION_MODEL, HARNESS_DECISION_TIMEOUT (старые SUBQ_* имена --
+# deprecated-fallback с warning).
 
 version: 1
 
