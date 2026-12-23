@@ -10265,3 +10265,19 @@ channels:
       - fah.config.yml
       - scripts/key_inventory.py
       - tests/test_harness_key_inventory.py
+
+  fah-manage-settings-226:
+    # Verified head 3e8f048d553213f6bf089ee97a26872a86653af6; native test=success
+    # mergeable_state=clean; added 2026-12-23 for free-autonomy-harness/fah-manage-settings#226
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-manage-settings
+    base_ref: main
+    head_ref: feat/snap-decision-wiring
+    pr: 226
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - scripts/merge_train.py
+      - tests/test_merge_train.py
