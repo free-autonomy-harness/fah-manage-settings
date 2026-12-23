@@ -40,6 +40,10 @@ import yaml
 FILENAME = "fah.config.yml"
 LEGACY_SLOTS_ENV = "HARNESS_KEY_SLOTS"
 DEFAULT_CORRIDOR = 1
+# Разрешённые top-level ключи конфига: providers читает этот inventory,
+# models.<alias> -- decision-клиент (Snap), merge -- retry-policy merge-train,
+# version -- схема файла. Неизвестный ключ по-прежнему fail-closed.
+_ALLOWED_TOP_LEVEL = frozenset({"merge", "version", "providers", "models"})
 
 _DIGITS_RE = re.compile(r"^[0-9]+$")
 _NAME_RE = re.compile(r"^[A-Z][A-Z0-9_]*$")
@@ -109,11 +113,13 @@ def load_providers(path: str | Path = FILENAME) -> tuple[Provider, ...]:
         data = {}
     if not isinstance(data, dict):
         raise KeyInventoryError(f"{config_path}: top-level must be a mapping")
-    unknown = sorted(set(data) - {"merge", "version", "providers"})
+    # models.<alias> -- decision-модели (например Snap); inventory их не
+    # читает, но и не должен считать весь конфиг невалидным из-за них.
+    unknown = sorted(set(data) - _ALLOWED_TOP_LEVEL)
     if unknown:
         raise KeyInventoryError(
             f"{config_path}: unknown top-level key {unknown[0]!r} "
-            "(allowed: merge, providers, version)"
+            f"(allowed: {', '.join(sorted(_ALLOWED_TOP_LEVEL))})"
         )
     if "version" in data and data["version"] not in (1, "1"):
         raise KeyInventoryError(f"{config_path}: version must be 1")
