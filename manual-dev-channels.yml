@@ -10262,3 +10262,19 @@ channels:
       - fah.config.yml
       - scripts/key_inventory.py
       - tests/test_harness_key_inventory.py
+
+  fah-manage-settings-227:
+    # Verified head 086102881079a27db1079862aa2b55e746ffedf3; native test=missing
+    # mergeable_state=unknown; added 2026-12-23 for free-autonomy-harness/fah-manage-settings#227
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-manage-settings
+    base_ref: main
+    head_ref: auto/channel/fah-manage-settings-225-eb8ff41a7601
+    pr: 227
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - manual-dev-channels.yml
+      - tests/test_manual_dev_merge.py
