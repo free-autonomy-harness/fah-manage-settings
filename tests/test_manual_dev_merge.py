@@ -186,6 +186,7 @@ class FakeGH:
         merge_response: dict | None = None,
         pr_list: list[dict] | None = None,
         pull_states: dict[int, dict] | None = None,
+        core_dispatch_error: BaseException | None = None,
     ) -> None:
         self.policy = policy or TEST_POLICY
         self.head_sha = head_sha
@@ -254,6 +255,8 @@ class FakeGH:
         # учитывается отдельно -- прежние проверки «ничего не диспатчилось в
         # verify/PR» сохраняют смысл, а форвард проверяется явно.
         self.core_dispatches: list[tuple[str, dict]] = []
+        # Сбой отправки в fah-core (например 422): проверяет retryable-маркер.
+        self.core_dispatch_error = core_dispatch_error
         self.deletes: list[str] = []
         self.patches: list[tuple[str, dict]] = []
         self.labels: list[tuple[str, dict]] = []
@@ -434,6 +437,8 @@ class FakeGH:
         payload = data or {}
         if path.endswith("/dispatches"):
             if path.startswith(f"/repos/{mdm.CORE_REPO}/dispatches"):
+                if self.core_dispatch_error is not None:
+                    raise self.core_dispatch_error
                 self.core_dispatches.append((path, payload))
             else:
                 self.dispatches.append((path, payload))
@@ -8059,6 +8064,34 @@ class MainTest(unittest.TestCase):
         # Реальный base PR, не head: work отвергает base==head.
         self.assertEqual(spec["base_sha"], "c" * 40)
         self.assertNotEqual(spec["base_sha"], spec["head_sha"])
+        # Успешная доставка не оставляет retryable-маркера.
+        self.assertNotIn("forward_error", data or {})
+        self.assertNotIn("error_class", data or {})
+
+    def test_main_forward_review_fix_failure_marks_result_retryable(self) -> None:
+        # 422 от repository_dispatch не должен молча терять review-fix:
+        # artifact несёт retryable-маркер, по которому train повторит merger.
+        policy = _enabled_fixture(POLICIES["core-233"])
+        gh = FakeGH(
+            policy=policy,
+            files=list(policy.allowed_paths or ()),
+            native_runs=[native_run("test")],
+            dispatched_reviews=[reject_run(id=301)],
+            core_dispatch_error=GitHubError(422, "Unprocessable Entity"),
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            rc, data = self._run(gh, self._merge_argv(tmp, policy, "core-233"))
+        self.assertEqual(rc, 1)
+        self.assertFalse(data and data["merged"])
+        self.assertEqual(gh.core_dispatches, [])
+        self.assertIsNotNone(data)
+        self.assertEqual(data["error_class"], "retryable")
+        forward = data["forward_error"]
+        self.assertEqual(forward["error_class"], "retryable")
+        self.assertEqual(forward["events"], ["review-fix"])
+        # Только класс и имена событий: payload и секреты в artifact не пишем.
+        self.assertEqual(set(forward), {"error_class", "events"})
+        self.assertNotIn("client_payload", json.dumps(forward))
 
     def test_main_skips_review_fix_dispatch_for_invalid_head_ref(self) -> None:
         # "feat/x." проходит REF_RE канала, но core отклоняет tail-'.' ветки:
@@ -8155,6 +8188,24 @@ class MainTest(unittest.TestCase):
         self.assertIsNone((data or {}).get("review_fix_spec"))
         self.assertEqual(len(gh.core_dispatches), 1)
         self.assertEqual(gh.core_dispatches[0][1]["event_type"], "merge-failure")
+        self.assertNotIn("forward_error", data or {})
+
+    def test_main_forward_merge_failure_failure_marks_result_retryable(self) -> None:
+        policy = _enabled_fixture(POLICIES["core-233"])
+        gh = FakeGH(
+            policy=policy,
+            files=list(policy.allowed_paths or ()),
+            native_runs=[native_run("test")],
+            dispatched_reviews=[stale_run(id=401), stale_run(id=402)],
+            core_dispatch_error=GitHubError(502, "Bad Gateway"),
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            rc, data = self._run(gh, self._merge_argv(tmp, policy, "core-233"))
+        self.assertEqual(rc, 1)
+        self.assertEqual(gh.core_dispatches, [])
+        self.assertIsNotNone(data)
+        self.assertEqual(data["error_class"], "retryable")
+        self.assertEqual(data["forward_error"]["events"], ["merge-failure"])
 
     def test_main_requires_token(self) -> None:
         rc, _data = self._run(
