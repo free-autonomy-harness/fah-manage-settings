@@ -10314,3 +10314,18 @@ channels:
       - architecture/architecture.md
       - guides/agent-guide-core.md
       - operations/operations.md
+
+  fah-docs-51:
+    # Verified head 0eeb188781eab762ec83a87fe6fcb8ff52e6e498; native docs=success
+    # mergeable_state=clean; added 2026-12-23 for free-autonomy-harness/fah-docs#51
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-docs
+    base_ref: main
+    head_ref: docs/agent-guide-work-live-2
+    pr: 51
+    native_checks: [docs]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - guides/agent-guide-work.md
