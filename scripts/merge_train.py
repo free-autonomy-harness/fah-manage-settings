@@ -157,6 +157,13 @@ Snap-приоритизация порядка готовых каналов: de
 ``HARNESS_SNAP_DECISIONS=0`` -- остаётся детерминированный порядок channel_id;
 план всегда несёт audit ``snap`` (used/reason/order/expected).
 
+Snap-классификация producer-сбоя: когда маркеры commit status'а не дают ни
+retryable-, ни owner-класса, Snap (``models.snap`` из ``fah.config.yml``)
+может уточнить класс как ВХОД в retry-политику. Его ответ виден в audit
+``decisions[].producer.snap`` (used/reason/model/class/confidence) и в stderr.
+Firm-маркеры Snap не переопределяет, owner-класс не становится retryable,
+merge Snap не разрешает; недоступность/мусор -- прежний fail-closed unknown.
+
 Два клиента (least privilege, App установки не хватает на reads):
 
 * ``gh`` -- App-токен ``MANAGE_APP_ID``: ТОЛЬКО POST dispatch'ей. App имеет
@@ -184,6 +191,7 @@ import base64
 import binascii
 import io
 import json
+import math
 import os
 import re
 import sys
@@ -1968,6 +1976,9 @@ class ProducerState:
     # и класс последнего сбоя (retryable/owner/unknown).
     attempts: int = 0
     failure_class: str = ""
+    # Snap-audit классификации (used/reason/model/class/confidence): только
+    # наблюдаемость, решение принимает retry-политика по failure_class.
+    snap: dict[str, Any] = field(default_factory=dict)
 
 
 def status_history(
@@ -2054,13 +2065,56 @@ _PRODUCER_OWNER_MARKERS = (
     "invalid",
 )
 
+# Snap -- decision-слой для НЕОДНОЗНАЧНОГО producer-сбоя, а не замена
+# маркерам. Детерминированная классификация по тексту статуса авторитетна:
+# Snap спрашивается только при "unknown" и его класс -- вход в retry-политику
+# (cap'ы, lane и дедуп остаются в коде). Owner-класс Snap не может сделать
+# retryable, а merge Snap не разрешает вовсе: dispatch producer'а лишь
+# повторяет trusted producer, все merge-гейты остаются в merger'е.
+PRODUCER_SNAP_CLASSES = ("retryable", "owner", "unknown")
+PRODUCER_SNAP_MIN_CONFIDENCE = 0.4
+PRODUCER_SNAP_TIMEOUT = 15.0
+PRODUCER_SNAP_TEXT_LIMIT = 1000
+# Имена env, значения которых не должны попасть ни в Snap-state, ни в audit.
+_SECRET_NAME_MARKERS = ("KEY", "TOKEN", "SECRET", "PASSWORD", "CREDENTIAL")
 
-def producer_failure_class(items: Mapping[str, dict[str, Any]]) -> str:
-    """Класс последнего producer-сбоя: retryable | owner | unknown.
+ProducerDecideFn = Callable[[dict[str, Any], list[dict[str, Any]]], Any]
 
-    Повтор разрешён только для retryable ([infra]/timeout/429); owner и
-    неизвестный текст не ретраятся (fail-closed).
+
+def _mask_env_secrets(text: str) -> str:
+    """Вырезать значения env-переменных с секретными именами.
+
+    Имена (``SUBQ_API_KEY``, ``GH_TOKEN``...) не секретны и остаются; сами
+    значения заменяются на ``***``. Это defense-in-depth: ни Snap-state, ни
+    audit/лог не должны нести секрет, даже если он попал в текст ошибки.
     """
+    out = str(text)
+    for name, value in list(os.environ.items()):
+        if not value or len(value) < 4:
+            continue
+        if any(marker in name.upper() for marker in _SECRET_NAME_MARKERS):
+            out = out.replace(value, "***")
+    return out
+
+
+def _producer_failure_text(items: Mapping[str, dict[str, Any]]) -> str:
+    """Безопасный текст статусов для Snap: context/state/description.
+
+    ``target_url`` и прочие поля не передаются; значения env-секретов
+    маскируются, длина ограничена. Пустой текст -- валидный state.
+    """
+    parts = []
+    for context, item in sorted(items.items()):
+        state = str(item.get("state") or "")
+        description = str(item.get("description") or "")
+        parts.append(f"{context} {state} {description}".strip())
+    return _mask_env_secrets(" | ".join(parts))[:PRODUCER_SNAP_TEXT_LIMIT]
+
+
+def _producer_failure_class_markers(
+    items: Mapping[str, dict[str, Any]]
+) -> str:
+    """Детерминированный класс по маркерам: retryable | owner | unknown."""
     text = " ".join(
         f"{item.get('state') or ''} {item.get('description') or ''}"
         for item in items.values()
@@ -2070,6 +2124,195 @@ def producer_failure_class(items: Mapping[str, dict[str, Any]]) -> str:
     if any(marker in text for marker in _PRODUCER_OWNER_MARKERS):
         return "owner"
     return "unknown"
+
+
+def _snap_model_name() -> str:
+    """Имя модели Snap из ``models.snap`` конфига; "" если не читается.
+
+    Никакого хардкода имени модели: единственный источник -- декларативный
+    конфиг (``fah.config.yml`` ``models.snap.model``), который читает
+    ``decision_model.resolve_config``.
+    """
+    try:
+        import decision_model
+
+        return str(decision_model.resolve_config().get("model") or "")
+    except Exception:  # noqa: BLE001 - нет конфига = audit без имени модели
+        return ""
+
+
+def _default_decide() -> ProducerDecideFn | None:
+    """Ленивый ``decide()`` из decision_model; None, если клиент недоступен."""
+    try:
+        import decision_model
+    except Exception:  # noqa: BLE001 - нет клиента = deterministic fallback
+        return None
+
+    def decide(
+        state: dict[str, Any], questions: list[dict[str, Any]]
+    ) -> Any:
+        return decision_model.decide(
+            state, questions, timeout=PRODUCER_SNAP_TIMEOUT
+        )
+
+    return decide
+
+
+def _producer_class_question() -> list[dict[str, Any]]:
+    return [
+        {
+            "name": "producer_failure_class",
+            "type": "choice",
+            "instructions": (
+                "Trusted producer (harness/verify, external/verify) оставил "
+                "commit status failure на PR merge-контуре; текст статуса в "
+                "state. Классифицируй причину: retryable = прогон безопасно "
+                "повторить (таймаут, 429/5xx, сеть); owner = нужно действие "
+                "владельца (права/токен, конфигурация, политика); unknown = "
+                "по тексту причину определить нельзя."
+            ),
+            "criteria": list(PRODUCER_SNAP_CLASSES),
+        }
+    ]
+
+
+def _snap_producer_failure_class(
+    items: Mapping[str, dict[str, Any]],
+    *,
+    decide_fn: ProducerDecideFn | None = None,
+    audit: dict[str, Any] | None = None,
+) -> str | None:
+    """Snap-класс producer-сбоя или None (недоступен/мусор/низкая confidence).
+
+    Snap получает только маскированный текст статусов. Ответ принимается,
+    лишь когда он объявленного класса и confidence не ниже порога; любой
+    другой исход -- None, и вызывающий остаётся на детерминированном классе
+    (fail-closed). Audit (без секретов): used/reason/model/class/confidence.
+    """
+    result: dict[str, Any] = {
+        "used": False,
+        "reason": "",
+        "model": "",
+        "class": "",
+        "confidence": None,
+    }
+    try:
+        if snap_kill_switch():
+            result["reason"] = f"kill-switch {snap_priority.KILL_SWITCH_ENV}=0"
+            return None
+        decide = decide_fn if decide_fn is not None else _default_decide()
+        if decide is None:
+            result["reason"] = (
+                "Snap-клиент недоступен (decision_model не загружен)"
+            )
+            return None
+        result["model"] = _snap_model_name()
+        state = {"status_text": _producer_failure_text(items)}
+        answers = decide(state, _producer_class_question())
+        if not isinstance(answers, Mapping):
+            result["reason"] = "Snap вернул не объект answers"
+            return None
+        answer = answers.get("producer_failure_class")
+        if not isinstance(answer, Mapping):
+            result["reason"] = (
+                "Snap не вернул ответ producer_failure_class"
+            )
+            return None
+        if answer.get("type") != "choice":
+            result["reason"] = (
+                f"Snap answer type {str(answer.get('type'))[:40]!r}, "
+                "ожидался choice"
+            )
+            return None
+        choice = answer.get("choice")
+        if choice not in PRODUCER_SNAP_CLASSES:
+            result["reason"] = (
+                f"Snap вернул неизвестный класс {str(choice)[:40]!r}"
+            )
+            return None
+        confidence = answer.get("confidence")
+        if isinstance(confidence, bool) or not isinstance(
+            confidence, (int, float)
+        ):
+            result["reason"] = "Snap confidence не число"
+            return None
+        confidence = float(confidence)
+        if not math.isfinite(confidence) or not 0.0 <= confidence <= 1.0:
+            result["reason"] = "Snap confidence вне диапазона 0..1"
+            return None
+        if confidence < PRODUCER_SNAP_MIN_CONFIDENCE:
+            result["reason"] = (
+                f"Snap confidence {confidence:.2f} < порога "
+                f"{PRODUCER_SNAP_MIN_CONFIDENCE:.2f}"
+            )
+            return None
+        result.update(
+            used=True,
+            reason="Snap классифицировал producer-сбой",
+            **{"class": str(choice)},
+            confidence=confidence,
+        )
+        return str(choice)
+    except Exception as exc:  # noqa: BLE001 - Snap не имеет права ронять train
+        result["reason"] = _mask_env_secrets(
+            f"Snap error {type(exc).__name__}: {str(exc)[:200]}"
+        )
+        return None
+    finally:
+        if result["used"]:
+            print(
+                "merge_train: snap producer-class "
+                f"model={result['model'] or 'unknown'} "
+                f"class={result['class']} "
+                f"confidence={float(result['confidence']):.2f}",
+                file=sys.stderr,
+            )
+        else:
+            print(
+                "merge_train: snap producer-class degraded: "
+                f"{result['reason'] or 'unavailable'} -- "
+                "детерминированный fallback",
+                file=sys.stderr,
+            )
+        if audit is not None:
+            audit.update(result)
+
+
+def producer_failure_class(
+    items: Mapping[str, dict[str, Any]],
+    *,
+    decide_fn: ProducerDecideFn | None = None,
+    audit: dict[str, Any] | None = None,
+) -> str:
+    """Класс последнего producer-сбоя: retryable | owner | unknown.
+
+    Детерминированные маркеры авторитетны: owner никогда не ретраится, и
+    Snap не может это изменить (при firm-классе Snap не спрашивается).
+    Для неоднозначного текста (unknown) Snap может уточнить класс: retryable
+    открывает ОГРАНИЧЕННЫЙ повтор trusted producer'а (cap -- в retry-политике),
+    owner/unknown повтора не дают. Недоступность/мусор Snap = прежний
+    fail-closed unknown.
+    """
+    deterministic = _producer_failure_class_markers(items)
+    if deterministic != "unknown":
+        if audit is not None:
+            audit.update(
+                used=False,
+                reason=(
+                    "детерминированные маркеры дали firm-класс "
+                    f"{deterministic}: Snap не спрашивается"
+                ),
+                model="",
+                **{"class": ""},
+                confidence=None,
+            )
+        return deterministic
+    snap = _snap_producer_failure_class(
+        items, decide_fn=decide_fn, audit=audit
+    )
+    if snap in ("retryable", "owner"):
+        return snap
+    return deterministic
 
 
 def run_age_minutes(
@@ -2295,13 +2538,15 @@ def producer_state(
         kind = verdict.kind
         reason = verdict.reason
         failure_class = ""
+        snap_audit: dict[str, Any] = {}
         if kind == "failure":
             failure_class = producer_failure_class(
                 {
                     context: latest_items[context]
                     for context in verdict.statuses
                     if context in latest_items
-                }
+                },
+                audit=snap_audit,
             )
             if failure_class == "retryable":
                 kind = "failure_retryable"
@@ -2329,6 +2574,7 @@ def producer_state(
             statuses=verdict.statuses,
             attempts=attempts,
             failure_class=failure_class,
+            snap=snap_audit,
         )
     missing = [c for c, state in states.items() if state == "missing"]
     if missing:
@@ -2537,6 +2783,10 @@ class Decision:
                 "required": list(self.producer.required),
                 "statuses": dict(self.producer.statuses),
             }
+            if self.producer.snap:
+                # Audit Snap-классификации: только used/reason/model/class/
+                # confidence, без текста статусов и секретов.
+                data["producer"]["snap"] = dict(self.producer.snap)
         return data
 
 
