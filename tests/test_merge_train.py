@@ -360,6 +360,13 @@ class MergeTrainTestCase(unittest.TestCase):
         )
         patcher.start()
         self.addCleanup(patcher.stop)
+        # Snap-классификация producer-сбоя не ходит в сеть из тестов: путь
+        # подменяется здесь, а тесты Snap-контракта ставят decide_fn явно.
+        # Иначе ambient SUBQ_API_KEY в окружении разработчика сделал бы
+        # прогон зависимым от сети.
+        snap_patcher = mock.patch.object(mt, "_default_decide", return_value=None)
+        snap_patcher.start()
+        self.addCleanup(snap_patcher.stop)
 
     def tearDown(self) -> None:
         # Инвариант токенов после КАЖДОГО теста (включая негативные):
@@ -4188,6 +4195,393 @@ class ProducerTest(MergeTrainTestCase):
         self.assertEqual(self.app.posts, [])
         producer = json.loads(stdout)["decisions"][0]["producer"]
         self.assertEqual(producer["kind"], "pending")
+
+
+# -------------------------------------- Snap classification of producer failures
+class ProducerSnapClassificationTest(MergeTrainTestCase):
+    """Snap -- вход в класс producer-сбоя; маркеры и гейты остаются в коде.
+
+    Контракт:
+    * firm-маркеры (owner/retryable) авторитетны -- Snap не спрашивается и
+      не может сделать owner retryable;
+    * Snap спрашивается только при неоднозначном тексте (unknown);
+    * доступный Snap может уточнить класс, но cap'ы остаются в retry-политике:
+      retryable не обходит лимит попыток, а reject не становится merge;
+    * недоступность/ошибка/мусор -- прежний fail-closed fallback (unknown);
+    * значения env-секретов не попадают ни в Snap-state, ни в audit/stderr.
+    """
+
+    def core_channel(
+        self, channel_id: str = "core-318", pr: int = 318
+    ) -> mdm.ChannelPolicy:
+        return channel(
+            channel_id,
+            repository="free-autonomy-harness/fah-core",
+            pr=pr,
+            head_ref=f"feat/core-{pr}",
+        )
+
+    def set_protection(self, repository: str, contexts: list[str]) -> None:
+        payload: dict = {"contexts": contexts}
+        self.reader.on_get(
+            f"/repos/{repository}/branches/main/protection/required_status_checks",
+            payload,
+        )
+        self.protector.on_get(
+            f"/repos/{repository}/branches/main/protection/required_status_checks",
+            payload,
+        )
+
+    def set_statuses(
+        self, repository: str, sha: str, statuses: list[tuple]
+    ) -> None:
+        payload = []
+        for item in statuses:
+            context, state = item[0], item[1]
+            entry: dict = {"context": context, "state": state}
+            if len(item) > 2:
+                entry["description"] = item[2]
+            if len(item) > 3:
+                entry["target_url"] = item[3]
+            payload.append(entry)
+        self.reader.on_get(
+            f"/repos/{repository}/commits/{sha}/statuses", payload
+        )
+
+    @staticmethod
+    def items(
+        description: str = "", state: str = "failure"
+    ) -> dict[str, dict]:
+        return {
+            "harness/verify": {
+                "context": "harness/verify",
+                "state": state,
+                "description": description,
+            }
+        }
+
+    @staticmethod
+    def answer(choice: str, confidence: float = 0.9) -> dict:
+        return {
+            "producer_failure_class": {
+                "type": "choice",
+                "choice": choice,
+                "probabilities": {choice: 1.0},
+                "confidence": confidence,
+            }
+        }
+
+    def classify(self, items, decide, audit=None) -> str:
+        return mt.producer_failure_class(
+            items, decide_fn=decide, audit=audit
+        )
+
+    # ------------------------------------------------------------- unit-level
+    def test_firm_markers_are_never_overridden_by_snap(self) -> None:
+        calls: list = []
+
+        def decide(state, questions):
+            calls.append(state)
+            return self.answer("retryable", 0.99)
+
+        self.assertEqual(
+            self.classify(self.items("permission denied"), decide), "owner"
+        )
+        self.assertEqual(
+            self.classify(self.items("upstream timeout"), decide), "retryable"
+        )
+        # Firm-класс -- не выбор: Snap даже не спрашивали.
+        self.assertEqual(calls, [])
+
+    def test_snap_retryable_resolves_ambiguous_class(self) -> None:
+        audit: dict = {}
+        seen: list = []
+
+        def decide(state, questions):
+            seen.append((state, questions))
+            return self.answer("retryable", 0.8)
+
+        stderr = io.StringIO()
+        with mock.patch.object(
+            mt, "_snap_model_name", return_value="cfg-snap"
+        ), redirect_stderr(stderr):
+            result = self.classify(
+                self.items("workflow crashed"), decide, audit
+            )
+        self.assertEqual(result, "retryable")
+        self.assertTrue(audit["used"])
+        self.assertEqual(audit["class"], "retryable")
+        # Имя модели -- из models.snap конфига, не хардкод в коде.
+        self.assertEqual(audit["model"], "cfg-snap")
+        self.assertAlmostEqual(audit["confidence"], 0.8)
+        state, questions = seen[0]
+        # Snap видит только маскированный текст статуса, без target_url.
+        self.assertEqual(set(state), {"status_text"})
+        self.assertIn(
+            "harness/verify failure workflow crashed", state["status_text"]
+        )
+        self.assertEqual(questions[0]["type"], "choice")
+        self.assertEqual(
+            questions[0]["criteria"], list(mt.PRODUCER_SNAP_CLASSES)
+        )
+        # Явный лог: модель, класс, confidence; без секретов.
+        line = stderr.getvalue()
+        self.assertIn("model=cfg-snap", line)
+        self.assertIn("class=retryable", line)
+        self.assertIn("confidence=0.80", line)
+
+    def test_snap_owner_resolves_ambiguous_class(self) -> None:
+        audit: dict = {}
+        with redirect_stderr(io.StringIO()):
+            result = self.classify(
+                self.items("workflow crashed"),
+                lambda state, questions: self.answer("owner", 0.7),
+                audit,
+            )
+        self.assertEqual(result, "owner")
+        self.assertTrue(audit["used"])
+        self.assertEqual(audit["class"], "owner")
+
+    def test_snap_unknown_keeps_fail_closed_unknown(self) -> None:
+        audit: dict = {}
+        with redirect_stderr(io.StringIO()):
+            result = self.classify(
+                self.items("workflow crashed"),
+                lambda state, questions: self.answer("unknown", 0.9),
+                audit,
+            )
+        self.assertEqual(result, "unknown")
+
+    def test_garbage_answers_fall_back_fail_closed(self) -> None:
+        garbage = [
+            None,
+            [],
+            "retryable",
+            {},
+            {"producer_failure_class": None},
+            {"producer_failure_class": {"type": "choice", "confidence": 0.9}},
+            {"producer_failure_class": {"type": "score", "choice": "retryable", "confidence": 0.9}},
+            {"producer_failure_class": {"type": "choice", "choice": "merge", "confidence": 0.9}},
+            {"producer_failure_class": {"type": "choice", "choice": "retryable", "confidence": "0.9"}},
+            {"producer_failure_class": {"type": "choice", "choice": "retryable", "confidence": True}},
+            {"producer_failure_class": {"type": "choice", "choice": "retryable", "confidence": 0.1}},
+            {"producer_failure_class": {"type": "choice", "choice": "retryable", "confidence": float("nan")}},
+            {"producer_failure_class": {"type": "choice", "choice": "retryable", "confidence": -0.1}},
+        ]
+        for value in garbage:
+            with self.subTest(answer=value):
+                audit: dict = {}
+                with redirect_stderr(io.StringIO()):
+                    result = self.classify(
+                        self.items("workflow crashed"),
+                        lambda state, questions, answer=value: answer,
+                        audit,
+                    )
+                self.assertEqual(result, "unknown")
+                self.assertFalse(audit["used"])
+                self.assertTrue(audit["reason"])
+
+    def test_snap_error_falls_back(self) -> None:
+        audit: dict = {}
+
+        def decide(state, questions):
+            raise RuntimeError("snap down")
+
+        with redirect_stderr(io.StringIO()):
+            result = self.classify(
+                self.items("workflow crashed"), decide, audit
+            )
+        self.assertEqual(result, "unknown")
+        self.assertFalse(audit["used"])
+        self.assertIn("RuntimeError", audit["reason"])
+
+    def test_unavailable_client_falls_back(self) -> None:
+        audit: dict = {}
+        stderr = io.StringIO()
+        with redirect_stderr(stderr):
+            # _default_decide в тестах подменён на None (MergeTrainTestCase).
+            result = self.classify(self.items("workflow crashed"), None, audit)
+        self.assertEqual(result, "unknown")
+        self.assertFalse(audit["used"])
+        self.assertIn("недоступен", audit["reason"])
+        self.assertIn("degraded", stderr.getvalue())
+
+    def test_kill_switch_skips_snap(self) -> None:
+        audit: dict = {}
+
+        def decide(state, questions):
+            raise AssertionError("Snap must not be called")
+
+        with mock.patch.dict(
+            os.environ, {mt.snap_priority.KILL_SWITCH_ENV: "0"}
+        ), redirect_stderr(io.StringIO()):
+            result = self.classify(
+                self.items("workflow crashed"), decide, audit
+            )
+        self.assertEqual(result, "unknown")
+        self.assertFalse(audit["used"])
+        self.assertIn("kill-switch", audit["reason"])
+
+    def test_secret_values_never_logged(self) -> None:
+        marker = "snap-secret-marker-value"
+        seen: dict = {}
+
+        def decide(state, questions):
+            seen.update(state)
+            raise RuntimeError(f"upstream rejected {marker}")
+
+        audit: dict = {}
+        stderr = io.StringIO()
+        with mock.patch.dict(
+            os.environ, {"SUBQ_API_KEY": marker}
+        ), redirect_stderr(stderr):
+            result = self.classify(
+                self.items(f"workflow crashed {marker}"), decide, audit
+            )
+        self.assertEqual(result, "unknown")
+        # Ни state, уходящий в Snap, ни audit, ни stderr не несут значения.
+        self.assertNotIn(marker, json.dumps(seen))
+        self.assertNotIn(marker, json.dumps(audit))
+        self.assertNotIn(marker, stderr.getvalue())
+        self.assertIn("***", audit["reason"])
+
+    def test_model_name_reads_models_snap_config(self) -> None:
+        fake = types.SimpleNamespace(
+            resolve_config=lambda: {"model": "snap-from-config"}
+        )
+        with mock.patch.dict(sys.modules, {"decision_model": fake}):
+            self.assertEqual(mt._snap_model_name(), "snap-from-config")
+
+    def test_model_name_empty_when_config_unreadable(self) -> None:
+        def boom():
+            raise RuntimeError("no config")
+
+        fake = types.SimpleNamespace(resolve_config=boom)
+        with mock.patch.dict(sys.modules, {"decision_model": fake}):
+            self.assertEqual(mt._snap_model_name(), "")
+
+    # ------------------------------------------------------- end-to-end train
+    def test_ambiguous_failure_with_snap_retryable_dispatches_producer(
+        self,
+    ) -> None:
+        policy = self.core_channel()
+        self.setup_channel(policy)
+        self.set_protection(policy.repository, ["harness/verify"])
+        self.set_statuses(
+            policy.repository,
+            HEAD_SHA,
+            [("harness/verify", "failure", "workflow crashed")],
+        )
+        manifest = self.write_manifest(policy)
+        decide = lambda state, questions: self.answer("retryable", 0.9)  # noqa: E731
+        with mock.patch.object(
+            mt, "_default_decide", return_value=decide
+        ), mock.patch.object(
+            mt, "_snap_model_name", return_value="cfg-snap"
+        ):
+            code, stdout, stderr = self.run_cli(
+                self.base_argv(manifest) + ["--apply"]
+            )
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual(len(self.app.posts), 1)
+        self.assertIn("verify-pr.yml/dispatches", self.app.posts[0][0])
+        producer = json.loads(stdout)["decisions"][0]["producer"]
+        self.assertEqual(producer["kind"], "failure_retryable")
+        self.assertTrue(producer["snap"]["used"])
+        self.assertEqual(producer["snap"]["class"], "retryable")
+        self.assertEqual(producer["snap"]["model"], "cfg-snap")
+
+    def test_ambiguous_failure_without_snap_keeps_failure_skip(self) -> None:
+        policy = self.core_channel()
+        self.setup_channel(policy)
+        self.set_protection(policy.repository, ["harness/verify"])
+        self.set_statuses(
+            policy.repository,
+            HEAD_SHA,
+            [("harness/verify", "failure", "workflow crashed")],
+        )
+        manifest = self.write_manifest(policy)
+        code, stdout, stderr = self.run_cli(
+            self.base_argv(manifest) + ["--apply"]
+        )
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual(self.app.posts, [])
+        producer = json.loads(stdout)["decisions"][0]["producer"]
+        self.assertEqual(producer["kind"], "failure")
+        self.assertFalse(producer["snap"]["used"])
+        self.assertIn("degraded", stderr)
+
+    def test_owner_markers_cannot_be_flipped_to_retry(self) -> None:
+        policy = self.core_channel()
+        self.setup_channel(policy)
+        self.set_protection(policy.repository, ["harness/verify"])
+        self.set_statuses(
+            policy.repository,
+            HEAD_SHA,
+            [("harness/verify", "failure", "permission denied")],
+        )
+        manifest = self.write_manifest(policy)
+
+        def decide(state, questions):
+            raise AssertionError("Snap must not be asked for owner markers")
+
+        with mock.patch.object(mt, "_default_decide", return_value=decide):
+            code, stdout, stderr = self.run_cli(
+                self.base_argv(manifest) + ["--apply"]
+            )
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual(self.app.posts, [])
+        producer = json.loads(stdout)["decisions"][0]["producer"]
+        self.assertEqual(producer["kind"], "failure")
+        self.assertFalse(producer["snap"]["used"])
+        self.assertIn("firm-класс", producer["snap"]["reason"])
+
+    def test_snap_retryable_respects_producer_attempt_cap(self) -> None:
+        policy = self.core_channel()
+        self.setup_channel(policy)
+        self.set_protection(policy.repository, ["harness/verify"])
+        # Две попытки producer'а (distinct target_url) = cap исчерпан.
+        self.set_statuses(
+            policy.repository,
+            HEAD_SHA,
+            [
+                ("harness/verify", "failure", "workflow crashed", "https://example.test/run/2"),
+                ("harness/verify", "failure", "workflow crashed", "https://example.test/run/1"),
+            ],
+        )
+        manifest = self.write_manifest(policy)
+        decide = lambda state, questions: self.answer("retryable", 0.9)  # noqa: E731
+        with mock.patch.object(mt, "_default_decide", return_value=decide):
+            code, stdout, stderr = self.run_cli(
+                self.base_argv(manifest) + ["--apply"]
+            )
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual(self.app.posts, [])
+        decision = json.loads(stdout)["decisions"][0]
+        self.assertEqual(decision["producer"]["kind"], "failure_retryable")
+        self.assertIn("cap", decision["reason"])
+
+    def test_cached_reject_never_becomes_merge_or_producer_retry(self) -> None:
+        policy = self.core_channel()
+        self.setup_channel(policy, review_runs=[review_run()])
+        self.set_statuses(policy.repository, HEAD_SHA, [])
+        manifest = self.write_manifest(policy)
+
+        def decide(state, questions):
+            raise AssertionError("reject path must not consult producer Snap")
+
+        with mock.patch.object(mt, "_default_decide", return_value=decide):
+            code, stdout, stderr = self.run_cli(
+                self.base_argv(manifest) + ["--apply"]
+            )
+        self.assertEqual(code, 0, stderr)
+        # Единственный dispatch -- review-fix merger'а, не merge и не producer.
+        self.assertEqual(len(self.app.posts), 1)
+        self.assertIn("manual-dev-merge.yml/dispatches", self.app.posts[0][0])
+        plan = json.loads(stdout)
+        self.assertEqual(plan["ready"], [])
+        self.assertEqual(plan["producer_ready"], [])
+        self.assertEqual(plan["review_fix_ready"], [policy.channel_id])
 
 
 # --------------------------------------------------- raw artifact download
