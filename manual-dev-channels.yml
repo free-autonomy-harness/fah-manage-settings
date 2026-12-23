@@ -10539,3 +10539,21 @@ channels:
     allowed_paths:
       - manual-dev-channels.yml
       - tests/test_manual_dev_merge.py
+
+  fah-work-120:
+    # Verified head 1c3ca37fa67eddc879c4b0b35048e9dfc12b3834; native test=success
+    # mergeable_state=clean; added 2026-12-23 for free-autonomy-harness/fah-work#120
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-work
+    base_ref: main
+    head_ref: fix/prfix-chain-budget
+    pr: 120
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - .github/workflows/task-runner.yml
+      - scripts/run_chain.py
+      - tests/test_run_chain_budget_abort.py
+      - tests/test_task_runner_budget.py
