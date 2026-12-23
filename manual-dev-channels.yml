@@ -10449,3 +10449,45 @@ channels:
       - scripts/meta_review.py
       - tests/test_meta_review.py
       - tests/test_meta_review_absence.py
+
+  fah-connection-21:
+    # Verified head 9e5e43c5973fd492dcd537cb1d4449b42c7b50b3; native test=success
+    # mergeable_state=clean; added 2026-12-23 for free-autonomy-harness/fah-connection#21
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-connection
+    base_ref: main
+    head_ref: feat/p81-repo-sha-loader
+    pr: 21
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - README.md
+      - docs/module-dev-guide.md
+      - fah_connection/bus.py
+      - fah_connection/executor.py
+      - fah_connection/modules.py
+      - fah_connection/sources.py
+      - tests/support.py
+      - tests/test_registry.py
+      - tests/test_sources.py
+
+  fah-connection-22:
+    # Verified head fd85dadac1537aa49ef64954495247846883b813; native test=success
+    # mergeable_state=clean; added 2026-12-23 for free-autonomy-harness/fah-connection#22
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-connection
+    base_ref: main
+    head_ref: feat/p81-durable-event-store
+    pr: 22
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - .github/workflows/telegram.yml
+      - .gitignore
+      - README.md
+      - fah_connection/durable_store.py
+      - tests/test_durable_store.py
