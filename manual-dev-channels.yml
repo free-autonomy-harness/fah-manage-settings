@@ -9368,3 +9368,19 @@ channels:
     allowed_paths:
       - .github/workflows/test.yml
       - tests/test_publish_lessons.py
+
+  fah-manage-settings-197:
+    # Verified head 7b1d245a7464ef37cf955ba93d856bb72f986abf; native test=missing
+    # mergeable_state=unknown; added 2026-12-23 for free-autonomy-harness/fah-manage-settings#197
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-manage-settings
+    base_ref: main
+    head_ref: auto/channel/fah-shell-55-f3fc011c9b94
+    pr: 197
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - manual-dev-channels.yml
+      - tests/test_manual_dev_merge.py
