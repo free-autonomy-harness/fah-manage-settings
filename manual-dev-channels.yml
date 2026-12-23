@@ -9352,3 +9352,19 @@ channels:
     allowed_paths:
       - manual-dev-channels.yml
       - tests/test_manual_dev_merge.py
+
+  fah-shell-55:
+    # Verified head f3fc011c9b946a2247de52a430123e995829cf1f; native unit=success,parity=success
+    # mergeable_state=clean; added 2026-12-23 for free-autonomy-harness/fah-shell#55
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-shell
+    base_ref: main
+    head_ref: fix/parity-pin-bump
+    pr: 55
+    native_checks: [unit, parity]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - .github/workflows/test.yml
+      - tests/test_publish_lessons.py
