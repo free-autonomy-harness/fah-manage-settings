@@ -86,6 +86,14 @@ class ReviewFixStaleGuardTest(unittest.TestCase):
         self.assertEqual(forwarded, [mdm.REVIEW_FIX_DISPATCH_EVENT])
         self.assertEqual(len(gh.posts), 1)
 
+    def test_non_dict_pr_payload_still_dispatches(self):
+        gh = FakeGh(head=HEAD)
+        gh.get = lambda path: "unexpected"
+        forwarded = mdm.forward_failure_events(
+            gh, {"review_fix_spec": review_fix_spec()}
+        )
+        self.assertEqual(forwarded, [mdm.REVIEW_FIX_DISPATCH_EVENT])
+
     def test_missing_base_sha_skips_without_live_check(self):
         spec = review_fix_spec()
         spec.pop("base_sha")

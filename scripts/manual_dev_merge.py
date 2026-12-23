@@ -2992,7 +2992,11 @@ def _live_pr_head(gh: Any, repo: str, pr: int) -> str | None:
             file=sys.stderr,
         )
         return None
-    head = (data or {}).get("head") or {}
+    if not isinstance(data, dict):
+        return None
+    head = data.get("head") or {}
+    if not isinstance(head, dict):
+        return None
     sha = head.get("sha")
     return sha if isinstance(sha, str) and sha else None
 
