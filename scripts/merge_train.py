@@ -3617,9 +3617,16 @@ def dispatch_auto_meta_review(gh: Any, entry: Mapping[str, Any]) -> dict[str, An
     try:
         mdm.dispatch_meta_review(gh, policy, str(entry["head_sha"]))
     except Exception as exc:  # noqa: BLE001 -- fail-closed, но не падать
+        # ManualDevMergeError оборачивает GitHubError в __cause__ и теряет
+        # тело ответа; достаём его, иначе 403/422 недиагностируемы по логу.
+        cause = getattr(exc, "__cause__", None)
+        detail = f"{exc}"
+        body = str(getattr(cause, "body", "") or "").strip()
+        if body:
+            detail = f"{detail} | cause: {body[:300]}"
         return {
             "dispatched": False,
-            "reason": f"meta-review dispatch не удался: {exc}",
+            "reason": f"meta-review dispatch не удался: {detail}",
         }
     return {"dispatched": True}
 

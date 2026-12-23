@@ -4945,10 +4945,11 @@ class WorkflowTest(unittest.TestCase):
         self.assertLess(steps.index("Admin App token"), steps.index("Run merge train"))
 
     def test_app_token_is_write_only(self) -> None:
-        # App-токен -- только POST dispatch'ей. Без permission-* он получал
-        # ВСЕ права установки; permission-* на чтение не запрашиваются, потому
-        # что checks/statuses установке не выданы (live permission-зонд), а
-        # чтения обслуживает GITHUB_TOKEN.
+        # App-токен -- только POST dispatch'ей (script GET'ы не делает этим
+        # клиентом). permission-* НЕ сужаем, как у merger'а: суженный
+        # permission-actions токен получил 403 на всех repository_dispatch
+        # meta-review в fah-verify (run 51265634396). Сужение -- только
+        # repositories-список; чтения обслуживает GITHUB_TOKEN.
         steps = {
             str(step.get("name") or ""): step
             for step in self.doc["jobs"]["train"]["steps"]
@@ -4956,12 +4957,14 @@ class WorkflowTest(unittest.TestCase):
         with_ = steps["Admin App token"]["with"]
         self.assertEqual(
             set(with_),
-            {
-                "app-id", "private-key", "owner", "repositories",
-                "permission-actions",
-            },
+            {"app-id", "private-key", "owner", "repositories"},
         )
-        self.assertEqual(with_["permission-actions"], "write")
+        self.assertFalse(
+            [key for key in with_ if str(key).startswith("permission-")]
+        )
+        repos = str(with_["repositories"]).split(",")
+        self.assertIn("fah-verify", repos)
+        self.assertIn("fah-proxy", repos)
 
     def test_run_step_gets_read_and_write_tokens_separately(self) -> None:
         # GH_TOKEN -- read-клиент (workflow token), APP_TOKEN -- write-клиент
