@@ -2974,6 +2974,29 @@ def _record_forward_failure(result: dict[str, Any], event: str) -> None:
     result["error_class"] = FORWARD_ERROR_CLASS
 
 
+def _live_pr_head(gh: Any, repo: str, pr: int) -> str | None:
+    """Live head SHA PR или None, если прочитать не удалось.
+
+    Stale-guard перед review-fix dispatch: спека несёт exact head, а ветка
+    могла уехать между reject и отправкой. Dispatch на устаревший head
+    гарантированно даёт красный прогон (workflow сверяет exact head), поэтому
+    лучше не отправлять вовсе: новый head получит собственное ревью.
+    Ошибка чтения не отменяет dispatch -- workflow всё равно сверит head сам.
+    """
+    try:
+        data = gh.get(f"/repos/{repo}/pulls/{pr}")
+    except Exception as exc:  # noqa: BLE001 - guard best-effort, решает workflow
+        print(
+            "manual_dev_merge: live head PR не прочитан "
+            f"({type(exc).__name__}) -- dispatch без stale-сверки",
+            file=sys.stderr,
+        )
+        return None
+    head = (data or {}).get("head") or {}
+    sha = head.get("sha")
+    return sha if isinstance(sha, str) and sha else None
+
+
 def forward_failure_events(gh: Any, result: dict[str, Any]) -> list[str]:
     """Best-effort отправка сигналов сбоя в fah-core (repository_dispatch).
 
@@ -2998,6 +3021,15 @@ def forward_failure_events(gh: Any, result: dict[str, Any]) -> list[str]:
             print(
                 "manual_dev_merge: review-fix spec без валидных координат "
                 "(repo/pr/head_sha/head_ref) -- dispatch пропущен",
+                file=sys.stderr,
+            )
+            return forwarded
+        live_head = _live_pr_head(gh, spec["repo"], spec["pr"])
+        if live_head is not None and live_head != spec["head_sha"]:
+            print(
+                "manual_dev_merge: review-fix dispatch пропущен: live head "
+                f"{live_head[:12]} != spec head {spec['head_sha'][:12]} "
+                "(ветка уехала; новый head ревьюится заново)",
                 file=sys.stderr,
             )
             return forwarded
