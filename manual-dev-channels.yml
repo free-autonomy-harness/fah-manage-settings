@@ -10357,3 +10357,40 @@ channels:
     allowed_paths:
       - manual-dev-channels.yml
       - tests/test_manual_dev_merge.py
+
+  fah-work-113:
+    # Verified head b46dbab3ce204189d9b9f20df0c0658c7cf0d628; native test=success
+    # mergeable_state=clean; added 2026-12-23 for free-autonomy-harness/fah-work#113
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-work
+    base_ref: main
+    head_ref: feat/t130-meta-review-kind
+    pr: 113
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - .github/workflows/task-runner.yml
+      - scripts/run_chain.py
+      - scripts/task_spec.py
+      - tests/test_no_issue_mode.py
+      - tests/test_task_spec.py
+
+  fah-work-114:
+    # Verified head fb31ca84a2a64a03aefbdf7c7c4f5627408fb710; native test=success
+    # mergeable_state=clean; added 2026-12-23 for free-autonomy-harness/fah-work#114
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-work
+    base_ref: main
+    head_ref: fix/testuser-subq-route
+    pr: 114
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - .github/workflows/test-user.yml
+      - scripts/test_user.py
+      - tests/test_nemotron_chain_guard.py
+      - tests/test_test_user_routes.py
