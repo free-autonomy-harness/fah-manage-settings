@@ -206,6 +206,11 @@ jobs:
           # (прежнее поведение); 1/true/yes/on -> train предлагает policy-драфты
           # для готовых PR без канала, PR открывает auto-channel.yml.
           HARNESS_AUTO_CHANNELS: ${{ vars.HARNESS_AUTO_CHANNELS }}
+          # Bootstrap policy-PR: self-канал auto-channel'а существует только
+          # в ветке, поэтому train (APP_TOKEN с actions: write) сам доставляет
+          # merger-dispatch на (policy-PR, exact head) через policy_ref.
+          # Пусто/мусор -> off; 1/true/yes/on -> включено.
+          HARNESS_POLICY_PR_BOOTSTRAP: ${{ vars.HARNESS_POLICY_PR_BOOTSTRAP }}
           APP_SLUG: ${{ steps.app.outputs.app-slug }}
           REVIEWER_APP_ID: ${{ secrets.REVIEWER_APP_ID }}
           MANAGE_APP_ID: ${{ secrets.MANAGE_APP_ID }}
@@ -296,6 +301,14 @@ jobs:
               print(
                   "- Producer ready: "
                   + ", ".join("`" + c + "`" for c in producer_ready)
+              )
+          bootstrap = plan.get("bootstrap") or {}
+          if bootstrap.get("enabled"):
+              chosen = bootstrap.get("selected") or {}
+              print(
+                  "- Bootstrap policy-PR: "
+                  f"{('#' + str(chosen.get('pr'))) if chosen else 'none'} "
+                  f"({bootstrap.get('reason') or 'n/a'})"
               )
           auto = plan.get("auto_channels") or {}
           if auto.get("enabled"):
