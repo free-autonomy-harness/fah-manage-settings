@@ -185,6 +185,7 @@ class FakeGH:
         review_after_dispatch: list[dict] | None = None,
         merge_response: dict | None = None,
         pr_list: list[dict] | None = None,
+        pull_states: dict[int, dict] | None = None,
     ) -> None:
         self.policy = policy or TEST_POLICY
         self.head_sha = head_sha
@@ -240,6 +241,13 @@ class FakeGH:
         # None -- list endpoint отдаёт ровно текущий PR; список (в т.ч.
         # пустой) -- явный ответ для new self-канал тестов.
         self.pr_list = None if pr_list is None else [dict(item) for item in pr_list]
+        # Per-PR overrides для GET /pulls/{n}: default -- payload текущего PR.
+        # Нужны тестам policy-волны: live-состояние ЧУЖОГО канала (merged/
+        # closed/open) отличается от состояния мерджащегося PR.
+        self.pull_states = {
+            int(number): dict(payload)
+            for number, payload in (pull_states or {}).items()
+        }
         self.merge_calls: list[tuple[str, dict]] = []
         self.dispatches: list[tuple[str, dict]] = []
         # T127 forward: repository_dispatch в fah-core (review-fix/merge-failure)
@@ -370,6 +378,15 @@ class FakeGH:
                 error = self.pulls_errors.pop(0)
                 if error is not None:
                     raise error
+            number = path.split("?", 1)[0].rstrip("/").rsplit("/", 1)[-1]
+            try:
+                override = self.pull_states.get(int(number))
+            except ValueError:
+                override = None
+            if override is not None:
+                payload = self._pr_payload()
+                payload.update(override)
+                return payload
             return self._pr_payload()
         raise AssertionError(f"unexpected GET {path}")
 
@@ -7756,6 +7773,175 @@ class PolicyRefTest(unittest.TestCase):
                 self.assertFalse(data and data["merged"])
                 self.assertEqual(gh.dispatches, [])
                 self.assertEqual(gh.merge_calls, [])
+
+    def _wave_policy(self, *, enabled: bool = True) -> mdm.ChannelPolicy:
+        # Обычный (не self) audit-канал policy-волны: его PR уже мёртв.
+        return mdm.ChannelPolicy(
+            channel_id="fah-shell-777",
+            enabled=enabled,
+            repository="free-autonomy-harness/fah-shell",
+            base_ref="main",
+            head_ref="manual/dead-channel",
+            pr=777,
+            native_checks=("unit",),
+            issue=None,
+            issue_repo=None,
+            allowed_paths=None,
+        )
+
+    def _run_policy_wave(
+        self,
+        main_policies: list[mdm.ChannelPolicy],
+        ref_policies: list[mdm.ChannelPolicy],
+        *,
+        pull_states: dict[int, dict] | None = None,
+        pulls_errors: list[BaseException | None] | None = None,
+    ) -> tuple[int, dict | None, FakeGH]:
+        contents = {
+            ("manual-dev-channels.yml", self.POLICY_SHA): policy_document_bytes(
+                *ref_policies
+            )
+        }
+        gh = self._gh(SELF_POLICY, contents=contents)
+        gh.pull_states.update(
+            {
+                int(number): dict(payload)
+                for number, payload in (pull_states or {}).items()
+            }
+        )
+        if pulls_errors is not None:
+            gh.pulls_errors = list(pulls_errors)
+        with tempfile.TemporaryDirectory() as tmp:
+            rc, data = self._run(
+                gh,
+                self._argv(
+                    self._manifest(tmp, *main_policies),
+                    SELF_POLICY.channel_id,
+                    "feat/policy-wave",
+                ),
+            )
+        return rc, data, gh
+
+    def test_policy_wave_may_disable_channel_whose_pr_merged(self) -> None:
+        # Находка #117: policy-волна штатно отключает каналы, чьи PR уже
+        # merged.  Единственный diff -- enabled true→false, live PR мёртв.
+        dead = self._wave_policy()
+        rc, data, gh = self._run_policy_wave(
+            [dead, SELF_POLICY],
+            [replace(dead, enabled=False), SELF_POLICY],
+            pull_states={
+                dead.pr: {
+                    "state": "closed",
+                    "merged": True,
+                    "merged_at": "2026-12-20T00:00:00Z",
+                }
+            },
+        )
+        self.assertEqual(rc, 0, data and data.get("reason"))
+        self.assertTrue(data and data["merged"])
+        self.assertTrue(
+            any(
+                request.endswith(f"/pulls/{dead.pr}")
+                for request in gh.pull_requests
+            ),
+            gh.pull_requests,
+        )
+
+    def test_policy_wave_may_disable_channel_whose_pr_closed_unmerged(self) -> None:
+        # Closed без merge -- тоже мёртвый канал (ничего не смержит).
+        dead = self._wave_policy()
+        rc, data, gh = self._run_policy_wave(
+            [dead, SELF_POLICY],
+            [replace(dead, enabled=False), SELF_POLICY],
+            pull_states={
+                dead.pr: {"state": "closed", "merged": False, "merged_at": None}
+            },
+        )
+        self.assertEqual(rc, 0, data and data.get("reason"))
+        self.assertTrue(data and data["merged"])
+
+    def test_policy_wave_cannot_disable_channel_whose_pr_open(self) -> None:
+        # Живой PR: отключать канал нельзя, даже если прочие поля совпадают.
+        dead = self._wave_policy()
+        rc, data, gh = self._run_policy_wave(
+            [dead, SELF_POLICY],
+            [replace(dead, enabled=False), SELF_POLICY],
+            pull_states={dead.pr: {"state": "open"}},
+        )
+        self.assertEqual(rc, 1)
+        self.assertFalse(data and data["merged"])
+        self.assertIn("ещё открыт", data["reason"])
+        self.assertEqual(gh.dispatches, [])
+        self.assertEqual(gh.merge_calls, [])
+
+    def test_policy_wave_cannot_enable_disabled_channel(self) -> None:
+        # Обратный переход (false→true) -- не ослабление: даже мёртвый PR
+        # не даёт включить канал обратно.
+        dead = self._wave_policy(enabled=False)
+        rc, data, gh = self._run_policy_wave(
+            [dead, SELF_POLICY],
+            [self._wave_policy(enabled=True), SELF_POLICY],
+            pull_states={dead.pr: {"state": "closed", "merged": True}},
+        )
+        self.assertEqual(rc, 1)
+        self.assertFalse(data and data["merged"])
+        self.assertIn("enabled: main=False, policy_ref=True", data["reason"])
+        # Включение отвергается по diff, live PR не читается.
+        self.assertEqual(gh.pull_requests, [])
+        self.assertEqual(gh.dispatches, [])
+        self.assertEqual(gh.merge_calls, [])
+
+    def test_policy_wave_cannot_disable_and_change_other_fields(self) -> None:
+        # enabled true→false допустим только как ЕДИНСТВЕННЫЙ diff.
+        dead = self._wave_policy()
+        rc, data, gh = self._run_policy_wave(
+            [dead, SELF_POLICY],
+            [replace(dead, enabled=False, head_ref="manual/other"), SELF_POLICY],
+            pull_states={dead.pr: {"state": "closed", "merged": True}},
+        )
+        self.assertEqual(rc, 1)
+        self.assertFalse(data and data["merged"])
+        self.assertIn("head_ref", data["reason"])
+        self.assertEqual(gh.pull_requests, [])
+        self.assertEqual(gh.dispatches, [])
+        self.assertEqual(gh.merge_calls, [])
+
+    def test_policy_wave_channel_missing_from_ref_is_rejected(self) -> None:
+        # Отсутствие записи в policy_ref -- прежнее поведение: отказ.
+        dead = self._wave_policy()
+        rc, data, gh = self._run_policy_wave([dead, SELF_POLICY], [SELF_POLICY])
+        self.assertEqual(rc, 1)
+        self.assertFalse(data and data["merged"])
+        self.assertIn("отсутствует в policy_ref", data["reason"])
+        self.assertEqual(gh.dispatches, [])
+        self.assertEqual(gh.merge_calls, [])
+
+    def test_policy_wave_disable_with_unreadable_pr_is_rejected(self) -> None:
+        # Live GET PR не удался -- fail-closed, как раньше.
+        dead = self._wave_policy()
+        rc, data, gh = self._run_policy_wave(
+            [dead, SELF_POLICY],
+            [replace(dead, enabled=False), SELF_POLICY],
+            pulls_errors=[GitHubError(500, "boom", f"/pulls/{dead.pr}")],
+        )
+        self.assertEqual(rc, 1)
+        self.assertFalse(data and data["merged"])
+        self.assertIn("не читается", data["reason"])
+        self.assertEqual(gh.dispatches, [])
+        self.assertEqual(gh.merge_calls, [])
+
+    def test_policy_wave_disable_with_unexpected_pr_state_is_rejected(self) -> None:
+        dead = self._wave_policy()
+        rc, data, gh = self._run_policy_wave(
+            [dead, SELF_POLICY],
+            [replace(dead, enabled=False), SELF_POLICY],
+            pull_states={dead.pr: {"state": "weird"}},
+        )
+        self.assertEqual(rc, 1)
+        self.assertFalse(data and data["merged"])
+        self.assertIn("неожиданный state", data["reason"])
+        self.assertEqual(gh.dispatches, [])
+        self.assertEqual(gh.merge_calls, [])
 
     def test_ordinary_channel_requires_main_policy_ref(self) -> None:
         other_sha = "8" * 40
