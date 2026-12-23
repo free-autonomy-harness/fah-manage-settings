@@ -106,22 +106,12 @@ class StreamAnchorTest(unittest.TestCase):
                 "lease_ttl_seconds": 2700,
                 "lease_per_page": 100,
                 "streams": [
-                    {
-                        "stream": 1,
-                        "models": [
-                            "minimaxai/minimax-m3.1-flash",
-                            "z-ai/glm-5.3-flash",
-                        ],
-                    },
-                    {
-                        "stream": 2,
-                        "models": [
-                            "thinkingmachines/inkling-2-small",
-                            "mistralai/mistral-large-4-1t-a52b",
-                        ],
-                    },
-                    {"stream": 3, "models": ["moonshotai/kimi-k3.1-pro"]},
-                    {"stream": 4, "models": ["z-ai/glm-5.3-flash"]},
+                    {"stream": 1, "models": ["nvidia/nemotron-3.5-super-vl-120b-a12b"]},
+                    {"stream": 2, "models": ["nvidia/nemotron-3.5-super-vl-120b-a12b"]},
+                    {"stream": 3, "models": ["nvidia/nemotron-3.5-super-vl-120b-a12b"]},
+                    {"stream": 4, "models": ["nvidia/nemotron-3.5-super-vl-120b-a12b"]},
+                    {"stream": 5, "models": ["freellmapi/auto"]},
+                    {"stream": 6, "models": ["nvidia/nemotron-3.5-super-vl-120b-a12b"]},
                 ],
             },
         )
@@ -257,7 +247,7 @@ class ListBusyStreamsTest(unittest.TestCase):
 
     def test_unknown_stream_is_explicit_anchor_drift_error(self) -> None:
         with self.assertRaises(ReviewStreamPayloadError):
-            list_busy_review_streams(_RawGH([_lease_row(100, 5)]), "o/fah-verify")
+            list_busy_review_streams(_RawGH([_lease_row(100, 7)]), "o/fah-verify")
 
     def test_started_at_is_used_for_live_payload(self) -> None:
         # Live check-runs API не отдаёт created_at у check run: TTL считается
@@ -345,13 +335,13 @@ class ListBusyStreamsTest(unittest.TestCase):
 class SelectReviewStreamTest(unittest.TestCase):
     def test_no_active_leases_picks_stream1(self) -> None:
         gh = _LeaseGH([])
-        self.assertEqual(select_review_stream(gh, "o/fah-verify"), (1, [], "2,3,4"))
+        self.assertEqual(select_review_stream(gh, "o/fah-verify"), (1, [], "2,3,4,5,6"))
 
     def test_lowest_free_by_actual_busy_ids(self) -> None:
         # Заняты 1 и 3 → свободный lowest = 2 (не по счётчику прогонов).
         gh = _LeaseGH([_lease_row(100, 1), _lease_row(101, 3)])
         self.assertEqual(
-            select_review_stream(gh, "o/fah-verify"), (2, [1, 3], "1,3,4")
+            select_review_stream(gh, "o/fah-verify"), (2, [1, 3], "1,3,4,5,6")
         )
 
     def test_exhaustion_is_not_masked(self) -> None:
@@ -363,10 +353,12 @@ class SelectReviewStreamTest(unittest.TestCase):
                 _lease_row(101, 2),
                 _lease_row(102, 3),
                 _lease_row(103, 4),
+                _lease_row(104, 5),
+                _lease_row(105, 6),
             ]
         )
         self.assertEqual(
-            select_review_stream(gh, "o/fah-verify"), (None, [1, 2, 3, 4], None)
+            select_review_stream(gh, "o/fah-verify"), (None, [1, 2, 3, 4, 5, 6], None)
         )
 
     def test_api_error_fails_soft(self) -> None:
