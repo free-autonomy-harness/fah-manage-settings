@@ -59,20 +59,17 @@ STREAM_ANCHOR: dict[str, Any] = {
     "lease_check_name": "meta-review-stream-lease",
     "lease_ttl_seconds": 2700,
     "lease_per_page": 100,
+    # Зеркало fah-verify fah.config.yml review.streams (владелец
+    # 2026-12-22: все NVIDIA-потоки на Nemotron; поток 5 -- резерв
+    # freellmapi/auto). Lease со stream 6 при старом якоре (1-4) ронял
+    # merger fail-closed (anchor drift на живых дублях 2026-12-23).
     "streams": [
-        {
-            "stream": 1,
-            "models": ["minimaxai/minimax-m3.1-flash", "z-ai/glm-5.3-flash"],
-        },
-        {
-            "stream": 2,
-            "models": [
-                "thinkingmachines/inkling-2-small",
-                "mistralai/mistral-large-4-1t-a52b",
-            ],
-        },
-        {"stream": 3, "models": ["moonshotai/kimi-k3.1-pro"]},
-        {"stream": 4, "models": ["z-ai/glm-5.3-flash"]},
+        {"stream": 1, "models": ["nvidia/nemotron-3.5-super-vl-120b-a12b"]},
+        {"stream": 2, "models": ["nvidia/nemotron-3.5-super-vl-120b-a12b"]},
+        {"stream": 3, "models": ["nvidia/nemotron-3.5-super-vl-120b-a12b"]},
+        {"stream": 4, "models": ["nvidia/nemotron-3.5-super-vl-120b-a12b"]},
+        {"stream": 5, "models": ["freellmapi/auto"]},
+        {"stream": 6, "models": ["nvidia/nemotron-3.5-super-vl-120b-a12b"]},
     ],
 }
 
