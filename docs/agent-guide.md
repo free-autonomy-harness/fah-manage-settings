@@ -37,9 +37,10 @@ GitHub `fah-manage-settings` (декларативная настройка ор
 
 ## Что делает `manage / settings`
 
-1. Применяет branch protection из `settings.yml` (идемпотентно). 403 на чтение
-   защиты в приватном репо бесплатной org не роняет прогон — репозиторий
-   пропускается с записью `protection skipped`.
+1. Применяет branch protection из `settings.yml` (идемпотентно). Для репо из
+   `repositories` сбой чтения/записи защиты fail-closed: сообщение
+   `<repo>: HTTP <code>` и non-zero exit. Мягкий skip (`protection skipped`) —
+   только для репо вне явного списка (discovery/исключённые).
 2. Для каждой открытой `harness:task` создаёт в целевом репо ветку
    `harness/issue-<номер>` от default branch, если её нет.
 3. Для закрытых задач с `harness:done` удаляет такую ветку.

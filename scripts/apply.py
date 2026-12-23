@@ -141,23 +141,46 @@ def discovered_entries(api: GitHub, manifest: dict[str, Any]) -> list[dict[str, 
     return entries
 
 
+class ProtectionError(RuntimeError):
+    """Fail-closed сбой применения branch protection.
+
+    Собирает сообщения вида ``<repo>: HTTP <code>`` по всем репозиториям,
+    которые не удалось защитить, чтобы main завершился non-zero, но остальные
+    репозитории успели обработаться. Токен в сообщения не попадает.
+    """
+
+    def __init__(self, failures: list[str]) -> None:
+        self.failures = failures
+        super().__init__("; ".join(failures))
+
+
 def apply_protection(api: GitHub, manifest: dict[str, Any]) -> int:
     changed = 0
+    failures: list[str] = []
+    explicit = {str(entry.get("repo")).lower() for entry in manifest["repositories"]}
     entries = list(manifest["repositories"]) + discovered_entries(api, manifest)
     for entry in entries:
         repo = entry["repo"]
         branch = entry.get("branch", "main")
+        # Репо из явного `repositories` -- контракт манифеста: сбой применения
+        # защиты по нему fail-closed. Discovery-репо (вне списка) сохраняют
+        # мягкий skip, чтобы один приватный репо без branch protection
+        # (бесплатная org: «Upgrade to GitHub Pro...») не ронял весь cron.
+        required = str(repo).lower() in explicit
         desired = protection_body(entry)
         try:
             current = api.get(f"/repos/{repo}/branches/{urllib.parse.quote(branch, safe='')}/protection")
         except GitHubError as exc:
             if exc.status == 404:
                 current = None
-            elif exc.status == 403:
-                # Приватное репо в бесплатной org: branch protection недоступен
-                # ("Upgrade to GitHub Pro..."), либо у токена нет administration.
-                # Такой 403 больше НЕ роняет весь cron — пропускаем репо.
-                log(f"protection skipped: {repo}:{branch}: {exc}")
+            elif exc.status == 403 and not required:
+                log(f"protection skipped: {repo}:{branch}: HTTP {exc.status} (outside repositories)")
+                continue
+            elif exc.status in (401, 403):
+                # Молчаливый skip здесь означал бы, что манифест врёт о
+                # защите. 401 (плохой токен) -- сбой всегда, даже для discovery.
+                log(f"protection failed: {repo}: HTTP {exc.status}")
+                failures.append(f"{repo}: HTTP {exc.status}")
                 continue
             else:
                 raise
@@ -170,11 +193,17 @@ def apply_protection(api: GitHub, manifest: dict[str, Any]) -> int:
                 desired,
             )
         except GitHubError as exc:
-            # Пустой репозиторий без ветки не должен ронять весь cron.
-            log(f"protection skipped: {repo}:{branch}: {exc}")
+            if required or exc.status == 401:
+                log(f"protection failed: {repo}: HTTP {exc.status}")
+                failures.append(f"{repo}: HTTP {exc.status}")
+                continue
+            # Пустой discovery-репозиторий без ветки не должен ронять весь cron.
+            log(f"protection skipped: {repo}:{branch}: HTTP {exc.status} (outside repositories)")
             continue
         changed += 1
         log(f"protection applied: {repo}:{branch}")
+    if failures:
+        raise ProtectionError(failures)
     return changed
 
 
@@ -353,7 +382,15 @@ def main(argv: list[str] | None = None) -> int:
         print("error: GH_TOKEN is required", file=sys.stderr)
         return 1
 
-    changed = 0 if args.no_protection else apply_protection(api, manifest)
+    changed = 0
+    protection_failures: list[str] = []
+    if not args.no_protection:
+        try:
+            changed = apply_protection(api, manifest)
+        except ProtectionError as exc:
+            # Fail-closed: сообщаем и выходим non-zero в конце, но остальные
+            # шаги (ветки задач, Pages, homepage) успевают выполниться.
+            protection_failures = exc.failures
     pages_changed = 0 if args.no_pages else apply_pages(api, manifest)
     homepage_changed = 0 if args.only_pages else apply_homepage(api, manifest)
     created, skipped = (0, 0) if args.only_pages else task_branches(api, manifest)
@@ -362,6 +399,10 @@ def main(argv: list[str] | None = None) -> int:
         f"done: protection={changed} pages={pages_changed} homepage={homepage_changed} "
         f"branches_created={created} skipped={skipped} cleaned={removed}"
     )
+    if protection_failures:
+        for failure in protection_failures:
+            print(f"error: branch protection failed: {failure}", file=sys.stderr)
+        return 1
     return 0
 
 
