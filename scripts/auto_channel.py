@@ -19,6 +19,22 @@ merge-train остаётся read-only: он детектит merge-ready PR б�
     ``channel_gen self --pr <N> --write`` (self-канал policy-PR добавляется
     ПОСЛЕДНИМ блоком), снова offline strict gate, commit/push.
 
+``lifecycle``
+    Проход по ОТКРЫТЫМ auto-channel policy-PR, независимо от proposals:
+    это второй порядок deadlock fah-core#407 -- merge-train блокирует канал,
+    пока он есть в открытой policy-PR (PolicyDraftIndex), а dirty policy-PR
+    никто не перебазирует, поэтому канал не попадает в main никогда.  Своя
+    auto-PR (ветка ``auto/channel/*``, автор settings bot, маркер в title):
+    свежая clean не трогается; dirty/behind -- merge ``origin/main`` в ветку,
+    self-канал перегенерируется ``channel_gen self``, offline strict gate,
+    push, audit в теле PR.  Конфликт merge или непроходимый gate --
+    пересборка ветки на свежем main (тот же PR); если канал больше нельзя
+    перенести (уже в main, head_ref занят, source PR мёртв) -- PR
+    закрывается с audit-комментарием.  Устаревший набор (сменился head
+    source PR) -- закрыть и открыть новый PR с актуальным именем ветки.
+    Дубликаты на тот же канал закрываются (остаётся лучший).  Уважается
+    ``HARNESS_PAUSED``: только явный false разрешает запись.
+
 git/gh идут через инъекцию ``Runner`` (в тестах -- fake или реальный git),
 channel_gen вызывается как модуль -- тот же код, что и CLI.  Токены читаются
 из env workflow'а, никогда не печатаются и не попадают в argv.
@@ -31,7 +47,7 @@ import os
 import re
 import subprocess
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
@@ -54,6 +70,18 @@ CHANNEL_ID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 # gh pr list по умолчанию отдаёт 30 записей: для дедупа нужен ПОЛНЫЙ список
 # открытых policy-PR, поэтому лимит задаётся явно (потолок search API -- 1000).
 OPEN_PR_LIST_LIMIT = 1000
+# Поля списка PR: дедупу нужны только number/title/headRefName, lifecycle --
+# ещё mergeability/base/author, чтобы не трогать чужое и свежее.
+OPEN_PR_FIELDS = (
+    "number,title,headRefName,headRepositoryOwner,isCrossRepository,"
+    "author,mergeable,mergeStateStatus,baseRefName,headRefOid,body"
+)
+PAUSE_ENV = "HARNESS_PAUSED"
+# Бюджет обновлений за прогон: один refresh -- несколько git/gh вызовов;
+# остаток обрабатывает следующий цикл, а rate-limit не обходится ретраями.
+LIFECYCLE_BUDGET = 20
+LIFECYCLE_MARKER = "<!-- auto-channel-lifecycle -->"
+LIFECYCLE_SECTION_END = "<!-- /auto-channel-lifecycle -->"
 
 
 class AutoChannelError(RuntimeError):
@@ -209,10 +237,14 @@ def extract_proposals(plan: Any) -> list[Proposal]:
     return proposals
 
 
-def proposal_branch(proposal: Proposal) -> str:
+def policy_branch(repository: str, pr: int, head_sha: str) -> str:
     """Детерминированная ветка: auto/channel/<repo-slug>-<pr>-<sha12>."""
-    slug = proposal.repository.split("/", 1)[-1]
-    return f"{AUTO_BRANCH_PREFIX}{slug}-{proposal.pr}-{proposal.head_sha[:12]}"
+    slug = repository.split("/", 1)[-1]
+    return f"{AUTO_BRANCH_PREFIX}{slug}-{pr}-{head_sha[:12]}"
+
+
+def proposal_branch(proposal: Proposal) -> str:
+    return policy_branch(proposal.repository, proposal.pr, proposal.head_sha)
 
 
 # --------------------------------------------------------------------- runner
@@ -329,30 +361,7 @@ def apply_proposal(
             f"{proposal.head_sha[:12]}"
         )
 
-    listed = runner.run(
-        [
-            "gh",
-            "pr",
-            "list",
-            "--repo",
-            SELF_REPO,
-            "--state",
-            "open",
-            "--json",
-            "number,title,headRefName",
-            "--limit",
-            str(OPEN_PR_LIST_LIMIT),
-        ],
-        cwd=root,
-        check=True,
-    )
-    try:
-        open_prs = json.loads(listed.stdout or "[]")
-    except json.JSONDecodeError as exc:
-        raise AutoChannelError(f"gh pr list: не JSON: {exc}") from exc
-    for item in open_prs if isinstance(open_prs, list) else []:
-        if not isinstance(item, dict):
-            continue
+    for item in list_open_prs(runner, root):
         title = str(item.get("title") or "")
         head = str(item.get("headRefName") or "")
         if marker in title or head.startswith(branch_group):
@@ -367,13 +376,47 @@ def apply_proposal(
     if remote.stdout.strip():
         return f"skipped: ветка {branch} уже существует без PR (нужно ручное решение)"
 
+    return open_policy_pr(
+        runner=runner,
+        root=root,
+        read_client=read_client,
+        channel_id=proposal.channel_id,
+        repository=proposal.repository,
+        source_pr=proposal.pr,
+        branch=branch,
+        pr_title=proposal.pr_title,
+        pr_body=proposal.pr_body,
+        out=out,
+    )
+
+
+def open_policy_pr(
+    *,
+    runner: Runner,
+    root: Path,
+    read_client: Any,
+    channel_id: str,
+    repository: str,
+    source_pr: int,
+    branch: str,
+    pr_title: str,
+    pr_body: str,
+    out: Callable[[str], None] = print,
+) -> str:
+    """Открыть policy-PR: ветка от main -> канал -> self-канал -> PR.
+
+    Вызывающий гарантировал, что ветки/PR на неё ещё нет (dedupe или
+    lifecycle закрыл старый PR и удалил ветку).  Сбой после push до создания
+    PR удаляет ветку, чтобы следующий цикл не упирался в «ветка существует».
+    """
+    root = Path(root)
     runner.run(["git", "fetch", "origin", "main"], cwd=root, check=True)
     runner.run(["git", "checkout", "-B", branch, "origin/main"], cwd=root, check=True)
     pushed = False
     pr_created = False
     try:
         generator = _generator(read_client, root)
-        outcome = generator.add(proposal.repository, [proposal.pr], write=True)
+        outcome = generator.add(repository, [source_pr], write=True)
         if outcome.refused:
             detail = next(
                 (a.detail for a in outcome.actions if a.action == "refused"), ""
@@ -394,8 +437,8 @@ def apply_proposal(
                 "git",
                 "commit",
                 "-m",
-                f"policy: auto-channel {proposal.channel_id} for "
-                f"{proposal.repository}#{proposal.pr}",
+                f"policy: auto-channel {channel_id} for "
+                f"{repository}#{source_pr}",
             ],
             cwd=root,
             check=True,
@@ -414,9 +457,9 @@ def apply_proposal(
                 "--head",
                 branch,
                 "--title",
-                proposal.pr_title,
+                pr_title,
                 "--body",
-                proposal.pr_body,
+                pr_body,
             ],
             cwd=root,
             check=True,
@@ -476,7 +519,7 @@ def apply_proposal(
         # одним PR (счётчики guard-теста +2). Без этого независимый reviewer
         # отклоняет PR как scope mismatch (тело обещает один канал, diff -- два).
         updated_body = (
-            proposal.pr_body.rstrip()
+            pr_body.rstrip()
             + "\n\n## Self-канал этого policy-PR\n\n"
             + f"- self-канал: `{expected_last}` — последний блок манифеста "
             + "(добавлен `channel_gen self` вторым коммитом, форма записи "
@@ -502,7 +545,7 @@ def apply_proposal(
         )
         url = created.get("url") if isinstance(created, dict) else None
         out(
-            f"opened {url or '#' + str(number)}: {proposal.channel_id} "
+            f"opened {url or '#' + str(number)}: {channel_id} "
             f"+ self-channel {expected_last}"
         )
         return f"opened {url or '#' + str(number)}"
@@ -514,17 +557,839 @@ def apply_proposal(
         raise
 
 
+# ------------------------------------------------------------------ lifecycle
+@dataclass(frozen=True)
+class PauseDecision:
+    """Итог pause-gate: run | paused | unknown."""
+
+    state: str
+    reason: str = ""
+
+
+def pause_decision(value: str | None) -> PauseDecision:
+    """HARNESS_PAUSED: только явный false разрешает запись.
+
+    true -- штатная пауза (no-op без выхода из job'а); пусто/мусор --
+    неизвестное состояние: fail-closed, как у merge-train/channel-cleanup.
+    """
+    text = str(value or "").strip().lower()
+    if text == "false":
+        return PauseDecision("run")
+    if text == "true":
+        return PauseDecision("paused", "HARNESS_PAUSED=true: auto-channel пропущен")
+    return PauseDecision(
+        "unknown",
+        f"pause state неизвестен: HARNESS_PAUSED={value!r}; запись запрещена "
+        "(fail-closed)",
+    )
+
+
+@dataclass
+class LifecycleState:
+    """Идемпотентность одного прогона: PR не обрабатывается дважды."""
+
+    handled: set[int] = field(default_factory=set)
+    updates: int = 0
+
+
+def channel_from_title(title: str) -> str | None:
+    """channel_id из title ``[auto-channel] <id>: ...`` (точный токен).
+
+    Substring-сравнение запрещено: ``fah-shell-5`` -- префикс ``fah-shell-50``.
+    """
+    if not title.startswith(AUTO_CHANNEL_MARKER + " "):
+        return None
+    rest = title[len(AUTO_CHANNEL_MARKER) :].strip()
+    token = rest.split(":", 1)[0].strip()
+    if not CHANNEL_ID_RE.fullmatch(token):
+        return None
+    return token
+
+
+def _pr_number(item: Mapping[str, Any]) -> int | None:
+    number = item.get("number")
+    if isinstance(number, bool) or not isinstance(number, int) or number <= 0:
+        return None
+    return number
+
+
+def own_auto_pr(item: Mapping[str, Any]) -> bool:
+    """Своя auto-channel PR: same-repo ветка auto/channel/*, settings bot, маркер.
+
+    Чужие PR (fork, другой автор, другая ветка) lifecycle не трогает вообще:
+    закрыть можно только собственный auto-канал.
+    """
+    head = str(item.get("headRefName") or "")
+    if not head.startswith(AUTO_BRANCH_PREFIX):
+        return False
+    if bool(item.get("isCrossRepository")):
+        return False
+    owner = SELF_REPO.split("/", 1)[0]
+    if str(((item.get("headRepositoryOwner") or {}).get("login")) or "") != owner:
+        return False
+    author = item.get("author")
+    login = str(author.get("login") or "") if isinstance(author, dict) else ""
+    if login != GIT_IDENTITY_NAME:
+        return False
+    return channel_from_title(str(item.get("title") or "")) is not None
+
+
+def auto_pr_groups(
+    open_prs: Sequence[Mapping[str, Any]],
+) -> dict[str, list[dict[str, Any]]]:
+    """Свои auto-PR, сгруппированные по channel_id из title."""
+    groups: dict[str, list[dict[str, Any]]] = {}
+    for raw in open_prs:
+        if not isinstance(raw, dict) or not own_auto_pr(raw):
+            continue
+        channel = channel_from_title(str(raw.get("title") or ""))
+        if channel is None:  # pragma: no cover - own_auto_pr уже проверил
+            continue
+        groups.setdefault(channel, []).append(raw)
+    return groups
+
+
+def _mergeability(item: Mapping[str, Any]) -> tuple[str, str]:
+    return (
+        str(item.get("mergeable") or "").upper(),
+        str(item.get("mergeStateStatus") or "").upper(),
+    )
+
+
+def _pr_rank(item: Mapping[str, Any]) -> tuple[int, int]:
+    """Лучший PR канала: сначала mergeable-чистый, потом свежий (номер)."""
+    mergeable, status = _mergeability(item)
+    clean = 1 if mergeable == "MERGEABLE" and status not in ("DIRTY", "BEHIND") else 0
+    return clean, _pr_number(item) or 0
+
+
+def needs_refresh(item: Mapping[str, Any]) -> bool:
+    mergeable, status = _mergeability(item)
+    return mergeable == "CONFLICTING" or status in ("DIRTY", "BEHIND")
+
+
+def list_open_prs(runner: Runner, root: Path) -> list[dict[str, Any]]:
+    """Все открытые PR этого репо (полный список, не дефолтные 30)."""
+    listed = runner.run(
+        [
+            "gh",
+            "pr",
+            "list",
+            "--repo",
+            SELF_REPO,
+            "--state",
+            "open",
+            "--json",
+            OPEN_PR_FIELDS,
+            "--limit",
+            str(OPEN_PR_LIST_LIMIT),
+        ],
+        cwd=root,
+        check=True,
+    )
+    try:
+        data = json.loads(listed.stdout or "[]")
+    except json.JSONDecodeError as exc:
+        raise AutoChannelError(f"gh pr list: не JSON: {exc}") from exc
+    if not isinstance(data, list):
+        raise AutoChannelError("gh pr list: ожидался список PR")
+    return [item for item in data if isinstance(item, dict)]
+
+
+def _git(
+    runner: Runner, root: Path, *args: str, check: bool = True
+) -> CommandResult:
+    return runner.run(["git", *args], cwd=root, check=check)
+
+
+def _gh(runner: Runner, root: Path, *args: str) -> CommandResult:
+    return runner.run(["gh", *args], cwd=root, check=True)
+
+
+def _reset_to_remote(runner: Runner, root: Path, branch: str) -> None:
+    _git(runner, root, "reset", "--hard", f"origin/{branch}", check=False)
+
+
+def _comment_pr(runner: Runner, root: Path, number: int, body: str) -> None:
+    _gh(
+        runner, root, "pr", "comment", str(number), "--repo", SELF_REPO, "--body", body
+    )
+
+
+def _close_auto_pr(
+    item: Mapping[str, Any],
+    *,
+    reason: str,
+    runner: Runner,
+    root: Path,
+    out: Callable[[str], None],
+) -> str:
+    """Закрыть СВОЮ auto-PR с audit-комментарием и удалить её ветку."""
+    number = _pr_number(item)
+    head = str(item.get("headRefName") or "")
+    if number is None:
+        raise AutoChannelError(f"auto PR без номера: {item!r}")
+    if not own_auto_pr(item):
+        raise AutoChannelError(
+            f"#{number}: не наша auto-channel PR -- закрытие запрещено"
+        )
+    comment = "\n".join(
+        [
+            LIFECYCLE_MARKER,
+            f"Lifecycle auto-channel: закрываю #{number}.",
+            "",
+            f"- причина: {reason}",
+            "- это наша auto-channel ветка (`auto/channel/*`, settings bot): "
+            "закрытие с audit-комментарием, а не ручной PR;",
+            "- если канал ещё нужен, merge-train предложит его снова, и "
+            "auto-channel откроет свежий PR из актуального `main`.",
+            "- секретов в этом комментарии нет.",
+        ]
+    )
+    _comment_pr(runner, root, number, comment)
+    _gh(runner, root, "pr", "close", str(number), "--repo", SELF_REPO)
+    if head:
+        deleted = _git(runner, root, "push", "origin", "--delete", head, check=False)
+        if deleted.returncode != 0:
+            out(
+                f"#{number}: ветка {head} не удалена: "
+                f"{(deleted.stderr or deleted.stdout).strip()[:200]}"
+            )
+    return f"#{number}: closed ({reason})"
+
+
+_LIFECYCLE_SECTION_RE = re.compile(
+    re.escape(LIFECYCLE_MARKER) + r".*?" + re.escape(LIFECYCLE_SECTION_END),
+    re.S,
+)
+
+
+def with_lifecycle_section(body: str, note: str) -> str:
+    """Заменить lifecycle-секцию тела PR (идемпотентно, без роста тела)."""
+    cleaned = _LIFECYCLE_SECTION_RE.sub("", body or "").rstrip()
+    section = "\n".join(
+        [
+            LIFECYCLE_MARKER,
+            "## Lifecycle этого policy-PR",
+            "",
+            note.strip(),
+            LIFECYCLE_SECTION_END,
+        ]
+    )
+    return (cleaned + "\n\n" if cleaned else "") + section + "\n"
+
+
+def review_path_note(head: str, number: int, head_sha: str) -> str:
+    """Путь к ревью self-канала и честный остаток (fah-core#407)."""
+    return "\n".join(
+        [
+            f"self-канал `fah-manage-settings-{number}` остаётся последним блоком: "
+            f"`head_ref` = `{head}`, native `[test]`, allowed_paths = ровно "
+            "policy-файлы; merger читает его с ветки через `policy_ref` "
+            "(`merger_policy_ref`).",
+            "",
+            "Путь к ревью есть: dispatch `manual-dev-merge` с "
+            f"`channel_id=fah-manage-settings-{number}`, "
+            f"`expected_head_sha={head_sha}`, `policy_ref={head}`, "
+            f"lane `{SELF_REPO}`.",
+            "",
+            "Остаток: merge-train диспатчит только каналы, уже записанные в "
+            "`main`, поэтому автоматический dispatch self-канала из этой ветки "
+            "пока не выполняется -- до отдельного диспетчера self-каналов нужен "
+            "внешний dispatch оператором/merger-bot'ом.",
+        ]
+    )
+
+
+def stale_source_reason(
+    target: Mapping[str, Any] | None, *, read_client: Any, branch_suffix: str
+) -> str:
+    """Причина пересоздания: набор устарел/источник мёртв; '' -- актуален.
+
+    Ошибка GitHub, кроме 404, -- не повод закрывать PR: пробрасываем
+    AutoChannelError, следующий прогон повторит.
+    """
+    if target is None:
+        return ""
+    repository = str(target.get("repository") or "")
+    number = target.get("pr")
+    if (
+        not mdm.REPO_RE.fullmatch(repository)
+        or isinstance(number, bool)
+        or not isinstance(number, int)
+        or number <= 0
+    ):
+        return ""
+    try:
+        live = cg.get_pull(cg.ApiCache(read_client), repository, number)
+    except GitHubError as exc:
+        if exc.status == 404:
+            return f"source PR {repository}#{number} не найден (404)"
+        raise AutoChannelError(
+            f"source PR {repository}#{number} не читается: HTTP {exc.status}"
+        ) from exc
+    if str(live.get("state") or "") != "open":
+        return (
+            f"source PR {repository}#{number} не open "
+            f"({live.get('state') or 'missing'}): канал больше не нужен"
+        )
+    head = live.get("head") if isinstance(live.get("head"), dict) else {}
+    live_ref = str(head.get("ref") or "")
+    live_sha = str(head.get("sha") or "")
+    recorded = str(target.get("head_ref") or "")
+    if live_ref != recorded:
+        return (
+            f"набор устарел: head_ref source PR {live_ref!r} != policy {recorded!r}"
+        )
+    if (
+        branch_suffix
+        and mdm.SHA_RE.fullmatch(live_sha)
+        and not live_sha.startswith(branch_suffix)
+    ):
+        return (
+            f"набор устарел: source head SHA {live_sha[:12]} != ветка "
+            f"{branch_suffix}"
+        )
+    return ""
+
+
+def lifecycle_recreate_body(
+    *,
+    channel_id: str,
+    repository: str,
+    source_pr: int,
+    old_pr: int,
+    reason: str,
+    base_sha: str,
+) -> str:
+    return "\n".join(
+        [
+            f"Авто-канал (T133(2)): policy-запись для {repository}#{source_pr}.",
+            "",
+            f"- канал: `{channel_id}`",
+            f"- lifecycle: старый auto-channel PR #{old_pr} закрыт ({reason});",
+            f"- этот PR открыт заново из свежего `main` @ "
+            f"`{base_sha[:12] or 'unknown'}`.",
+            "",
+            "## Почему пересоздан",
+            "",
+            "Второй порядок deadlock (fah-core#407): merge-train не предлагает "
+            "канал, пока он есть в открытой policy-PR, а dirty policy-PR никто "
+            "не перебазирует -- канал не попадает в main никогда. Lifecycle "
+            "обновляет ветку merge'ем main, а при неустранимом конфликте "
+            "закрывает старый PR с audit-комментарием и открывает новый.",
+            "",
+            "## Self-канал",
+            "",
+            "Self-канал этого PR добавляется `channel_gen self` после создания "
+            "PR: merger читает его с ветки через `policy_ref`, путь к ревью и "
+            "остаток -- в audit-комментарии закрытого PR и в fah-core#407.",
+        ]
+    ) + "\n"
+
+
+def recreate_auto_pr(
+    item: Mapping[str, Any],
+    *,
+    channel_id: str,
+    target: Mapping[str, Any] | None,
+    reason: str,
+    runner: Runner,
+    root: Path,
+    read_client: Any,
+    out: Callable[[str], None],
+) -> str:
+    """Закрыть старый auto-PR (audit) и открыть новый из свежего main."""
+    number = _pr_number(item)
+    if number is None:
+        raise AutoChannelError(f"auto PR без номера: {item!r}")
+    _close_auto_pr(item, reason=reason, runner=runner, root=root, out=out)
+    if target is None:
+        return f"#{number}: closed; записи канала в ветке нет -- новый PR не открываю"
+    repository = str(target.get("repository") or "")
+    source_pr = target.get("pr")
+    if (
+        not mdm.REPO_RE.fullmatch(repository)
+        or isinstance(source_pr, bool)
+        or not isinstance(source_pr, int)
+        or source_pr <= 0
+    ):
+        return f"#{number}: closed; запись канала битая -- новый PR не открываю"
+    try:
+        live = cg.get_pull(cg.ApiCache(read_client), repository, source_pr)
+    except GitHubError as exc:
+        return (
+            f"#{number}: closed; source PR не читается (HTTP {exc.status}) -- "
+            "новый PR не открываю"
+        )
+    head = live.get("head") if isinstance(live.get("head"), dict) else {}
+    head_sha = str(head.get("sha") or "")
+    if str(live.get("state") or "") != "open" or not mdm.SHA_RE.fullmatch(head_sha):
+        return (
+            f"#{number}: closed; source PR не open/без exact SHA -- "
+            "новый PR не нужен"
+        )
+    branch = policy_branch(repository, source_pr, head_sha)
+    base = _git(runner, root, "rev-parse", "origin/main").stdout.strip()
+    title = f"{AUTO_CHANNEL_MARKER} {channel_id}: policy для {repository}#{source_pr}"
+    body = lifecycle_recreate_body(
+        channel_id=channel_id,
+        repository=repository,
+        source_pr=source_pr,
+        old_pr=number,
+        reason=reason,
+        base_sha=base,
+    )
+    outcome = open_policy_pr(
+        runner=runner,
+        root=root,
+        read_client=read_client,
+        channel_id=channel_id,
+        repository=repository,
+        source_pr=source_pr,
+        branch=branch,
+        pr_title=title,
+        pr_body=body,
+        out=out,
+    )
+    return f"#{number}: recreated ({reason}) -> {outcome}"
+
+
+def _push_branch_force(
+    runner: Runner, root: Path, branch: str, expected: str
+) -> None:
+    """Force-push с ЯВНЫМ lease по exact SHA: чужой push не затирается.
+
+    Неявный ``--force-with-lease`` доверяет локальному remote-tracking ref;
+    явная форма фиксирует ожидаемый SHA в команде.  Нет exact SHA -- отказ.
+    """
+    if not mdm.SHA_RE.fullmatch(expected or ""):
+        raise AutoChannelError(
+            f"force-push {branch}: нет exact SHA ожидаемого head "
+            f"({expected or 'missing'}); clobber запрещён"
+        )
+    _git(
+        runner,
+        root,
+        "push",
+        f"--force-with-lease={branch}:{expected}",
+        "-u",
+        "origin",
+        branch,
+    )
+
+
+def rebuild_auto_pr(
+    item: Mapping[str, Any],
+    *,
+    channel_id: str,
+    target: Mapping[str, Any] | None,
+    reason: str,
+    runner: Runner,
+    root: Path,
+    read_client: Any,
+    out: Callable[[str], None],
+) -> str:
+    """Пересобрать ветку на свежем main in place (номер PR не меняется).
+
+    main -- эталон: канал источника и self-канал переносятся заново
+    ``channel_gen`` (комментарии/guard/счётчики по правилам генератора),
+    затем --force-with-lease push с явным ожидаемым SHA.  Если канал больше
+    нельзя перенести (уже покрыт main, head_ref занят, source PR мёртв), PR
+    закрывается с audit-комментарием: вечная dirty-ветка не остаётся.
+    """
+    number = _pr_number(item)
+    if number is None:
+        raise AutoChannelError(f"auto PR без номера: {item!r}")
+    head = str(item.get("headRefName") or "")
+    if target is None:
+        return recreate_auto_pr(
+            item,
+            channel_id=channel_id,
+            target=target,
+            reason=reason,
+            runner=runner,
+            root=root,
+            read_client=read_client,
+            out=out,
+        )
+    repository = str(target.get("repository") or "")
+    source_pr = target.get("pr")
+    if (
+        not mdm.REPO_RE.fullmatch(repository)
+        or isinstance(source_pr, bool)
+        or not isinstance(source_pr, int)
+        or source_pr <= 0
+    ):
+        return recreate_auto_pr(
+            item,
+            channel_id=channel_id,
+            target=None,
+            reason=reason,
+            runner=runner,
+            root=root,
+            read_client=read_client,
+            out=out,
+        )
+    _git(runner, root, "fetch", "origin", "main")
+    _git(runner, root, "fetch", "origin", head)
+    expected = _git(runner, root, "rev-parse", f"origin/{head}").stdout.strip()
+    _git(runner, root, "checkout", "-B", head, "origin/main")
+    outcome = _generator(read_client, root).add(repository, [source_pr], write=True)
+    if outcome.refused:
+        detail = next(
+            (a.detail for a in outcome.actions if a.action == "refused"), ""
+        )
+        _reset_to_remote(runner, root, head)
+        _close_auto_pr(
+            item,
+            reason=f"{reason}; channel_gen add refused: {detail}",
+            runner=runner,
+            root=root,
+            out=out,
+        )
+        return f"#{number}: closed (канал не переносится: {detail})"
+    if not outcome.changed:
+        _reset_to_remote(runner, root, head)
+        _close_auto_pr(
+            item,
+            reason=f"{reason}; канал уже покрыт main",
+            runner=runner,
+            root=root,
+            out=out,
+        )
+        return f"#{number}: closed (канал уже в main)"
+    # Target-канал коммитится ДО self: channel_gen пишет только в чистое
+    # дерево (post-write guard _apply_mutation), как в обычном apply-flow.
+    _offline_gate(_generator(read_client, root))
+    _git(runner, root, "add", *POLICY_FILES)
+    _git(
+        runner,
+        root,
+        "commit",
+        "-m",
+        f"policy: rebuild auto-channel #{number} on main (lifecycle)",
+    )
+    self_outcome = _generator(read_client, root).self_channel(
+        number, update_branch=True, write=True
+    )
+    if self_outcome.refused:
+        detail = next(
+            (a.detail for a in self_outcome.actions if a.action == "refused"), ""
+        )
+        _reset_to_remote(runner, root, head)
+        return f"#{number}: skip -- channel_gen self refused: {detail} (PR не тронут)"
+    _offline_gate(_generator(read_client, root))
+    if _git(runner, root, "status", "--porcelain").stdout.strip():
+        _git(runner, root, "add", *POLICY_FILES)
+        _git(
+            runner,
+            root,
+            "commit",
+            "-m",
+            f"policy: refresh self-channel of #{number} (lifecycle rebuild)",
+        )
+    head_now = _git(runner, root, "rev-parse", "HEAD").stdout.strip()
+    _push_branch_force(runner, root, head, expected)
+    note = "\n".join(
+        [
+            f"Ветка пересобрана на свежем `main` (было: {reason}); "
+            f"новый head `{head_now}`, force-push с lease по `{expected[:12]}`.",
+            "",
+            review_path_note(head, number, head_now),
+        ]
+    )
+    _gh(
+        runner,
+        root,
+        "pr",
+        "edit",
+        str(number),
+        "--repo",
+        SELF_REPO,
+        "--body",
+        with_lifecycle_section(str(item.get("body") or ""), note),
+    )
+    return f"#{number}: rebuilt on main ({reason})"
+
+
+def refresh_auto_pr(
+    item: Mapping[str, Any],
+    *,
+    channel_id: str,
+    runner: Runner,
+    root: Path,
+    read_client: Any,
+    out: Callable[[str], None],
+) -> str:
+    """Обновить одну dirty auto-PR: merge main -> self -> gate -> push.
+
+    Конфликт merge или непроходимый offline gate -- детерминированная
+    пересборка ветки на свежем main (тот же PR); чужие правки не угадываются.
+    """
+    number = _pr_number(item)
+    if number is None:
+        raise AutoChannelError(f"auto PR без номера: {item!r}")
+    head = str(item.get("headRefName") or "")
+    if not head.startswith(AUTO_BRANCH_PREFIX):
+        raise AutoChannelError(f"#{number}: ветка {head!r} не auto/channel/*")
+    branch_group = head.rsplit("-", 1)[0] + "-"
+    suffix = head[len(branch_group) :] if head.startswith(branch_group) else ""
+    if not re.fullmatch(r"[0-9a-f]{12}", suffix):
+        suffix = ""
+    _git(runner, root, "fetch", "origin", head)
+    base = _git(runner, root, "rev-parse", f"origin/{head}").stdout.strip()
+    _git(runner, root, "checkout", "-B", head, f"origin/{head}")
+    manifest = cg.PolicyManifest(root / POLICY_FILES[0])
+    raw = manifest.lenient_channels().get(channel_id)
+    target = raw if isinstance(raw, dict) and raw.get("enabled") is True else None
+    stale = stale_source_reason(
+        target, read_client=read_client, branch_suffix=suffix
+    )
+    if stale:
+        _reset_to_remote(runner, root, head)
+        return recreate_auto_pr(
+            item,
+            channel_id=channel_id,
+            target=target,
+            reason=stale,
+            runner=runner,
+            root=root,
+            read_client=read_client,
+            out=out,
+        )
+    merged = _git(
+        runner,
+        root,
+        "merge",
+        "origin/main",
+        "--no-edit",
+        "-m",
+        f"merge origin/main into {head} (auto-channel lifecycle)",
+        check=False,
+    )
+    if merged.returncode != 0:
+        _git(runner, root, "merge", "--abort", check=False)
+        _reset_to_remote(runner, root, head)
+        return rebuild_auto_pr(
+            item,
+            channel_id=channel_id,
+            target=target,
+            reason="конфликт merge main в policy-файлах",
+            runner=runner,
+            root=root,
+            read_client=read_client,
+            out=out,
+        )
+    # Сначала offline strict gate по СМЕРЖЕННОМУ дереву: если merge дал
+    # семантически битый манифест/guard (дубль канала, счётчики), это
+    # неустранимо -- детерминированный путь recreate, а не вечный dirty PR.
+    try:
+        _offline_gate(_generator(read_client, root))
+    except AutoChannelError as exc:
+        _reset_to_remote(runner, root, head)
+        return rebuild_auto_pr(
+            item,
+            channel_id=channel_id,
+            target=target,
+            reason=f"offline gate после merge main: {exc}",
+            runner=runner,
+            root=root,
+            read_client=read_client,
+            out=out,
+        )
+    self_outcome = _generator(read_client, root).self_channel(
+        number, update_branch=True, write=True
+    )
+    if self_outcome.refused:
+        detail = next(
+            (a.detail for a in self_outcome.actions if a.action == "refused"), ""
+        )
+        _reset_to_remote(runner, root, head)
+        return f"#{number}: skip -- channel_gen self refused: {detail} (PR не тронут)"
+    try:
+        _offline_gate(_generator(read_client, root))
+    except AutoChannelError as exc:
+        _reset_to_remote(runner, root, head)
+        return rebuild_auto_pr(
+            item,
+            channel_id=channel_id,
+            target=target,
+            reason=f"self-канал: offline gate: {exc}",
+            runner=runner,
+            root=root,
+            read_client=read_client,
+            out=out,
+        )
+    if _git(runner, root, "status", "--porcelain").stdout.strip():
+        _git(runner, root, "add", *POLICY_FILES)
+        _git(
+            runner,
+            root,
+            "commit",
+            "-m",
+            f"policy: refresh self-channel of #{number} (auto-channel lifecycle)",
+        )
+    head_now = _git(runner, root, "rev-parse", "HEAD").stdout.strip()
+    if head_now == base:
+        return f"#{number}: noop -- ветка уже содержит main"
+    _git(runner, root, "push", "origin", head)
+    note = "\n".join(
+        [
+            f"Ветка обновлена merge `origin/main`; новый head `{head_now}`.",
+            "",
+            review_path_note(head, number, head_now),
+        ]
+    )
+    _gh(
+        runner,
+        root,
+        "pr",
+        "edit",
+        str(number),
+        "--repo",
+        SELF_REPO,
+        "--body",
+        with_lifecycle_section(str(item.get("body") or ""), note),
+    )
+    return f"#{number}: updated (merge main -> {head_now[:12]})"
+
+
+def run_lifecycle(
+    *,
+    runner: Runner,
+    root: Path,
+    read_client: Any,
+    pause_value: str | None,
+    dry_run: bool = False,
+    max_updates: int = LIFECYCLE_BUDGET,
+    out: Callable[[str], None] = print,
+) -> list[str]:
+    """Один проход по открытым auto-channel PR: обновить/пересоздать/закрыть.
+
+    Работает НЕ от proposals: merge-train блокирует канал, пока открыта
+    policy-PR на него (PolicyDraftIndex), поэтому plan artifact для таких
+    каналов пуст -- второй порядок deadlock fah-core#407.
+    """
+    root = Path(root)
+    pause = pause_decision(pause_value)
+    if pause.state == "unknown":
+        raise AutoChannelError(pause.reason)
+    if pause.state == "paused":
+        out(pause.reason)
+        return []
+    open_prs = list_open_prs(runner, root)
+    _git(runner, root, "fetch", "origin", "main")
+    shown = _git(runner, root, "show", "origin/main:manual-dev-channels.yml")
+    main_channels = cg.PolicyManifest.from_text(
+        shown.stdout, root / POLICY_FILES[0]
+    ).lenient_channels()
+    groups = auto_pr_groups(open_prs)
+    state = LifecycleState()
+    reports: list[str] = []
+    for channel_id in sorted(groups):
+        ranked = sorted(groups[channel_id], key=_pr_rank, reverse=True)
+        keeper = ranked[0]
+        for duplicate in ranked[1:]:
+            number = _pr_number(duplicate)
+            if number is None or number in state.handled:
+                continue
+            state.handled.add(number)
+            reason = (
+                f"дубликат канала `{channel_id}`: оставлен "
+                f"#{_pr_number(keeper)}"
+            )
+            if dry_run:
+                reports.append(f"#{number}: would close duplicate of #{_pr_number(keeper)}")
+                continue
+            reports.append(
+                _close_auto_pr(
+                    duplicate, reason=reason, runner=runner, root=root, out=out
+                )
+            )
+        number = _pr_number(keeper)
+        if number is None or number in state.handled:
+            continue
+        base_ref = str(keeper.get("baseRefName") or "")
+        if base_ref and base_ref != "main":
+            reports.append(f"#{number}: skip -- base {base_ref!r} != main")
+            continue
+        if channel_id in main_channels:
+            state.handled.add(number)
+            reason = f"канал `{channel_id}` уже в main"
+            if dry_run:
+                reports.append(f"#{number}: would close -- {reason}")
+                continue
+            reports.append(
+                _close_auto_pr(keeper, reason=reason, runner=runner, root=root, out=out)
+            )
+            continue
+        mergeable, status = _mergeability(keeper)
+        if mergeable == "UNKNOWN" or not mergeable:
+            reports.append(f"#{number}: skip -- mergeability unknown")
+            continue
+        if not needs_refresh(keeper):
+            reports.append(f"#{number}: skip -- fresh/clean ({mergeable}/{status or '-'})")
+            continue
+        if state.updates >= max_updates:
+            reports.append(
+                f"#{number}: skip -- бюджет {max_updates} исчерпан (следующий прогон)"
+            )
+            continue
+        state.handled.add(number)
+        state.updates += 1
+        if dry_run:
+            reports.append(f"#{number}: would refresh ({mergeable}/{status or '-'})")
+            continue
+        try:
+            reports.append(
+                refresh_auto_pr(
+                    keeper,
+                    channel_id=channel_id,
+                    runner=runner,
+                    root=root,
+                    read_client=read_client,
+                    out=out,
+                )
+            )
+        except (AutoChannelError, cg.ChannelGenError) as exc:
+            reports.append(f"#{number}: ERROR {exc}")
+    _git(runner, root, "checkout", "-f", "main", check=False)
+    for report in reports:
+        out(report)
+    return reports
+
+
 # ------------------------------------------------------------------------ main
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Применение auto-channel proposals merge-train'а."
+        description="Применение auto-channel proposals merge-train'а и "
+        "lifecycle открытых auto-channel policy-PR."
     )
-    parser.add_argument("command", choices=("extract", "apply", "apply-all"))
-    parser.add_argument("--plan", required=True, help="merge-train-plan.json")
+    parser.add_argument(
+        "command", choices=("extract", "apply", "apply-all", "lifecycle")
+    )
+    parser.add_argument("--plan", default="", help="merge-train-plan.json")
     parser.add_argument(
         "--channel-id", default="", help="apply: какой proposal применить"
     )
     parser.add_argument("--out", default="", help="extract: куда сохранить JSON")
+    parser.add_argument(
+        "--pause-value",
+        default=None,
+        help=f"{PAUSE_ENV} (vars репозитория); default -- env",
+    )
+    parser.add_argument(
+        "--max-updates",
+        type=int,
+        default=LIFECYCLE_BUDGET,
+        help="lifecycle: предел обновлений за прогон",
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="lifecycle: только отчёт, без записи",
+    )
     return parser
 
 
@@ -538,39 +1403,58 @@ def main(
 ) -> int:
     args = build_parser().parse_args(argv)
     root_path = Path(root or os.getcwd())
-    try:
-        plan = json.loads(Path(args.plan).read_text(encoding="utf-8"))
-        proposals = extract_proposals(plan)
-    except (OSError, json.JSONDecodeError) as exc:
-        print(f"auto_channel: plan не читается: {exc}", file=sys.stderr)
-        return 2
-    except AutoChannelError as exc:
-        print(f"auto_channel: {exc}", file=sys.stderr)
-        return 2
-    if args.command == "extract":
-        payload = json.dumps(
-            [proposal.as_dict() for proposal in proposals],
-            ensure_ascii=False,
-            indent=2,
-        )
-        if args.out:
-            Path(args.out).write_text(payload + "\n", encoding="utf-8")
-        else:
-            print(payload)
-        return 0
-    if args.command == "apply":
-        proposals = [
-            proposal
-            for proposal in proposals
-            if proposal.channel_id == args.channel_id
-        ]
-        if len(proposals) != 1:
+    proposals: list[Proposal] = []
+    if args.command != "lifecycle":
+        if not args.plan:
             print(
-                "auto_channel: --channel-id должен выбрать ровно один proposal "
-                f"({args.channel_id!r})",
-                file=sys.stderr,
+                "auto_channel: --plan обязателен для этой команды", file=sys.stderr
             )
             return 2
+        try:
+            plan = json.loads(Path(args.plan).read_text(encoding="utf-8"))
+            proposals = extract_proposals(plan)
+        except (OSError, json.JSONDecodeError) as exc:
+            print(f"auto_channel: plan не читается: {exc}", file=sys.stderr)
+            return 2
+        except AutoChannelError as exc:
+            print(f"auto_channel: {exc}", file=sys.stderr)
+            return 2
+        if args.command == "extract":
+            payload = json.dumps(
+                [proposal.as_dict() for proposal in proposals],
+                ensure_ascii=False,
+                indent=2,
+            )
+            if args.out:
+                Path(args.out).write_text(payload + "\n", encoding="utf-8")
+            else:
+                print(payload)
+            return 0
+        if args.command == "apply":
+            proposals = [
+                proposal
+                for proposal in proposals
+                if proposal.channel_id == args.channel_id
+            ]
+            if len(proposals) != 1:
+                print(
+                    "auto_channel: --channel-id должен выбрать ровно один proposal "
+                    f"({args.channel_id!r})",
+                    file=sys.stderr,
+                )
+                return 2
+    pause_value = (
+        args.pause_value
+        if args.pause_value is not None
+        else os.environ.get(PAUSE_ENV)
+    )
+    pause = pause_decision(pause_value)
+    if pause.state == "unknown":
+        print(f"auto_channel: {pause.reason}", file=sys.stderr)
+        return 2
+    if pause.state == "paused":
+        out(pause.reason)
+        return 0
     _ensure_git_identity()
     if runner is None:
         write_token = os.environ.get("APP_TOKEN") or os.environ.get("GH_TOKEN") or ""
@@ -580,6 +1464,29 @@ def main(
             os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN") or ""
         )
         read_client = GitHub(token=read_token)
+    if args.command == "lifecycle":
+        try:
+            run_lifecycle(
+                runner=runner,
+                root=root_path,
+                read_client=read_client,
+                pause_value=pause_value,
+                dry_run=args.dry_run,
+                max_updates=args.max_updates,
+                out=out,
+            )
+        except AutoChannelError as exc:
+            print(f"auto_channel: {exc}", file=sys.stderr)
+            return 2
+        except (
+            GitHubError,
+            cg.ChannelGenError,
+            mdm.ManualDevMergeError,
+            RuntimeError,
+        ) as exc:
+            print(f"auto_channel: {exc}", file=sys.stderr)
+            return 1
+        return 0
     failures = 0
     for proposal in proposals:
         try:
