@@ -8354,7 +8354,7 @@ class MainTest(unittest.TestCase):
         blob = json.dumps(payload)
         self.assertNotIn("\r", blob)
         self.assertNotIn("\x0b", blob)
-        self.assertIn("Verdict: reject", payload["summary"])
+        self.assertIn("Verdict: reject", payload["spec"]["summary"])
 
     def test_main_masks_secret_in_forwarded_review_fix(self) -> None:
         policy = _enabled_fixture(POLICIES["core-233"])
