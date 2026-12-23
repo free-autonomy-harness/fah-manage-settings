@@ -133,6 +133,11 @@ POLICY_FILE = "manual-dev-channels.yml"
 # (scripts/dispatch.py: handle_review_fix / handle_merge_failure).
 REVIEW_FIX_DISPATCH_EVENT = "review-fix"
 MERGE_FAILURE_DISPATCH_EVENT = "merge-failure"
+# Недоставленный сигнал не должен теряться: result-artifact несёт явный
+# retryable-маркер, по которому merge_train повторяет merger в пределах cap'а
+# (иначе запись «merger уже диспатчился» запирает review-fix навсегда).
+FORWARD_ERROR_FIELD = "forward_error"
+FORWARD_ERROR_CLASS = "retryable"
 # Лимиты и формы, которые строго валидирует fah-core при приёме события
 # (core scripts/dispatch.py: REVIEW_FIX_TITLE_LIMIT=500,
 # REVIEW_FIX_POINT_LIMIT=1000, REVIEW_FIX_SUMMARY_LIMIT=2000,
@@ -2878,6 +2883,29 @@ def _dispatch_error_text(gh: Any, exc: Exception) -> str:
     )
 
 
+def _record_forward_failure(result: dict[str, Any], event: str) -> None:
+    """Явный retryable-маркер недоставленного сигнала (payload не пишем).
+
+    Merger уже завершился failure, но доставка сигнала -- отдельная попытка:
+    её сбой должен быть виден train'у как retryable, иначе дедуп review-fix
+    по записи «merger уже диспатчился» больше не повторит отправку для этого
+    SHA. В artifact попадают только класс ошибки и имена событий.
+    """
+    entry = result.get(FORWARD_ERROR_FIELD)
+    if not isinstance(entry, dict):
+        entry = {}
+    events = entry.get("events")
+    events = [str(item) for item in events] if isinstance(events, list) else []
+    if event and event not in events:
+        events.append(event)
+    entry["error_class"] = FORWARD_ERROR_CLASS
+    entry["events"] = events
+    result[FORWARD_ERROR_FIELD] = entry
+    # Верхнеуровневый error_class -- простой явный маркер для читателей
+    # артефакта; merge_train при forward_error предпочитает его же.
+    result["error_class"] = FORWARD_ERROR_CLASS
+
+
 def forward_failure_events(gh: Any, result: dict[str, Any]) -> list[str]:
     """Best-effort отправка сигналов сбоя в fah-core (repository_dispatch).
 
@@ -2888,7 +2916,9 @@ def forward_failure_events(gh: Any, result: dict[str, Any]) -> list[str]:
     Ровно один сигнал за прогон: приоритет у review-fix (content reject);
     merge-failure для content-reject не дублируется (build_merge_failure_signal
     для него возвращает None, но защита стоит и здесь). Сбой отправки НЕ меняет
-    исход merger'а (fail уже зафиксирован в result/exit code), только лог.
+    исход merger'а (fail уже зафиксирован в result/exit code), но НЕ молчит:
+    ``_record_forward_failure`` пишет retryable-маркер в result, и train может
+    повторить merger в пределах cap'а. Payload и секреты не логируются.
     """
     forwarded: list[str] = []
     if gh is None:
@@ -2912,6 +2942,7 @@ def forward_failure_events(gh: Any, result: dict[str, Any]) -> list[str]:
                 },
             )
         except Exception as exc:  # noqa: BLE001 - исход reject важнее форварда
+            _record_forward_failure(result, REVIEW_FIX_DISPATCH_EVENT)
             print(
                 f"manual_dev_merge: dispatch {REVIEW_FIX_DISPATCH_EVENT} "
                 f"в {CORE_REPO} не удался: {type(exc).__name__}: "
@@ -2938,6 +2969,7 @@ def forward_failure_events(gh: Any, result: dict[str, Any]) -> list[str]:
                 },
             )
         except Exception as exc:  # noqa: BLE001 - исход сбоя важнее форварда
+            _record_forward_failure(result, MERGE_FAILURE_DISPATCH_EVENT)
             print(
                 f"manual_dev_merge: dispatch {MERGE_FAILURE_DISPATCH_EVENT} "
                 f"в {CORE_REPO} не удался: {type(exc).__name__}: "
@@ -3592,11 +3624,19 @@ def main(argv: list[str] | None = None) -> int:
         attach_merge_failure_signal(result, exc, gh=gh)
         print(f"manual_dev_merge: ошибка: {result['reason']}", file=sys.stderr)
 
+    # T127: форвард сигнала в fah-core ДО фиксации артефакта. Сбой отправки
+    # не меняет exit code, но обязан попасть в result (error_class=retryable),
+    # иначе train по записи «merger уже диспатчился» не повторит review-fix.
+    try:
+        forward_failure_events(gh, result)
+    except Exception as exc:  # noqa: BLE001 - артефакт важнее форварда
+        _record_forward_failure(result, "forward")
+        print(
+            f"manual_dev_merge: forward упал неожиданно: {type(exc).__name__}",
+            file=sys.stderr,
+        )
     _write_result(args.out, result)
     print(json.dumps(result, ensure_ascii=False))
-    # T127: форвард сигнала в fah-core ПОСЛЕ фиксации результата (артефакт и
-    # stdout уже записаны); сбой отправки не меняет exit code.
-    forward_failure_events(gh, result)
     return 0 if result.get("merged") else 1
 
 

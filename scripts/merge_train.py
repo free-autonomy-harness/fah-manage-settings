@@ -1405,6 +1405,10 @@ class DispatchRecord:
     pr: int = 0
     review_class: str = ""  # unavailable | stale | reject | approved | ...
     error_class: str = ""  # infra | retryable | owner | content | ""
+    # Сигнал (review-fix/merge-failure) не доставлен в fah-core: это
+    # retryable-сбой доставки, а не вердикт merge. Дедуп review-fix такой
+    # прогон не запирает -- train повторяет merger в пределах cap'а.
+    forward_failed: bool = False
 
 
 def dispatch_stage(record: DispatchRecord) -> str:
@@ -1423,6 +1427,11 @@ def dispatch_stage(record: DispatchRecord) -> str:
         return "conclusion:" + (record.conclusion or "unknown")
     if record.review_class in ("unavailable", "stale"):
         return STAGE_META_REVIEW
+    if record.forward_failed:
+        # Недоставленный сигнал -- попытка стадии merge-failure независимо от
+        # того, успел ли merger зафиксировать meta_review_dispatched: повтор
+        # ограничен merge-failure cap'ом, а не pre-review.
+        return STAGE_MERGE_FAILURE
     if not record.meta_review_dispatched:
         return STAGE_PRE_REVIEW
     if record.error_class in ("infra", "retryable"):
@@ -1572,11 +1581,24 @@ class RunHistory:
                 elif "reject" in review_text:
                     review_class = "reject"
             signal = result.get("merge_failure_signal")
-            error_class = (
+            signal_class = (
                 str(signal.get("error_class") or "")
                 if isinstance(signal, dict)
                 else ""
-            ) or str(result.get("error_class") or "")
+            )
+            # Недоставленный сигнал важнее класса самого merge-сбоя: повтор
+            # нужен для доставки, а не для переоценки вердикта.
+            forward = result.get("forward_error")
+            forward_class = (
+                str(forward.get("error_class") or "")
+                if isinstance(forward, dict)
+                else ""
+            )
+            error_class = (
+                forward_class
+                or signal_class
+                or str(result.get("error_class") or "")
+            )
             records.setdefault(head_sha, []).append(
                 DispatchRecord(
                     run_id=_run_int_id(run),
@@ -1593,6 +1615,7 @@ class RunHistory:
                     pr=_result_int(result, "pr"),
                     review_class=review_class,
                     error_class=error_class,
+                    forward_failed=forward_class in ("infra", "retryable"),
                 )
             )
         self._records = records
@@ -2643,6 +2666,7 @@ def evaluate_channel(
     cap = 0
     retry_class = ""
     backoff = 0.0
+    review_fix_retry = False
     if review.kind == "reject":
         # Reject терминален для MERGE, но не для review-fix: merger --
         # единственный эмиттер repository_dispatch ``review-fix`` в fah-core,
@@ -2665,7 +2689,16 @@ def evaluate_channel(
             and latest.conclusion == "failure"
             and latest.error_class in ("infra", "retryable")
         )
-        if reject_seen or (prior and not retryable_failure):
+        # Сбой ДОСТАВКИ сигнала (forward_error) -- не вердикт review: дедуп
+        # review-fix его не запирает, повтор merger'а ограничен cap'ом
+        # merge-failure ниже. Content/owner по-прежнему без повторов.
+        delivery_retry = (
+            retryable_failure and latest is not None and latest.forward_failed
+        )
+        review_fix_retry = delivery_retry
+        if (reject_seen and not delivery_retry) or (
+            prior and not retryable_failure
+        ):
             log_retry_decision(
                 channel_id=policy.channel_id,
                 pr=policy.pr,
@@ -2906,6 +2939,7 @@ def evaluate_channel(
                 )
                 if (
                     not latest.meta_review_dispatched
+                    and not latest.forward_failed
                     and pre_attempts <= retry.max_pre_review_retries
                 ):
                     # Merger упал ДО dispatch'а meta-review (например blocked
@@ -3035,6 +3069,7 @@ def evaluate_channel(
         cap=cap,
         retry_class=retry_class,
         backoff=backoff,
+        review_fix=review_fix_retry,
     )
 
 

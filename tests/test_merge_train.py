@@ -477,6 +477,7 @@ class MergeTrainTestCase(unittest.TestCase):
         review_unavailable_run_id: int = 0,
         review_class: str = "",
         error_class: str = "",
+        forward_error_class: str = "",
         channel_id: str = "",
         pr: int = 0,
     ) -> None:
@@ -508,6 +509,13 @@ class MergeTrainTestCase(unittest.TestCase):
             result["review_class"] = review_class
         if error_class:
             result["merge_failure_signal"] = {"error_class": error_class}
+        if forward_error_class:
+            # Так merger помечает сбой доставки review-fix/merge-failure.
+            result["forward_error"] = {
+                "error_class": forward_error_class,
+                "events": ["review-fix"],
+            }
+            result["error_class"] = forward_error_class
         if channel_id:
             result["channel_id"] = channel_id
         if pr:
@@ -2771,6 +2779,89 @@ class RejectReviewFixDispatchTest(MergeTrainTestCase):
         )
         decision = self.evaluate(policy, runs=self._runs_payload())
         self.assertFalse(decision.dispatch)
+
+    def test_forward_failure_retries_review_fix_once_within_cap(self) -> None:
+        # Merger дошёл до reject и собрал review-fix spec, но доставка в
+        # fah-core упала: это retryable, дедуп review-fix повтор не запирает.
+        policy = channel()
+        self.setup_reject(policy)
+        self.add_run(
+            910,
+            HEAD_SHA,
+            conclusion="failure",
+            review_class="reject",
+            forward_error_class="retryable",
+        )
+        decision = self.evaluate(policy, runs=self._runs_payload())
+        self.assertTrue(decision.dispatch)
+        self.assertTrue(decision.review_fix)
+        self.assertEqual(decision.stage, mt.STAGE_MERGE_FAILURE)
+        self.assertEqual(decision.retry_class, "retryable")
+        self.assertEqual(decision.attempt, 1)
+        self.assertEqual(decision.cap, 1)
+        # Второй retryable-сбой доставки подряд: cap исчерпан, без цикла.
+        self.add_run(
+            911,
+            HEAD_SHA,
+            conclusion="failure",
+            review_class="reject",
+            forward_error_class="retryable",
+        )
+        decision = self.evaluate(policy, runs=self._runs_payload())
+        self.assertFalse(decision.dispatch)
+        self.assertIn("cap", decision.reason)
+
+    def test_forward_failure_respects_zero_merge_failure_cap(self) -> None:
+        policy = channel()
+        self.setup_reject(policy)
+        self.add_run(
+            910,
+            HEAD_SHA,
+            conclusion="failure",
+            review_class="reject",
+            forward_error_class="retryable",
+        )
+        decision = self.evaluate(
+            policy,
+            runs=self._runs_payload(),
+            retry=mt.RetryPolicy(max_merge_failure_retries=0),
+        )
+        self.assertFalse(decision.dispatch)
+        self.assertIn("cap", decision.reason)
+
+    def test_content_and_owner_rejects_never_retry(self) -> None:
+        policy = channel()
+        self.setup_reject(policy)
+        for run_id, error_class in ((910, "content"), (911, "owner")):
+            self.add_run(
+                run_id,
+                HEAD_SHA,
+                conclusion="failure",
+                review_class="reject",
+                error_class=error_class,
+            )
+            decision = self.evaluate(policy, runs=self._runs_payload())
+            self.assertFalse(decision.dispatch)
+            self.assertIn("уже диспатчился", decision.reason)
+
+    def test_successful_forward_after_retry_stops_repeats(self) -> None:
+        policy = channel()
+        self.setup_reject(policy)
+        self.add_run(
+            910,
+            HEAD_SHA,
+            conclusion="failure",
+            review_class="reject",
+            forward_error_class="retryable",
+        )
+        self.assertTrue(self.evaluate(policy, runs=self._runs_payload()).dispatch)
+        # Повторный прогон доставил сигнал: reject без error_class.
+        self.add_run(
+            911, HEAD_SHA, conclusion="failure", review_class="reject"
+        )
+        decision = self.evaluate(policy, runs=self._runs_payload())
+        self.assertFalse(decision.dispatch)
+        self.assertIn("уже диспатчился", decision.reason)
 
 
 # ------------------------------------ unavailable retry cap and recovery
