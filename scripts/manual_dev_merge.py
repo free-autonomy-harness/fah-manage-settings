@@ -2705,18 +2705,13 @@ def build_merge_failure_signal(
     checked = checked_stages(result)
     http_status = _http_status(error)
     run_id, details_url = _merger_run_context()
-    pr_raw = result.get("pr")
-    pr = (
-        int(pr_raw)
-        if isinstance(pr_raw, int) and not isinstance(pr_raw, bool) and pr_raw > 0
-        else 0
-    )
+    repo, pr, head_sha = _merge_failure_coords(result)
     return {
         "kind": MERGE_FAILURE_SIGNAL_KIND,
         "version": MERGE_FAILURE_SIGNAL_VERSION,
-        "repo": str(result.get("repo") or ""),
+        "repo": repo,
         "pr": pr,
-        "head_sha": str(result.get("head_sha") or ""),
+        "head_sha": head_sha,
         "run_id": run_id,
         "details_url": details_url,
         "error_class": classify_merge_failure(
@@ -2872,6 +2867,78 @@ def _core_repo_valid(repo: Any) -> bool:
         and not owner.endswith(("-", "."))
         and not name.endswith(".")
     )
+
+
+def _positive_int(value: Any) -> int:
+    """Положительный int (bool не считается), иначе 0."""
+    if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+        return int(value)
+    return 0
+
+
+def _channel_id_pr(channel_id: Any, repo: str) -> int:
+    """PR из channel_id только при однозначной границе slug/pr, иначе 0.
+
+    channel_id генерируется как ``<slug(repo)>-<pr>`` (channel_gen).  Когда
+    repo известен, граница известна: остаток после ``<slug>-`` обязан быть
+    ровно положительным числом без ведущих нулей.  ``core-385b``,
+    ``core-docs-277`` (для fah-core) или чужой префикс не разбираются --
+    номер PR не угадывается.
+    """
+    if not isinstance(channel_id, str) or not _core_repo_valid(repo):
+        return 0
+    name = repo.split("/", 1)[1]
+    slug = "core" if repo == CORE_REPO else name
+    # fah-core исторически встречается и как core-N, и как fah-core-N.
+    for prefix in dict.fromkeys((slug, name)):
+        marker = prefix + "-"
+        if not channel_id.startswith(marker):
+            continue
+        rest = channel_id[len(marker) :]
+        if rest.isdigit():
+            number = int(rest)
+            # Ведущие нули и ноль не считаются номером PR.
+            if number > 0 and str(number) == rest:
+                return number
+    return 0
+
+
+def _merge_failure_coords(result: dict[str, Any]) -> tuple[str, int, str]:
+    """(repo, pr, head) сигнала из достоверно известного контекста merger'а.
+
+    До резолва PR result уже несёт workflow-входы: ``lane`` (канонический
+    owner/repo канала), ``channel_id`` и ``expected_head_sha``.  Fallback
+    допускается только для значений, проходящих ту же строгую валидацию
+    ядра, и только когда они подтверждены контекстом: repo -- канонический
+    lane, pr -- channel_id с однозначной границей относительно этого repo,
+    head -- exact expected_head_sha.  Неоднозначное значение остаётся
+    пустым: сигнал с невалидными координатами по-прежнему не отправляется.
+    """
+    repo_raw = result.get("repo")
+    repo = str(repo_raw) if _core_repo_valid(repo_raw) else ""
+    # Точный pr принимается только вместе с точным repo: пара из разных
+    # источников не подтверждена.
+    pr = _positive_int(result.get("pr")) if repo else 0
+    if not repo:
+        lane = result.get("lane")
+        if (
+            isinstance(lane, str)
+            and lane == lane.strip()
+            and LANE_RE.fullmatch(lane)
+            and _core_repo_valid(lane)
+        ):
+            repo = lane
+    if not pr:
+        pr = _channel_id_pr(result.get("channel_id"), repo)
+    head = result.get("head_sha")
+    if not (isinstance(head, str) and SHA_RE.fullmatch(head)):
+        expected = result.get("expected_head_sha")
+        head = (
+            expected
+            if isinstance(expected, str) and SHA_RE.fullmatch(expected)
+            else ""
+        )
+    return repo, pr, str(head or "")
 
 
 def _merge_failure_coords_valid(signal: dict[str, Any]) -> bool:

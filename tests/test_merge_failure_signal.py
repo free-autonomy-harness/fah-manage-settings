@@ -429,6 +429,60 @@ class SignalTest(unittest.TestCase):
         self.assertEqual(signal["checked"], [])
         self.assertEqual(signal["error_class"], "infra")
 
+    def test_pre_pr_failure_coords_from_workflow_context(self) -> None:
+        # Сбой ДО резолва PR (policy_ref divergence): repo/pr/head ещё не в
+        # result, но lane/channel_id/expected_head_sha -- достоверный контекст
+        # merger'а, поэтому сигнал получает валидные координаты и уходит.
+        result = {
+            "reason": "policy_ref 'feat/policy-wave' расходится с main",
+            "policy_ref": "feat/policy-wave",
+            "channel_id": "fah-shell-7",
+            "lane": POLICY.repository,
+            "expected_head_sha": HEAD_SHA,
+        }
+        with mock.patch.dict(
+            os.environ, {"GITHUB_RUN_ID": "", "HARNESS_SNAP_DECISIONS": "0"}
+        ):
+            signal = mdm.attach_merge_failure_signal(
+                result, mdm.ManualDevMergeError(result["reason"])
+            )
+        assert signal is not None
+        self.assertEqual(signal["repo"], POLICY.repository)
+        self.assertEqual(signal["pr"], 7)
+        self.assertEqual(signal["head_sha"], HEAD_SHA)
+        self.assertTrue(mdm._merge_failure_coords_valid(signal))
+
+        gh = FakeGH()
+        self.assertEqual(mdm.forward_failure_events(gh, result), ["merge-failure"])
+        path, payload = gh.posts[0]
+        self.assertEqual(path, f"/repos/{mdm.CORE_REPO}/dispatches")
+        self.assertEqual(payload["event_type"], "merge-failure")
+        self.assertEqual(payload["client_payload"]["repo"], POLICY.repository)
+        self.assertEqual(payload["client_payload"]["pr"], 7)
+
+    def test_ambiguous_channel_id_keeps_coords_empty(self) -> None:
+        # "core-docs-277": граница slug/pr неоднозначна -- номер PR не
+        # угадывается, и сигнал без координат по-прежнему не отправляется.
+        result = {
+            "reason": "boom",
+            "channel_id": "core-docs-277",
+            "lane": "free-autonomy-harness/fah-core",
+            "expected_head_sha": HEAD_SHA,
+        }
+        with mock.patch.dict(os.environ, {"HARNESS_SNAP_DECISIONS": "0"}):
+            signal = mdm.build_merge_failure_signal(
+                mdm.ManualDevMergeError("boom"), result
+            )
+        assert signal is not None
+        self.assertEqual(signal["repo"], "free-autonomy-harness/fah-core")
+        self.assertEqual(signal["pr"], 0)
+        self.assertEqual(signal["head_sha"], HEAD_SHA)
+        self.assertFalse(mdm._merge_failure_coords_valid(signal))
+        gh = FakeGH()
+        result["merge_failure_signal"] = signal
+        self.assertEqual(mdm.forward_failure_events(gh, result), [])
+        self.assertEqual(gh.posts, [])
+
     def test_content_reject_has_no_signal(self) -> None:
         content = mdm.ManualDevMergeError("meta-review reject")
         content.content_reject = True
