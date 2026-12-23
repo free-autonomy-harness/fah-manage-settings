@@ -1978,7 +1978,8 @@ channels:
     # Re-read live: exact Files API set is 12 files
     # (docs/operator-runbook.md is not part of this PR).
     # Verified head afeba0cb5aa1c85b2c4bc959f4f342414304445a; native test=success.
-    enabled: true
+    # Disabled: PR #282 closed without merge on 2026-12-20; kept for audit.
+    enabled: false
     repository: free-autonomy-harness/fah-core
     base_ref: main
     head_ref: prep/core-docs-removal-final
@@ -2470,7 +2471,8 @@ channels:
     # на финальном head (в PR smoke не выполнен). Если после #30 head #28
     # изменится (rebase по общему tests/test_freellmapi.py) — этот канал
     # станет stale: нужен новый policy-PR на финальном head после smoke.
-    enabled: true
+    # Disabled: PR #28 merged as cdc3db3c539a89cc05d07a73bb1a7097a4f400b6 on 2026-12-20; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-work
     base_ref: main
     head_ref: feat/freellmapi-runner-step
@@ -2540,7 +2542,8 @@ channels:
     # namespace_id в wrangler.toml (918273645) — provisional placeholder:
     # владелец обязан заменить проверенным перед деплоем (merge не блокирует,
     # deploy блокирует до замены).
-    enabled: true
+    # Disabled: PR #7 merged as 05a340860539c1cbf334d27b956c28149c510253 on 2026-12-20; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/dev-oauth
     base_ref: main
     head_ref: feat/exchange-rate-limit
@@ -3446,7 +3449,8 @@ channels:
 
   core-265:
     # Verified head 80ac928211e39e3ecb35a537e807a031441ff944; native test=success.
-    enabled: true
+    # Disabled: PR #265 merged as ec6282bf40575f73fc24b4dd91a227b9bc5cf5cf on 2026-12-19; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-core
     base_ref: main
     head_ref: fix/issues-cleanup-guards
@@ -3746,7 +3750,8 @@ channels:
   fah-work-22:
     # Verified head 25f046df05f0e435c5536022291deb872ef5ac7b; native test=success.
     # Files API re-checked on this exact head: unchanged, 26 files == allowed_paths.
-    enabled: true
+    # Disabled: PR #22 merged as e4f983550e6ff9f3d7b7f8c96056d0debce56898 on 2026-12-19; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-work
     base_ref: main
     head_ref: fix/work-workflows-review
@@ -4108,7 +4113,8 @@ channels:
 
   fah-core-313:
     # Verified head 3c457afff06f85947cc30a05a5545f4eea0e2799; native test=success.
-    enabled: true
+    # Disabled: PR #313 merged as 6ffda31476ab71eaf6abf228bcdf05c9d6471d61 on 2026-12-20; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-core
     base_ref: main
     head_ref: feat/depends-on-gate
@@ -4315,7 +4321,8 @@ channels:
 
   fah-work-45:
     # Verified head 4e9e540cacb64739d9f7847699e4f49dd192c9ee; native test=success.
-    enabled: true
+    # Disabled: PR #45 merged as 8c20c251f1ee9e023a6fbb28b551f91e6f07fdc0 on 2026-12-19; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-work
     base_ref: main
     head_ref: fix/t74-test-user-guard
@@ -4450,7 +4457,8 @@ channels:
 
   fah-docs-30:
     # Verified head e4a4cdcaec7ee9defb54a88459eb4bc7927e655a; native docs=success.
-    enabled: true
+    # Disabled: PR #30 merged as 56d44b52952e0e5ba2b2bb44200d200b40388af9 on 2026-12-19; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-docs
     base_ref: main
     head_ref: docs/t80-owner-touch-inventory
@@ -4531,7 +4539,8 @@ channels:
     # Self-channel for PR #75 (A-27 channel_gen PR2); verified head
     # 25ec43fdb497f067173a9d8e8affe42c21604d67; native test=success;
     # live pulls/75/files == allowed_paths (2 paths); re-GET before dispatch.
-    enabled: true
+    # Disabled: PR #75 merged as 20701a107e06a6bd75325400954ce5e8c7b4a9dc on 2026-12-19; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-manage-settings
     base_ref: main
     head_ref: feat/channel-gen-pr2
@@ -4616,7 +4625,8 @@ channels:
   fah-manage-settings-77:
     # Verified head a5217685359b02219ec54d053b095fdbf3e0fc93; native test=success;
     # live pulls/77/files == allowed_paths (2 paths).
-    enabled: true
+    # Disabled: PR #77 merged as 0276f72961ca631ef65c04eb9b5fc3a609632dd5 on 2026-12-19; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-manage-settings
     base_ref: main
     head_ref: feat/repo-bootstrap-homepage
@@ -4666,7 +4676,8 @@ channels:
     # Verified head ad117f52f7e89eaa95598aa791d01d4149b5ce2b; native test+verify=success;
     # live pulls/26/files == allowed_paths (2 paths).
     # PR advances: re-GET head/files before dispatch.
-    enabled: true
+    # Disabled: PR #26 merged as bcf79588a0bc60e8ad70c08c08ca808a6c78a786 on 2026-12-20; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-verify
     base_ref: main
     head_ref: fix/meta-review-blob-fallback
@@ -4712,7 +4723,8 @@ channels:
   fah-work-43:
     # Verified head 62799c1c9131351b50ed4488dc0d0b695fd2d6b8; native test=success;
     # live pulls/43/files == allowed_paths (2 paths).
-    enabled: true
+    # Disabled: PR #43 merged as d62add5dd45e8a4a14c30c9c9cd82ac5643e33d9 on 2026-12-19; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-work
     base_ref: main
     head_ref: feat/testuser-slice-e-requirements-source
@@ -4727,7 +4739,8 @@ channels:
   fah-work-44:
     # Verified head dd9f088e095aa686114b69c7bd5e3ad049a629f9; native test=success;
     # live pulls/44/files == allowed_paths (5 paths).
-    enabled: true
+    # Disabled: PR #44 merged as 5e62a9d9951f2c8395047f6e63d5e11975f8e118 on 2026-12-19; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-work
     base_ref: main
     head_ref: feat/contributor-gate-work
@@ -4745,7 +4758,8 @@ channels:
   fah-work-46:
     # Verified head f07bde9624bcc22395f61c2e1db11ff3dc775717; native test=success;
     # live pulls/46/files == allowed_paths (2 paths).
-    enabled: true
+    # Disabled: PR #46 merged as 53316712fb28a8bb5263d91b541d7438acd7dc55 on 2026-12-19; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-work
     base_ref: main
     head_ref: fix/t97-cost-report-unknown
@@ -4760,7 +4774,8 @@ channels:
   fah-work-47:
     # Verified head 7adc2381bd13ade38c3448534d8996c2645697ed; native test=success;
     # live pulls/47/files == allowed_paths (2 paths).
-    enabled: true
+    # Disabled: PR #47 merged as f6a2f7828ca39ebd59280d329866cd8376fd2387 on 2026-12-19; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-work
     base_ref: main
     head_ref: fix/t95-test-user-browser-hardening
@@ -4775,7 +4790,8 @@ channels:
   fah-work-48:
     # Verified head 6d465ec28727b469f384931dd69547b096fcfc5e; native test=success;
     # live pulls/48/files == allowed_paths (2 paths).
-    enabled: true
+    # Disabled: PR #48 merged as 22f3132d8f02f01e984be55bcb403b22a2b30387 on 2026-12-19; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-work
     base_ref: main
     head_ref: fix/redact-hardening-tests
@@ -4790,7 +4806,8 @@ channels:
   fah-work-51:
     # Verified head 79b660b2f12c65fef638fc0e3ed024e538541ac1; native test=success;
     # live pulls/51/files == allowed_paths (9 paths).
-    enabled: true
+    # Disabled: PR #51 merged as 4470acc740725e09de255789d3a784c95014afcc on 2026-12-19; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-work
     base_ref: main
     head_ref: test/t73-fixture-schema-nit
@@ -4829,7 +4846,8 @@ channels:
   fah-manage-settings-58:
     # Verified head 3ab8f596a3387f7df48381244924a82f274ade81; native test=success;
     # live pulls/58/files == allowed_paths (6 paths).
-    enabled: true
+    # Disabled: PR #58 merged as 863f197e6854e5e711e14657419ef7d104605779 on 2026-12-19; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-manage-settings
     base_ref: main
     head_ref: feat/meta-review-stream-dispatch
@@ -4864,7 +4882,8 @@ channels:
   fah-connection-8:
     # Verified head be4aaea52931fc1cf362b503d25f5d300c74bd15; native test=success;
     # live pulls/8/files == allowed_paths (2 paths).
-    enabled: true
+    # Disabled: PR #8 merged as f2d1782ebac15c9509533bcafd3dce34a367b040 on 2026-12-19; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-connection
     base_ref: main
     head_ref: fix/t94-bus-publish-durability
@@ -4879,7 +4898,8 @@ channels:
   fah-connection-9:
     # Verified head b754e0e2df42d3b8f52b4ed41a160da28e52541d; native test=success;
     # live pulls/9/files == allowed_paths (1 paths).
-    enabled: true
+    # Disabled: PR #9 merged as 20237c6ad4c7a2ad0f841707e93a2add1c1f156d on 2026-12-19; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-connection
     base_ref: main
     head_ref: test/connection-executor-suite
@@ -4893,7 +4913,8 @@ channels:
   fah-shell-32:
     # Verified head 7696a03d6fe28c3113241ffa2f6902a824b027a8; native unit=success, parity=success;
     # live pulls/32/files == allowed_paths (6 paths).
-    enabled: true
+    # Disabled: PR #32 merged as a39a6b772ba509f03b80741535bea68d2308b50f on 2026-12-19; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-shell
     base_ref: main
     head_ref: feat/t81-ab-port-nits
@@ -4930,7 +4951,8 @@ channels:
   fah-shell-34:
     # Verified head 23b00b6204a85a86d897b9a529e76602d2f057f8; native unit=success, parity=success;
     # live pulls/34/files == allowed_paths (2 paths).
-    enabled: true
+    # Disabled: PR #34 merged as 95e7aa79939461c12735eec86524f3b8cf4ced1d on 2026-12-19; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-shell
     base_ref: main
     head_ref: fix/t96-usage-cost-unknown
@@ -4945,7 +4967,8 @@ channels:
   fah-shell-35:
     # Verified head d6d60acae7ac2af02c9735a11051e4b1f25272fa; native unit=success, parity=success;
     # live pulls/35/files == allowed_paths (2 paths).
-    enabled: true
+    # Disabled: PR #35 merged as 4f69d7ffbe3491a6cb25ff424b58ee9df2935731 on 2026-12-19; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-shell
     base_ref: main
     head_ref: test/harness2-install-check
@@ -4960,7 +4983,8 @@ channels:
   fah-shell-36:
     # Verified head 6a0b033c03874996bb3d3f6c4b51866f3f98ddb6; native unit=success, parity=success;
     # live pulls/36/files == allowed_paths (2 paths).
-    enabled: true
+    # Disabled: PR #36 merged as e42577211c15bdc9d29fdb7ad146e11543f92214 on 2026-12-19; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-shell
     base_ref: main
     head_ref: fix/t75-jobbench-nits
@@ -4991,7 +5015,8 @@ channels:
   fah-work-53:
     # Verified head a34f0119242cd9aff91cb5e0e8da8d390d83a525; native test=success;
     # live pulls/53/files == allowed_paths (10 paths).
-    enabled: true
+    # Disabled: PR #53 merged as cc4bf9074c2869d9a989d856d2cee012f5613c2f on 2026-12-20; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-work
     base_ref: main
     head_ref: feat/subq-hermes-route
@@ -5014,7 +5039,8 @@ channels:
   fah-work-54:
     # Verified head 08c1dea3fdf31d58b64484f1d6905428dd88d36a; native test=success;
     # live pulls/54/files == allowed_paths (2 paths).
-    enabled: true
+    # Disabled: PR #54 merged as 308e10c6ec3620055a9d92ab6b1e7d2a2a32e8ff on 2026-12-19; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-work
     base_ref: main
     head_ref: fix/subagent-monitor-subq
@@ -5032,7 +5058,8 @@ channels:
     # The split layout moves the workflow-dispatch ref guards into their own
     # test module, so tests/test_workflow_dispatch_ref_guards.py is part of
     # the exact pulls/12/files set.
-    enabled: true
+    # Disabled: PR #12 merged as 62c03dd76b84b85c32cb2fe197cf5c3b10396d1e on 2026-12-19; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-verify
     base_ref: main
     head_ref: fix/verify-security-hardening
@@ -5052,7 +5079,8 @@ channels:
     # Verified head b31a467bf5342eb183b61844a7592c5488f6e7ff; native test=success;
     # live pulls/269/files == allowed_paths (12 paths).
     # Core rebase queue: re-check head/files before dispatch.
-    enabled: true
+    # Disabled: PR #269 merged as eeac4363d6617d14d27b104096c83183325d790c on 2026-12-19; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-core
     base_ref: main
     head_ref: feat/giveup-core
@@ -5130,7 +5158,8 @@ channels:
   fah-core-329:
     # Verified head 001ec255b46c34e1e675c76e0ca83c23e6d441e9; native test=success;
     # live pulls/329/files == allowed_paths (4 paths).
-    enabled: true
+    # Disabled: PR #329 merged as ccad2c9e9b081e8d168d26f5eeaba904a81e03a9 on 2026-12-19; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-core
     base_ref: main
     head_ref: feat/dynamic-subq-slots
@@ -5163,7 +5192,8 @@ channels:
   fah-shell-37:
     # Verified head ccbe20600e010359d6fe75a818b1355fea941555; native unit=success, parity=success;
     # live pulls/37/files == allowed_paths (5 paths).
-    enabled: true
+    # Disabled: PR #37 merged as 46101fd3e98fa296dd964e2201c874a1229c5d3d on 2026-12-19; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-shell
     base_ref: main
     head_ref: feat/ab-report-arm-features
@@ -5181,7 +5211,8 @@ channels:
   fah-verify-28:
     # Verified head ad472ec992f15617e64e8210d6779e3e6d638b19; native test=success, verify=success;
     # live pulls/28/files == allowed_paths (2 paths).
-    enabled: true
+    # Disabled: PR #28 merged as 95b93a9bf9b8a7257db3e829cc00282ce79215f7 on 2026-12-19; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-verify
     base_ref: main
     head_ref: fix/static-site-relative-root
@@ -5216,7 +5247,8 @@ channels:
   # pulls/N/files set (alphabetical).
   fah-core-331:
     # Verified head 0040a3555757d6d6d42e28d44863a746aeece6cc; native test=success; live files == allowed_paths (17 paths).
-    enabled: true
+    # Disabled: PR #331 merged as dc2618e56042f20672bef53c6a4a519f5b221eaf on 2026-12-19; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-core
     base_ref: main
     head_ref: fix/dispatch-ref-guards
@@ -5245,7 +5277,8 @@ channels:
 
   fah-work-55:
     # Verified head 6e1cb9c7d20f0f40dbaab2417fa3782017d28d5f; native test=success; live files == allowed_paths (8 paths).
-    enabled: true
+    # Disabled: PR #55 merged as 85c6c469757e157751bafc64faf934321e902e2a on 2026-12-20; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-work
     base_ref: main
     head_ref: fix/dispatch-ref-guards
@@ -5265,7 +5298,8 @@ channels:
 
   fah-verify-29:
     # Verified head 9a7f2d7f340f3f404d020a738155b39d41ce638d; native test=success, verify=success; live files == allowed_paths (4 paths).
-    enabled: true
+    # Disabled: PR #29 merged as e5f86b06176cba47af1d0ee0759e1bc93074894b on 2026-12-19; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-verify
     base_ref: main
     head_ref: fix/dispatch-ref-guards
@@ -5281,7 +5315,8 @@ channels:
 
   fah-manage-settings-85:
     # Verified head 97348249a0b9ea6868855829d40db0e357c1a9a5; native test=success; live files == allowed_paths (7 paths).
-    enabled: true
+    # Disabled: PR #85 merged as b9093d6c617e43519a15accb1ddce6817d24d33e on 2026-12-19; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-manage-settings
     base_ref: main
     head_ref: fix/dispatch-ref-guards
@@ -5300,7 +5335,8 @@ channels:
 
   fah-shell-39:
     # Verified head 60ad6aaa0d7c343ea525a1e618c0d6a378fb0cdf; native unit=success, parity=success; live files == allowed_paths (3 paths).
-    enabled: true
+    # Disabled: PR #39 merged as 2ea9cc83f66dcc5e9217cd70f3354bef592199e4 on 2026-12-19; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-shell
     base_ref: main
     head_ref: fix/dispatch-ref-guards
@@ -5315,7 +5351,8 @@ channels:
 
   fah-core-334:
     # Verified head 4d41ec56062d8d807185a0740d4f102dae083d01; native test=success; live files == allowed_paths (2 paths).
-    enabled: true
+    # Disabled: PR #334 merged as e7937dc4b30c0a93c3e77387da8dd44d54528b1e on 2026-12-19; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-core
     base_ref: main
     head_ref: fix/deploy-scaffold-permissions
@@ -5347,7 +5384,8 @@ channels:
 
   fah-manage-settings-86:
     # Verified head 9e2997bade7bc23a76123186809a2f5d5b8fece6; native test=success; live files == allowed_paths (7 paths).
-    enabled: true
+    # Disabled: PR #86 merged as c0d3875f6e26aa0a462862c0a0658eb9ca41f3ec on 2026-12-19; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-manage-settings
     base_ref: main
     head_ref: feat/trusted-merger-dispatch
@@ -5384,7 +5422,8 @@ channels:
 
   fah-manage-settings-88:
     # Verified head 56565f39583d6d56de73626a8ebc3bfd485066a0; native test=success; live files == allowed_paths (7 paths).
-    enabled: true
+    # Disabled: PR #88 merged as bce94741fcb47480072ff143092c32842ea3f9b8 on 2026-12-19; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-manage-settings
     base_ref: main
     head_ref: fix/harness-key-inventory
@@ -5403,7 +5442,8 @@ channels:
 
   fah-core-336:
     # Verified head f6fd44411405a8c1aafc47fd69afb5621b6c81fa; native test=success; live files == allowed_paths (2 paths).
-    enabled: true
+    # Disabled: PR #336 merged as 830978edd71a1a9fbe45ca5a5db154003339f879 on 2026-12-22; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-core
     base_ref: main
     head_ref: fix/redact-numbered-secret-names
@@ -5471,7 +5511,8 @@ channels:
 
   fah-shell-38:
     # Verified head 7fe98276906005b6ffc38aa1f9638127cfeab1dd; native unit=success, parity=success; live files == allowed_paths (3 paths).
-    enabled: true
+    # Disabled: PR #38 merged as c9ed1783c3efa84391bef8493eac14e3ff2fe364 on 2026-12-20; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-shell
     base_ref: main
     head_ref: feat/ab-quality-deltas
@@ -5548,7 +5589,8 @@ channels:
   # (fah-manage-settings-80/91/90) instead of keeping them disabled.
   fah-core-325:
     # Verified head b3f172d2fc685b07215914edfe5b856e8168b4bf; native test=success; live files == allowed_paths (3 paths).
-    enabled: true
+    # Disabled: PR #325 merged as f2d0ac2e4ae13608078fe258514eba8d439f6d2b on 2026-12-19; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-core
     base_ref: main
     head_ref: feat/t105-core-q1-selector
@@ -5578,7 +5620,8 @@ channels:
 
   fah-manage-settings-65:
     # Verified head fcde50c6941db2b6977f487c1689bbf330e2d7af; native test=success; live files == allowed_paths (5 paths).
-    enabled: true
+    # Disabled: PR #65 merged as 0914a49c6fe98eb6d4d431db63ed7d90a34a274c on 2026-12-19; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-manage-settings
     base_ref: main
     head_ref: feat/declarative-p4-managed-lock
@@ -5595,7 +5638,8 @@ channels:
 
   fah-shell-22:
     # Verified head 9ae96a0aaedbeff06b75a8d908829bb614105a9a; native unit=success, parity=success; live files == allowed_paths (3 paths).
-    enabled: true
+    # Disabled: PR #22 merged as 0976c7754b6868f535566c82b7cf6a77cf451011 on 2026-12-19; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-shell
     base_ref: main
     head_ref: hardening/memory-publish-f2
@@ -5646,7 +5690,8 @@ channels:
 
   fah-docs-31:
     # Verified head e58e8221da2fb3f2155c69a8c00a0a05a1af0cb1; native docs=success; live files == allowed_paths (1 path).
-    enabled: true
+    # Disabled: PR #31 merged as 1bec87594cc7fd0c10d442643eb91295d4306a62 on 2026-12-19; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-docs
     base_ref: main
     head_ref: chore/port-runbook-digest-blocks
@@ -5680,7 +5725,8 @@ channels:
   # allowed_paths is the exact pulls/N/files set (alphabetical).
   fah-work-57:
     # Verified head 15bc74df088227befcf270e8cbc0696ea25e3047; native test=success; live files == allowed_paths (2 paths).
-    enabled: true
+    # Disabled: PR #57 merged as c3184b27c4544376df77d65b61325499331ad1bc on 2026-12-19; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-work
     base_ref: main
     head_ref: fix/test-user-live-review-models
@@ -5694,7 +5740,8 @@ channels:
 
   fah-work-58:
     # Verified head c0bd0383ead5a709a151ed55b12b9fc57b9c1281; native test=success; live files == allowed_paths (2 paths).
-    enabled: true
+    # Disabled: PR #58 merged as 5d801b64d8ec4a0515029dd9a593fce12fc6d1b7 on 2026-12-19; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-work
     base_ref: main
     head_ref: fix/a29-hermes-logs-diagnostics
@@ -5708,7 +5755,8 @@ channels:
 
   fah-core-338:
     # Verified head 60f4f5176755634da173b67a7a7176960ca22ed5; native test=success; live files == allowed_paths (2 paths).
-    enabled: true
+    # Disabled: PR #338 merged as 5acb59d3b24ef1f46ab8c0693b1bd8df150ffe77 on 2026-12-19; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-core
     base_ref: main
     head_ref: fix/premerge-skipped-jobs
@@ -5722,7 +5770,8 @@ channels:
 
   fah-core-339:
     # Verified head c0b9eec9199bcc6ac6a8a20204a181f8a7f33c9a; native test=success; live files == allowed_paths (1 path).
-    enabled: true
+    # Disabled: PR #339 merged as 47acd152a01583bd297c609e7f4a8ab63b1db7a1 on 2026-12-19; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-core
     base_ref: main
     head_ref: fix/runbook-links-after-docs-cutover
@@ -5757,7 +5806,8 @@ channels:
   fah-verify-30:
     # Part B of the #12 split: verified head bd0ca5de489d1d00d32fb93af4986793fa8aa8e2;
     # native test+verify=success; live pulls/30/files == allowed_paths (14 paths).
-    enabled: true
+    # Disabled: PR #30 merged as 1aa9f92cb526a8aaeb9e68be50309a4e05a6ce73 on 2026-12-20; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-verify
     base_ref: main
     head_ref: fix/meta-review-hardening
@@ -5783,7 +5833,8 @@ channels:
 
   fah-manage-settings-98:
     # Self-channel for PR #98 (wave 21); head advances with each push; re-GET before dispatch.
-    enabled: true
+    # Disabled: PR #98 merged as 79e2876768d3005c50defaab8096415a1c38411e on 2026-12-19; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-manage-settings
     base_ref: main
     head_ref: chore/policy-wave21
@@ -5804,7 +5855,8 @@ channels:
   fah-shell-40:
     # Verified head 8bf69447781ff9c1ceb68a1e11ff1decb155aff3; native unit=success, parity=success;
     # live pulls/40/files == allowed_paths (8 paths).
-    enabled: true
+    # Disabled: PR #40 merged as 12bc6d753058a3c45f1bfb7b2dd40daca720fc7c on 2026-12-19; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-shell
     base_ref: main
     head_ref: feat/multi-key-shell
@@ -5825,7 +5877,8 @@ channels:
   fah-work-59:
     # Verified head 80608f40ec8f90bee74edc5d6ecf7656f3c4b8ca; native test=success;
     # live pulls/59/files == allowed_paths (4 paths).
-    enabled: true
+    # Disabled: PR #59 merged as ca7c1d58e06af599d4acd1cdc9152af5c4d7260f on 2026-12-20; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-work
     base_ref: main
     head_ref: feat/multi-key-work
@@ -5842,7 +5895,8 @@ channels:
   fah-verify-31:
     # Verified head db58510f56a19ebc993901d5471797af280ff6df; native test+verify=success;
     # live pulls/31/files == allowed_paths (5 paths).
-    enabled: true
+    # Disabled: PR #31 merged as 3e3a702e98a2205b7dbbf4e5e8542a6d9617f733 on 2026-12-19; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-verify
     base_ref: main
     head_ref: feat/multi-key-verify
@@ -5859,7 +5913,8 @@ channels:
 
   fah-manage-settings-99:
     # Self-channel for PR #99 (wave 22); head advances with each push; re-GET before dispatch.
-    enabled: true
+    # Disabled: PR #99 merged as 3b633b118b56f7b18ef8d7200a6c38550b3f073a on 2026-12-19; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-manage-settings
     base_ref: main
     head_ref: chore/policy-wave22
@@ -5880,7 +5935,8 @@ channels:
   fah-core-341:
     # Verified head 4329439cf41ffb7d5a5f422e9a8e22f2825c6e34; native test=success;
     # live pulls/341/files == allowed_paths (1 path).
-    enabled: true
+    # Disabled: PR #341 merged as f4524d58273000b71d46f99a19067e27cea25801 on 2026-12-20; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-core
     base_ref: main
     head_ref: chore/drop-ab-compare-quality-tests
@@ -5894,7 +5950,8 @@ channels:
   fah-console-43:
     # Verified head 25b288d31313848dcc0b10656a22e8320f14166c; native test=success;
     # live pulls/43/files == allowed_paths (1 path).
-    enabled: true
+    # Disabled: PR #43 merged as 8aa75dd49e55b4f706c66615083976e50ee77c22 on 2026-12-19; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-console
     base_ref: main
     head_ref: fix/t72-dashboard-nits
@@ -5908,7 +5965,8 @@ channels:
   fah-shell-41:
     # Verified head 394db0fbec76d3969fdf0dacb3be91bcca16fabb; native unit=success, parity=success;
     # live pulls/41/files == allowed_paths (2 paths).
-    enabled: true
+    # Disabled: PR #41 merged as 4afee723b936648ff953bcfafed36380db0f6464 on 2026-12-19; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-shell
     base_ref: main
     head_ref: fix/t71-candidate-report-nits
@@ -5922,7 +5980,8 @@ channels:
 
   fah-manage-settings-100:
     # Self-channel for PR #100 (wave 23); head advances with each push; re-GET before dispatch.
-    enabled: true
+    # Disabled: PR #100 merged as 068f1d6cc5263e5cfa9c4c3000f656920240abf7 on 2026-12-19; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-manage-settings
     base_ref: main
     head_ref: chore/policy-wave23
@@ -5945,7 +6004,8 @@ channels:
   fah-core-346:
     # Verified head 8e48062e647b119fa19e6be362a3cb277d922a92; native test=success;
     # live pulls/346/files == allowed_paths (5 paths).
-    enabled: true
+    # Disabled: PR #346 merged as f604b307e0f4a113df2fa4991efdee7b7ced24cd on 2026-12-19; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-core
     base_ref: main
     head_ref: docs-split/282-part1
@@ -5964,7 +6024,8 @@ channels:
     # Verified head ca0298c0242948d6f064eb6a3e442e59c0aff42f; native test=success;
     # live pulls/347/files == allowed_paths (1 path).
     # Stacked on docs-split/282-part1: base_ref=main, merger отказывает, пока стек не влит.
-    enabled: true
+    # Disabled: PR #347 merged as 1b2c3fe31082aa350dd1e4243a3a8139daaa8912 on 2026-12-19; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-core
     base_ref: main
     head_ref: docs-split/282-part2
@@ -5979,7 +6040,8 @@ channels:
     # Verified head e431cad9dd9e91a05b89150df823b6eb62c463ed; native test=success;
     # live pulls/348/files == allowed_paths (1 path).
     # Stacked on docs-split/282-part2: base_ref=main, merger отказывает, пока стек не влит.
-    enabled: true
+    # Disabled: PR #348 merged as a2d55893fcb2c0d0d248924487871cee3bb09541 on 2026-12-19; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-core
     base_ref: main
     head_ref: docs-split/282-part3
@@ -5994,7 +6056,8 @@ channels:
     # Verified head db13c1201876d9430343360e56ee9c89d85043bc; native test=success;
     # live pulls/349/files == allowed_paths (2 paths).
     # Stacked on docs-split/282-part1: base_ref=main, merger отказывает, пока стек не влит.
-    enabled: true
+    # Disabled: PR #349 merged as 7188eae4c74e9d37230dcc38c8db4bf9d4297413 on 2026-12-19; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-core
     base_ref: main
     head_ref: docs-split/282-part4
@@ -6010,7 +6073,8 @@ channels:
     # Verified head e3c4ac059463573f6c92b0eb091674097257554a; native test=success;
     # live pulls/350/files == allowed_paths (5 paths).
     # Stacked on docs-split/282-part1: base_ref=main, merger отказывает, пока стек не влит.
-    enabled: true
+    # Disabled: PR #350 merged as dfa51c45ab5ae048f1344eec5b2dbb547a6a55c5 on 2026-12-19; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-core
     base_ref: main
     head_ref: docs-split/282-part5
@@ -6028,7 +6092,8 @@ channels:
   fah-core-332:
     # Verified head 9f01f48526fe3622cd64594e46ebde3614d6d557; native test=success;
     # live pulls/332/files == allowed_paths (3 paths).
-    enabled: true
+    # Disabled: PR #332 merged as a926e58e7377af8af7d873e5a60c8aa868c5493a on 2026-12-19; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-core
     base_ref: main
     head_ref: subq-multi-key
@@ -6043,7 +6108,8 @@ channels:
 
   fah-manage-settings-101:
     # Self-channel for PR #101 (wave 24); head advances with each push; re-GET before dispatch.
-    enabled: true
+    # Disabled: PR #101 merged as c3ef5553d5a90c01b02012e9fcaf1c67b41a9224 on 2026-12-19; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-manage-settings
     base_ref: main
     head_ref: chore/policy-wave24
@@ -6058,7 +6124,8 @@ channels:
   fah-core-351:
     # Verified head 643b052db508332da1aca11eba669a29d77e2005; native test=success;
     # live pulls/351/files == allowed_paths (2 paths).
-    enabled: true
+    # Disabled: PR #351 merged as 13f86afe32996f299dc7e36cb43d581e874341ae on 2026-12-19; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-core
     base_ref: main
     head_ref: fix/target-register-no-issue-finalize
@@ -6073,7 +6140,8 @@ channels:
   fah-core-352:
     # Verified head a26e5863faf22a9878d4d91bb4dcf4aeaf223f80; native test=success;
     # live pulls/352/files == allowed_paths (4 paths).
-    enabled: true
+    # Disabled: PR #352 merged as 7b9cc81631af5ade563ad081bf311dba44d4a273 on 2026-12-20; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-core
     base_ref: main
     head_ref: chore/drop-unused-core-jobs
@@ -6090,7 +6158,8 @@ channels:
   fah-core-353:
     # Verified head 9e1c4de8655a92f671a875bac1270f965157f11a; native test=success;
     # live pulls/353/files == allowed_paths (4 paths).
-    enabled: true
+    # Disabled: PR #353 merged as 04bd54238bbc5a16f71e5506b99e704d88cd2469 on 2026-12-19; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-core
     base_ref: main
     head_ref: feat/p-h26-probe-budget-wiring
@@ -6106,7 +6175,8 @@ channels:
 
   fah-manage-settings-102:
     # Self-channel for PR #102 (wave 25); head advances with each push; re-GET before dispatch.
-    enabled: true
+    # Disabled: PR #102 merged as a6349b5ae1a15bb7839add07db94f3fe81fc194e on 2026-12-19; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-manage-settings
     base_ref: main
     head_ref: chore/policy-wave25
@@ -6120,7 +6190,8 @@ channels:
 
   fah-manage-settings-105:
     # Self-channel for PR #105 (dev-oauth rename fix); head advances with each push; re-GET before dispatch.
-    enabled: true
+    # Disabled: PR #105 merged as 2959b7ed2564f38752ec3b3925fc892f334211ce on 2026-12-19; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-manage-settings
     base_ref: main
     head_ref: fix/merger-dev-oauth-rename
@@ -6146,7 +6217,8 @@ channels:
   fah-connection-10:
     # Verified head ef7ef494af37727c51766c89795d7053f8256821; native test=success;
     # live pulls/10/files == allowed_paths (5 paths).
-    enabled: true
+    # Disabled: PR #10 merged as c7b49fb0ec6f77bb83f405624b10e0ece1815065 on 2026-12-19; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-connection
     base_ref: main
     head_ref: feat/t47-event-store-registry
@@ -6164,7 +6236,8 @@ channels:
   fah-core-355:
     # Verified head 9ea048009886d6536f6cfc6658e09a90156fd1be; native test=success;
     # live pulls/355/files == allowed_paths (2 paths).
-    enabled: true
+    # Disabled: PR #355 merged as 088cd749dd69ea034b2a97608754bee79f7a8f5c on 2026-12-19; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-core
     base_ref: main
     head_ref: fix/news-resolver-r3-cap
@@ -6179,7 +6252,8 @@ channels:
   fah-core-356:
     # Verified head 4bf232851b725d8f4077cc3d04e3f1ff4bed3b82; native test=success;
     # live pulls/356/files == allowed_paths (2 paths).
-    enabled: true
+    # Disabled: PR #356 merged as 64adc2e0f56c2d14898417780738ef59757c24ce on 2026-12-19; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-core
     base_ref: main
     head_ref: fix/t70-streams-core-nits
@@ -6193,7 +6267,8 @@ channels:
 
   fah-manage-settings-106:
     # Self-channel for PR #106 (wave 27); head advances with each push; re-GET before dispatch.
-    enabled: true
+    # Disabled: PR #106 merged as acdb1461d5ee1758742468921ced457ab83c0397 on 2026-12-19; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-manage-settings
     base_ref: main
     head_ref: chore/policy-wave27
@@ -6207,7 +6282,8 @@ channels:
 
   fah-manage-settings-108:
     # Self-channel for PR #108 (wave 28); head advances with each push; re-GET before dispatch.
-    enabled: true
+    # Disabled: PR #108 merged as eec2113cb1357b350de78d3ce95eacc7bb72ba84 on 2026-12-19; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-manage-settings
     base_ref: main
     head_ref: chore/policy-wave28
@@ -6234,7 +6310,8 @@ channels:
   # name and native_checks [] is rejected by the loader.
   fah-core-270:
     # Verified head 1ae7e59bcadc4ec6ae8b1818dac8171fbc19b5dc; native test=success; live files == allowed_paths (1 path).
-    enabled: true
+    # Disabled: PR #270 merged as 28e8c011c0e3e5cfcb0304c7f3ca2689add4f741 on 2026-12-19; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-core
     base_ref: main
     head_ref: feat/giveup-labels
@@ -6247,7 +6324,8 @@ channels:
 
   fah-core-357:
     # Verified head e7ece5cf9361d1c600fe59fea3e1289a29bfe344; native test=success; live files == allowed_paths (4 paths).
-    enabled: true
+    # Disabled: PR #357 merged as 4c06dcc3f081fad68bd04854595c73a100cec05a on 2026-12-19; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-core
     base_ref: main
     head_ref: fix/dev-oauth-target-refs
@@ -6263,7 +6341,8 @@ channels:
 
   fah-manage-settings-109:
     # Self-channel for PR #109 (wave 29); head advances with each push; re-GET before dispatch.
-    enabled: true
+    # Disabled: PR #109 merged as a82a7cf6f9f97dad9113dc5386891ab16f7f2ed5 on 2026-12-19; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-manage-settings
     base_ref: main
     head_ref: chore/policy-wave29
@@ -6283,7 +6362,8 @@ channels:
   # exact pulls/N/files set (alphabetical).
   fah-core-359:
     # Verified head 1d81e2695668fa46fb166e4fa228fd0f5070f0e1; native test=success; live files == allowed_paths (3 paths).
-    enabled: true
+    # Disabled: PR #359 merged as 678cacc0d7847ac5c4ff64b6145e832cac48ece0 on 2026-12-19; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-core
     base_ref: main
     head_ref: fix/verify-pr-robust-dispatch
@@ -6298,7 +6378,8 @@ channels:
 
   fah-manage-settings-110:
     # Self-channel for PR #110 (wave 30); head advances with each push; re-GET before dispatch.
-    enabled: true
+    # Disabled: PR #110 merged as 2a70b917005388df5946065340650deee2b1d087 on 2026-12-19; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-manage-settings
     base_ref: main
     head_ref: chore/policy-wave30
@@ -6316,7 +6397,8 @@ channels:
   # (20 files, alphabetical), re-read 2026-12-19; the head is
   # 1f72523b251106011f57be35f0b2064b48bbe649 and native test=success.
   fah-proxy-1:
-    enabled: true
+    # Disabled: PR #1 merged as b6d958b45c40839c5bca587e7f00ae1234918e53 on 2026-12-20; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-proxy
     base_ref: main
     head_ref: feat/proxy-pr1-auth-shell
@@ -6350,7 +6432,8 @@ channels:
     # Self-channel for PR #104 (fah-proxy merger circuit); head advances
     # with each push; re-GET before dispatch. allowed_paths is exactly the
     # four files this PR touches.
-    enabled: true
+    # Disabled: PR #104 merged as e9fa9380967ca70d7d6b2385b9db2acaef6e1d51 on 2026-12-19; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-manage-settings
     base_ref: main
     head_ref: chore/merger-proxy-repo
@@ -6385,7 +6468,8 @@ channels:
   fah-core-362:
     # Verified head 422cf742b70b9fe398a2a733fec0ce89cf535bd7; native test=success;
     # live pulls/362/files == allowed_paths (1 path).
-    enabled: true
+    # Disabled: PR #362 merged as b1acd99c9400296635e415f7f09e2d69aa497ac0 on 2026-12-19; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-core
     base_ref: main
     head_ref: test/universal-guard-scan
@@ -6399,7 +6483,8 @@ channels:
   fah-connection-11:
     # Verified head 0a5eca8c6981985100bc59f2eea17efe95d1f17d; native test=success;
     # live pulls/11/files == allowed_paths (8 paths).
-    enabled: true
+    # Disabled: PR #11 merged as 0eecabc8a2bba6104cdb5bf1fc1deee4d079b64c on 2026-12-19; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-connection
     base_ref: main
     head_ref: feat/t120-module-contract
@@ -6421,7 +6506,8 @@ channels:
     # Self channel for policy wave 31 (PR #112); head advances with each push;
     # re-GET before dispatch. allowed_paths is exactly the two policy files
     # this PR touches.
-    enabled: true
+    # Disabled: PR #112 merged as 4c1c954af693b0a38e3bee946002bdf7ffab8f78 on 2026-12-19; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-manage-settings
     base_ref: main
     head_ref: chore/policy-wave31
@@ -6457,7 +6543,8 @@ channels:
   fah-core-365:
     # Verified head 3c26ea7d2a6ab728b0660ba860a901e46153f715; native test=success;
     # live pulls/365/files == allowed_paths (2 paths).
-    enabled: true
+    # Disabled: PR #365 merged as 679fe5cd2b2df8dfea5f0c7907993e7fdc4412d8 on 2026-12-19; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-core
     base_ref: main
     head_ref: fix/target-label-resolution
@@ -6488,7 +6575,8 @@ channels:
   fah-work-61:
     # Verified head 9c7117fdaa5f5a3b81e5e2153afe32b51f506401; native test=success;
     # live pulls/61/files == allowed_paths (3 paths).
-    enabled: true
+    # Disabled: PR #61 merged as 3c67dcc3785b2549f5d7bcca0aa8b4f66e832ac9 on 2026-12-20; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-work
     base_ref: main
     head_ref: fix/gitleaks-secret-expressions
@@ -6504,7 +6592,8 @@ channels:
   fah-manage-settings-113:
     # Verified head c562a42eeedb02554be415e8b18815f7312c044b; native test=success;
     # live pulls/113/files == allowed_paths (2 paths).
-    enabled: true
+    # Disabled: PR #113 merged as 966116c373b7759035ebd17089e386c47b0823b0 on 2026-12-19; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-manage-settings
     base_ref: main
     head_ref: feat/snap-decision-client
@@ -6524,7 +6613,8 @@ channels:
     # selection tuple (malformed data becomes fail-closed
     # ReviewerUnavailableError instead of a traceback) plus tests; no
     # permission/secret changes. meta-review App reviews the merge itself.
-    enabled: true
+    # Disabled: PR #358 merged as af9250ef247b0e706d83d5af755344ee9e6adada on 2026-12-19; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-core
     base_ref: main
     head_ref: fix/t77-premerge-gate-nits
@@ -6544,7 +6634,8 @@ channels:
     # nothing) and each workflow runs it before any App token; the change
     # NARROWS who may dispatch, it does not broaden rights. meta-review App
     # reviews the merge itself.
-    enabled: true
+    # Disabled: PR #360 merged as 4d69eb04858e629adb54f3ba4e8b3922f64f2e21 on 2026-12-19; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-core
     base_ref: main
     head_ref: feat/contributor-gate-core
@@ -6571,7 +6662,8 @@ channels:
     # with patch/verify/external still pending/running is a contradiction)
     # plus tests; it only makes the report validator STRICTER, no merge/guard
     # bypass. meta-review App reviews the merge.
-    enabled: true
+    # Disabled: PR #361 merged as 5e15635aff60ebfddc3cef32c89458ab429260c1 on 2026-12-19; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-core
     base_ref: main
     head_ref: fix/progress-validator-consistency
@@ -6586,7 +6678,8 @@ channels:
   fah-docs-32:
     # Verified head aa79d965eb53ca6cc85a409563c727d0667b9b75; native docs=success;
     # live pulls/32/files == allowed_paths (1 path).
-    enabled: true
+    # Disabled: PR #32 merged as 7993c2f1e44866e30ae1adb3fb5f2018c84358a1 on 2026-12-19; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-docs
     base_ref: main
     head_ref: docs/agent-guide-work-refresh
@@ -6602,7 +6695,8 @@ channels:
     # fixed by _new_self_channel_shape_problems: base main (GitHub retargets
     # this PR to main when wave 31 merges), head_ref == policy_ref, native
     # test, exactly the two policy files. Re-GET before dispatch.
-    enabled: true
+    # Disabled: PR #115 merged as 4a26569f1c1f08f02e0ced64712a957d8e1dfbda on 2026-12-19; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-manage-settings
     base_ref: main
     head_ref: chore/policy-wave32
@@ -6625,7 +6719,8 @@ channels:
   # permission/secret/input changes): the channel must equal the PR file set
   # exactly or manual_dev_merge.check_path_policy rejects the merge.
   fah-manage-settings-111b:
-    enabled: true
+    # Disabled: PR #111 merged as 75862e948451542357ab08c54e6754ac2d161d1b on 2026-12-19; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-manage-settings
     base_ref: main
     head_ref: feat/parallel-merge-train-lanes
@@ -6644,7 +6739,8 @@ channels:
     # _new_self_channel_shape_problems: base main, head_ref == policy_ref,
     # enabled, native test, exactly the two policy files. Head advances with
     # each push; re-GET before dispatch.
-    enabled: true
+    # Disabled: PR #116 merged as c6e872e1609233008b989e6a4ba4b2d6a5ff2781 on 2026-12-19; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-manage-settings
     base_ref: main
     head_ref: chore/policy-wave33-channels
@@ -6684,7 +6780,8 @@ channels:
   fah-core-369:
     # Verified head b07a8a0c35df198e9f947426e5aa8a5fe913a530; native test=success;
     # live pulls/369/files == allowed_paths (2 paths).
-    enabled: true
+    # Disabled: PR #369 merged as 29acb2f9d7de50a44253d7462867db0a484e02f3 on 2026-12-19; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-core
     base_ref: main
     head_ref: feat/ab-quality-port-367
@@ -6699,7 +6796,8 @@ channels:
   fah-core-370:
     # Verified head 0a723bc8664745692b3cd00354705608dcf8b800; native test=success;
     # live pulls/370/files == allowed_paths (2 paths).
-    enabled: true
+    # Disabled: PR #370 merged as ce44dc81ff149d85401641376d4ee957284c0557 on 2026-12-19; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-core
     base_ref: main
     head_ref: t46-news-resolver-remainder
@@ -6714,7 +6812,8 @@ channels:
   fah-work-62:
     # Verified head 32d3295865520c861f4e074e37d71af90100747a; native test=success;
     # live pulls/62/files == allowed_paths (1 path).
-    enabled: true
+    # Disabled: PR #62 merged as e404ee6ea28ac66a83ac7439060f7b8091343533 on 2026-12-20; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-work
     base_ref: main
     head_ref: docs/agent-guide-model-list
@@ -6728,7 +6827,8 @@ channels:
   fah-work-63:
     # Verified head a14972e19d9278e8e782f8e7ee8ce5caf38941ad; native test=success;
     # live pulls/63/files == allowed_paths (1 path).
-    enabled: true
+    # Disabled: PR #63 merged as 9526252e313375b022a93afbac7d8d68ae97c3a7 on 2026-12-20; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-work
     base_ref: main
     head_ref: test/w9-inputs-declared
@@ -6742,7 +6842,8 @@ channels:
   fah-work-66:
     # Verified head 5f69638e8abbdd50c8e2293e34b2e65ac85dc775; native test=success;
     # live pulls/66/files == allowed_paths (3 paths).
-    enabled: true
+    # Disabled: PR #66 merged as 7e5fd684c41a9bc575cdd7f150b5c371082b4350 on 2026-12-20; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-work
     base_ref: main
     head_ref: t124-memory-gating
@@ -6758,7 +6859,8 @@ channels:
   fah-shell-42:
     # Verified head 1373e9c81a891292684697f375fed6e31e5e711c; native unit+parity=success;
     # live pulls/42/files == allowed_paths (2 paths).
-    enabled: true
+    # Disabled: PR #42 merged as 6bcf528ffc6ce24dd694892fe12d4959e9273e8a on 2026-12-19; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-shell
     base_ref: main
     head_ref: fix/harness2-lab-k
@@ -6773,7 +6875,8 @@ channels:
   fah-shell-43:
     # Verified head 1570e3b0ab0e833a797cb04c30d3794ab6266d99; native unit+parity=success;
     # live pulls/43/files == allowed_paths (2 paths).
-    enabled: true
+    # Disabled: PR #43 merged as 0110112dd35abd954fd5e23320b036e57b0ed1a2 on 2026-12-19; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-shell
     base_ref: main
     head_ref: t122-candidate-report
@@ -6788,7 +6891,8 @@ channels:
   fah-verify-32:
     # Verified head 7ae78f137addf5e19c77073714a360fab0f3030b; native test+verify=success;
     # live pulls/32/files == allowed_paths (1 path).
-    enabled: true
+    # Disabled: PR #32 merged as 5d972b5a1856d2278ccc7110dacb54844c1492f2 on 2026-12-19; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-verify
     base_ref: main
     head_ref: t43-w9t91-tail
@@ -6802,7 +6906,8 @@ channels:
   fah-verify-34:
     # Verified head 0fa2c28a949684b6c145746f07a9369161c86c27; native test+verify=success;
     # live pulls/34/files == allowed_paths (3 paths).
-    enabled: true
+    # Disabled: PR #34 merged as 5ef749e19e81f451d138c4aba5f5ae21b0f9199f on 2026-12-19; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-verify
     base_ref: main
     head_ref: fix/node-smoke-honest
@@ -6818,7 +6923,8 @@ channels:
   fah-connection-12:
     # Verified head 003c0b928c530b105a84b42660a1d5dedec2e6ce; native test=success;
     # live pulls/12/files == allowed_paths (7 paths).
-    enabled: true
+    # Disabled: PR #12 merged as 173d5b4e76c80936f7c45520b65cd3ac2084c35d on 2026-12-19; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-connection
     base_ref: main
     head_ref: t120-bus-contract
@@ -6840,7 +6946,8 @@ channels:
     # _new_self_channel_shape_problems: base main, head_ref == policy_ref,
     # enabled, native test, exactly the two policy files. Head advances with
     # each push; re-GET before dispatch.
-    enabled: true
+    # Disabled: PR #120 merged as 1b718ddc621a73b9c5d07e4e2d2b90322cdf040b on 2026-12-19; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-manage-settings
     base_ref: main
     head_ref: chore/policy-wave36-channels
@@ -6856,7 +6963,8 @@ channels:
     # Verified head 9d40c26bd489ec297197cfe068881ba11bd06297; native test=success
     # mergeable_state=clean; added 2026-12-20 for free-autonomy-harness/fah-manage-settings#121
     # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
-    enabled: true
+    # Disabled: PR #121 merged as e454019075133df90823494d6189022c86528616 on 2026-12-19; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-manage-settings
     base_ref: main
     head_ref: feat/a21-stream-anchor-strict-payload
@@ -6872,7 +6980,8 @@ channels:
     # Self channel for policy PR #122 (same repo, head_ref == policy branch,
     # enabled, native test, exactly the two policy files). Head advances with
     # each push; re-GET before dispatch.
-    enabled: true
+    # Disabled: PR #122 merged as 3f97877619252cc2ec55d7898e0e2489911bb78a on 2026-12-19; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-manage-settings
     base_ref: main
     head_ref: chore/policy-channel-121
@@ -6888,7 +6997,8 @@ channels:
     # Verified head b599ca50cc2863842f12f40c3e3db5a62bfa44d3; native test=success
     # mergeable_state=clean; added 2026-12-20 for free-autonomy-harness/fah-manage-settings#107
     # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
-    enabled: true
+    # Disabled: PR #107 closed without merge on 2026-12-20; kept for audit.
+    enabled: false
     repository: free-autonomy-harness/fah-manage-settings
     base_ref: main
     head_ref: chore/dynamic-app-token-repos
@@ -6911,7 +7021,8 @@ channels:
     # Self channel for policy PR #123 (same repo, head_ref == policy branch,
     # enabled, native test, exactly the two policy files). Head advances with
     # each push; re-GET before dispatch.
-    enabled: true
+    # Disabled: PR #123 merged as 1a37094dc9f437c1c00aa817392e1706cd40eeea on 2026-12-19; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-manage-settings
     base_ref: main
     head_ref: policy/fah-manage-settings-107
@@ -6936,7 +7047,8 @@ channels:
     # Verified head 6fb307dc86f68776239a197c4d9d6a1a99aa9852; native test=success;
     # mergeable=true, mergeable_state=blocked (initial snapshot only);
     # live pulls/371/files == allowed_paths (3 paths).
-    enabled: true
+    # Disabled: PR #371 merged as 52a5bc72c33c8a8e915c9caa5df95b0ec2032b5a on 2026-12-19; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-core
     base_ref: main
     head_ref: fix/idle-watchdog-live-run
@@ -6952,7 +7064,8 @@ channels:
   fah-work-65:
     # Verified head 219b4f620fc0e0627ea0c3af144e149db6d5e853; native test=success;
     # live pulls/65/files == allowed_paths (3 paths).
-    enabled: true
+    # Disabled: PR #65 merged as 3c9de7e87bdbcb559db428349da13fda89e602e2 on 2026-12-20; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-work
     base_ref: main
     head_ref: fix/runchain-timeouts
@@ -6968,7 +7081,8 @@ channels:
   fah-work-67:
     # Verified head 9cf912aa203c1609edefd89af4954ae3b757bb29; native test=success;
     # live pulls/67/files == allowed_paths (3 paths).
-    enabled: true
+    # Disabled: PR #67 merged as b54756009744e7e49ba0c3473daa48a733a94f3d on 2026-12-20; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-work
     base_ref: main
     head_ref: t123-lessons-provenance
@@ -6984,7 +7098,8 @@ channels:
   fah-shell-44:
     # Verified head b8f55be448577aadc964dcd8a5e140b1c6d4e2e7; native unit=success, parity=success;
     # live pulls/44/files == allowed_paths (4 paths).
-    enabled: true
+    # Disabled: PR #44 merged as c6dd6f0c2aac25528c69d3743af52e060ec7fb95 on 2026-12-19; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-shell
     base_ref: main
     head_ref: t119-multi-key-lessons
@@ -7001,7 +7116,8 @@ channels:
   fah-docs-33:
     # Verified head 33ece06f0b9529ed4833444faa85eb47e313ae4a; native docs=success;
     # live pulls/33/files == allowed_paths (2 paths).
-    enabled: true
+    # Disabled: PR #33 merged as b2b0ec56361b71bc43e29b1a02bde67b884b27aa on 2026-12-19; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-docs
     base_ref: main
     head_ref: t109-verify-agent-guide
@@ -7016,7 +7132,8 @@ channels:
   fah-manage-settings-114:
     # Verified head 62e9340b6ef9034e3d7e8330ce90b67b67d1061c; native test=success;
     # live pulls/114/files == allowed_paths (2 paths).
-    enabled: true
+    # Disabled: PR #114 merged as d0f8b68a74494c29fce36b9f4c1c620d94996a65 on 2026-12-19; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-manage-settings
     base_ref: main
     head_ref: fix/policy-ref-extra-channels
@@ -7033,7 +7150,8 @@ channels:
     # _new_self_channel_shape_problems: base main, head_ref == policy_ref,
     # enabled, native test, exactly the two policy files. Head advances with
     # each push; re-GET before dispatch.
-    enabled: true
+    # Disabled: PR #124 merged as acd0c92f59937df3f6cbb6e5d2326bca351a1709 on 2026-12-19; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-manage-settings
     base_ref: main
     head_ref: chore/policy-wave37-channels
@@ -7049,7 +7167,8 @@ channels:
     # Verified head 4e3f72259e325ba0b8c10c10ee50067effb1a158; native test=success
     # mergeable_state=clean; added 2026-12-20 for free-autonomy-harness/fah-manage-settings#125
     # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
-    enabled: true
+    # Disabled: PR #125 merged as f1cb883be1117d7c42849774e18122a5d0463d99 on 2026-12-19; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-manage-settings
     base_ref: main
     head_ref: fix/merge-train-protection-app
@@ -7066,7 +7185,8 @@ channels:
     # Verified head 1f95ab3c2056d58374df96c5e65b712632c4e3eb; native test=in_progress
     # mergeable_state=unstable; added 2026-12-20 for free-autonomy-harness/fah-manage-settings#126
     # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
-    enabled: true
+    # Disabled: PR #126 merged as 2618fde6bdb4417cc87e9a4de8392f34d31a03c1 on 2026-12-19; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-manage-settings
     base_ref: main
     head_ref: chore/policy-wave38-channels
@@ -7084,7 +7204,8 @@ channels:
     # Added 2026-12-20 for free-autonomy-harness/fah-manage-settings#127
     # (merge-train cron */15 -> */5). Verified head is audit only: the trusted
     # merger re-checks the live exact head before dispatch.
-    enabled: true
+    # Disabled: PR #127 closed without merge on 2026-12-20; kept for audit.
+    enabled: false
     repository: free-autonomy-harness/fah-manage-settings
     base_ref: main
     head_ref: feat/merge-train-cron-5m
@@ -7102,7 +7223,8 @@ channels:
     # _new_self_channel_shape_problems: base main, head_ref == policy_ref,
     # enabled, native test, exactly the two policy files. Head advances with
     # each push; re-GET before dispatch.
-    enabled: true
+    # Disabled: PR #128 merged as 433c4a33312210de9ee52142f9d5058dfd9e3b1c on 2026-12-19; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-manage-settings
     base_ref: main
     head_ref: chore/policy-wave39-channels
@@ -7121,7 +7243,8 @@ channels:
     # audit history -- field-diff forbids editing main channels in place).
     # W-DUP-PR/HEAD against fah-core-313 is expected (different allowed_paths).
     # See https://github.com/free-autonomy-harness/fah-core/pull/313
-    enabled: true
+    # Disabled: PR #313 merged as 6ffda31476ab71eaf6abf228bcdf05c9d6471d61 on 2026-12-20; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-core
     base_ref: main
     head_ref: feat/depends-on-gate
@@ -7150,7 +7273,8 @@ channels:
     # _new_self_channel_shape_problems: base main, head_ref == policy_ref,
     # enabled, native test, exactly the two policy files. Head advances with
     # each push; re-GET before dispatch.
-    enabled: true
+    # Disabled: PR #129 merged as 6a11672f36f88c094fa5c8ad62f4ed89c85ed51b on 2026-12-20; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-manage-settings
     base_ref: main
     head_ref: chore/policy-fah-core-313c
@@ -7166,7 +7290,8 @@ channels:
     # Verified head 2e4756dab9d32c3bd9c28a5527bbb4f35cb0e292; native test=success
     # mergeable_state=blocked; added 2026-12-20 for free-autonomy-harness/fah-core#341
     # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
-    enabled: true
+    # Disabled: PR #341 merged as f4524d58273000b71d46f99a19067e27cea25801 on 2026-12-20; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-core
     base_ref: main
     head_ref: chore/drop-ab-compare-quality-tests
@@ -7200,7 +7325,8 @@ channels:
     # Verified head df85bd9f9b1fb71ee7e9a5177db67a9d851e892a; native test=success
     # mergeable_state=unknown; added 2026-12-20 for free-autonomy-harness/fah-core#375
     # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
-    enabled: true
+    # Disabled: PR #375 merged as 77f5786e449f9159dea26f1c2816336b67e68066 on 2026-12-20; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-core
     base_ref: main
     head_ref: feat/snap-triage
@@ -7214,7 +7340,8 @@ channels:
 
   fah-manage-settings-135:
     # Self-channel; head checked live by merger via expected_head_sha
-    enabled: true
+    # Disabled: PR #135 merged as 332d017161fdc4d40cb0b6ad9cae6c69d62e3d49 on 2026-12-20; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-manage-settings
     base_ref: main
     head_ref: chore/policy-priority-133
@@ -7230,7 +7357,8 @@ channels:
     # Verified head f41bcf7c1e73aad06edbfcfdc8c8ecd1de46295b; native test=success
     # mergeable_state=unknown; added 2026-12-20 for free-autonomy-harness/fah-manage-settings#136
     # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
-    enabled: true
+    # Disabled: PR #136 merged as b7f93922f51575ea2168afc3243f90b71c6ef914 on 2026-12-20; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-manage-settings
     base_ref: main
     head_ref: feat/snap-priority
@@ -7257,7 +7385,8 @@ channels:
     # live pulls/30/files == allowed_paths (15 paths).
     # Supersedes fah-verify-30 for the live file set; the old record stays as
     # audit history (field-diff forbids editing it in place).
-    enabled: true
+    # Disabled: PR #30 merged as 1aa9f92cb526a8aaeb9e68be50309a4e05a6ce73 on 2026-12-20; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-verify
     base_ref: main
     head_ref: fix/meta-review-hardening
@@ -7287,7 +7416,8 @@ channels:
     # live pulls/55/files == allowed_paths (9 paths).
     # Supersedes fah-work-55 for the live file set; the old record stays as
     # audit history (field-diff forbids editing it in place).
-    enabled: true
+    # Disabled: PR #55 merged as 85c6c469757e157751bafc64faf934321e902e2a on 2026-12-20; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-work
     base_ref: main
     head_ref: fix/dispatch-ref-guards
@@ -7311,7 +7441,8 @@ channels:
     # live pulls/352/files == allowed_paths (4 paths).
     # Supersedes fah-core-352 for the live file set; the old record stays as
     # audit history (field-diff forbids editing it in place).
-    enabled: true
+    # Disabled: PR #352 merged as 7b9cc81631af5ade563ad081bf311dba44d4a273 on 2026-12-20; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-core
     base_ref: main
     head_ref: chore/drop-unused-core-jobs
@@ -7330,7 +7461,8 @@ channels:
     # _new_self_channel_shape_problems: base main, head_ref == policy_ref,
     # enabled, native test, exactly the two policy files. Head advances with
     # each push; re-GET before dispatch.
-    enabled: true
+    # Disabled: PR #118 merged as 76d7c40a0443fe6848c59ac5c2b24da4838c545f on 2026-12-20; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-manage-settings
     base_ref: main
     head_ref: chore/policy-wave35-suffix-channels
@@ -7365,7 +7497,8 @@ channels:
     # live pulls/373/files == allowed_paths (3 paths).
     # Policy batch A-31 (2026-12-20): head re-GET live before generation;
     # the trusted merger re-checks the live exact head before dispatch.
-    enabled: true
+    # Disabled: PR #373 merged as 21f1db619c4f8e89e5b57e73aa5916e38e80ed50 on 2026-12-20; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-core
     base_ref: main
     head_ref: fix/post-kernel-selftest
@@ -7384,7 +7517,8 @@ channels:
     # live pulls/368/files == allowed_paths (4 paths).
     # Policy batch A-31 (2026-12-20): head re-GET live before generation;
     # the trusted merger re-checks the live exact head before dispatch.
-    enabled: true
+    # Disabled: PR #368 merged as b768ceb359f4a39b57cd17122712e02ca1c56a59 on 2026-12-22; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-core
     base_ref: main
     head_ref: fix/chronicle-smoke-alias
@@ -7404,7 +7538,8 @@ channels:
     # live pulls/364/files == allowed_paths (2 paths).
     # Policy batch A-31 (2026-12-20): head re-GET live before generation;
     # the trusted merger re-checks the live exact head before dispatch.
-    enabled: true
+    # Disabled: PR #364 merged as 741e0df78388164d7678dea52c1d41b0dcb7a6c1 on 2026-12-20; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-core
     base_ref: main
     head_ref: fix/influencer-fah-rename
@@ -7422,7 +7557,8 @@ channels:
     # live pulls/73/files == allowed_paths (2 paths).
     # Policy batch A-31 (2026-12-20): head re-GET live before generation;
     # the trusted merger re-checks the live exact head before dispatch.
-    enabled: true
+    # Disabled: PR #73 merged as a581285af8c993082099b6840ffb07b83ccf8bc2 on 2026-12-22; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-work
     base_ref: main
     head_ref: t123-extract-provenance
@@ -7440,7 +7576,8 @@ channels:
     # live pulls/72/files == allowed_paths (1 paths).
     # Policy batch A-31 (2026-12-20): head re-GET live before generation;
     # the trusted merger re-checks the live exact head before dispatch.
-    enabled: true
+    # Disabled: PR #72 merged as 035f1b1a2d21dc8c58c1cb36199aafc1f4f3feee on 2026-12-21; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-work
     base_ref: main
     head_ref: fix/keyslots-tmpdir-flake
@@ -7457,7 +7594,8 @@ channels:
     # live pulls/71/files == allowed_paths (2 paths).
     # Policy batch A-31 (2026-12-20): head re-GET live before generation;
     # the trusted merger re-checks the live exact head before dispatch.
-    enabled: true
+    # Disabled: PR #71 merged as 06042d51006db30be56605a986e67f5798eebf5b on 2026-12-21; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-work
     base_ref: main
     head_ref: feat/gitleaks-secret-expression-chain
@@ -7475,7 +7613,8 @@ channels:
     # live pulls/70/files == allowed_paths (4 paths).
     # Policy batch A-31 (2026-12-20): head re-GET live before generation;
     # the trusted merger re-checks the live exact head before dispatch.
-    enabled: true
+    # Disabled: PR #70 merged as 56d0c5ea81e78b002a1ea40b370f475308929709 on 2026-12-22; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-work
     base_ref: main
     head_ref: feat/q6-issue-priority
@@ -7495,7 +7634,8 @@ channels:
     # live pulls/69/files == allowed_paths (2 paths).
     # Policy batch A-31 (2026-12-20): head re-GET live before generation;
     # the trusted merger re-checks the live exact head before dispatch.
-    enabled: true
+    # Disabled: PR #69 merged as 9feb1f35a78be9530823dffb46f21fcb10e50405 on 2026-12-22; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-work
     base_ref: main
     head_ref: fix/testuser-rename-nits-t84
@@ -7513,7 +7653,8 @@ channels:
     # live pulls/68/files == allowed_paths (2 paths).
     # Policy batch A-31 (2026-12-20): head re-GET live before generation;
     # the trusted merger re-checks the live exact head before dispatch.
-    enabled: true
+    # Disabled: PR #68 merged as 4cc1a89de8ffd9dc5d8daa7ac2e6240506a81261 on 2026-12-20; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-work
     base_ref: main
     head_ref: feat/t122-harness2-candidates
@@ -7531,7 +7672,8 @@ channels:
     # live pulls/64/files == allowed_paths (2 paths).
     # Policy batch A-31 (2026-12-20): head re-GET live before generation;
     # the trusted merger re-checks the live exact head before dispatch.
-    enabled: true
+    # Disabled: PR #64 merged as bb78f423f29b44c8c7cf6124190845498378c4a1 on 2026-12-22; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-work
     base_ref: main
     head_ref: t125-browser-evidence
@@ -7549,7 +7691,8 @@ channels:
     # live pulls/36/files == allowed_paths (2 paths).
     # Policy batch A-31 (2026-12-20): head re-GET live before generation;
     # the trusted merger re-checks the live exact head before dispatch.
-    enabled: true
+    # Disabled: PR #36 merged as 57d44079421f11340e8dc91c745fc873ea2cb2c6 on 2026-12-22; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-verify
     base_ref: main
     head_ref: salvage/local-precheck
@@ -7567,7 +7710,8 @@ channels:
     # live pulls/35/files == allowed_paths (4 paths).
     # Policy batch A-31 (2026-12-20): head re-GET live before generation;
     # the trusted merger re-checks the live exact head before dispatch.
-    enabled: true
+    # Disabled: PR #35 merged as 1018a18444a751883c8c1b396f56f1bd9684f27a on 2026-12-21; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-verify
     base_ref: main
     head_ref: t69-streams-verify
@@ -7587,7 +7731,8 @@ channels:
     # live pulls/33/files == allowed_paths (1 paths).
     # Policy batch A-31 (2026-12-20): head re-GET live before generation;
     # the trusted merger re-checks the live exact head before dispatch.
-    enabled: true
+    # Disabled: PR #33 merged as 9e566318e8e7e865244bbb8457d360af0dbc3d82 on 2026-12-22; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-verify
     base_ref: main
     head_ref: t-pw-skip
@@ -7604,7 +7749,8 @@ channels:
     # live pulls/47/files == allowed_paths (2 paths).
     # Policy batch A-31 (2026-12-20): head re-GET live before generation;
     # the trusted merger re-checks the live exact head before dispatch.
-    enabled: true
+    # Disabled: PR #47 merged as 2b86f8cc6e05d6b46bfb0eb5b955935d555955f9 on 2026-12-22; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-shell
     base_ref: main
     head_ref: t68-memory-publish-body
@@ -7622,7 +7768,8 @@ channels:
     # live pulls/46/files == allowed_paths (3 paths).
     # Policy batch A-31 (2026-12-20): head re-GET live before generation;
     # the trusted merger re-checks the live exact head before dispatch.
-    enabled: true
+    # Disabled: PR #46 merged as 288e8fd1dfab40a41658b5d52f686fbdafcf32bc on 2026-12-21; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-shell
     base_ref: main
     head_ref: t119-lab-k
@@ -7641,7 +7788,8 @@ channels:
     # live pulls/45/files == allowed_paths (7 paths).
     # Policy batch A-31 (2026-12-20): head re-GET live before generation;
     # the trusted merger re-checks the live exact head before dispatch.
-    enabled: true
+    # Disabled: PR #45 merged as 699f6b51b3a363e933b3ebba48e627d45fc8a4c0 on 2026-12-20; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-shell
     base_ref: main
     head_ref: t123-lessons-provenance
@@ -7664,7 +7812,8 @@ channels:
     # live pulls/16/files == allowed_paths (3 paths).
     # Policy batch A-31 (2026-12-20): head re-GET live before generation;
     # the trusted merger re-checks the live exact head before dispatch.
-    enabled: true
+    # Disabled: PR #16 merged as df80d67cf5c8f5fb3f83fa1eb28db1f6d63e2560 on 2026-12-22; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-connection
     base_ref: main
     head_ref: fix/t120-timeout-process-group
@@ -7683,7 +7832,8 @@ channels:
     # live pulls/15/files == allowed_paths (10 paths).
     # Policy batch A-31 (2026-12-20): head re-GET live before generation;
     # the trusted merger re-checks the live exact head before dispatch.
-    enabled: true
+    # Disabled: PR #15 merged as d375c40b02745e62ebd5e485eb7b3475a24751e5 on 2026-12-21; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-connection
     base_ref: main
     head_ref: t121-github-issue-sync
@@ -7709,7 +7859,8 @@ channels:
     # live pulls/14/files == allowed_paths (11 paths).
     # Policy batch A-31 (2026-12-20): head re-GET live before generation;
     # the trusted merger re-checks the live exact head before dispatch.
-    enabled: true
+    # Disabled: PR #14 merged as a3e6155c513ffb1f4f22d48571ea51fd9a8bfd4b on 2026-12-20; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-connection
     base_ref: main
     head_ref: t121-telegram-digest
@@ -7736,7 +7887,8 @@ channels:
     # live pulls/13/files == allowed_paths (10 paths).
     # Policy batch A-31 (2026-12-20): head re-GET live before generation;
     # the trusted merger re-checks the live exact head before dispatch.
-    enabled: true
+    # Disabled: PR #13 merged as e0fa59358177129bdea9cfd6ff004fbd41f3ab6c on 2026-12-20; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-connection
     base_ref: main
     head_ref: t121-webhook-notify
@@ -7762,7 +7914,8 @@ channels:
     # live pulls/36/files == allowed_paths (1 paths).
     # Policy batch A-31 (2026-12-20): head re-GET live before generation;
     # the trusted merger re-checks the live exact head before dispatch.
-    enabled: true
+    # Disabled: PR #36 merged as 90fd2e95dbe5ee7cbef4c56a233ef01087bda990 on 2026-12-22; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-docs
     base_ref: main
     head_ref: docs/capabilities-2026-12-20
@@ -7779,7 +7932,8 @@ channels:
     # live pulls/35/files == allowed_paths (4 paths).
     # Policy batch A-31 (2026-12-20): head re-GET live before generation;
     # the trusted merger re-checks the live exact head before dispatch.
-    enabled: true
+    # Disabled: PR #35 merged as ae963842a48b47eb41879d55d3dd813a333e4f63 on 2026-12-22; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-docs
     base_ref: main
     head_ref: docs/agent-chain-budget
@@ -7799,7 +7953,8 @@ channels:
     # live pulls/34/files == allowed_paths (1 paths).
     # Policy batch A-31 (2026-12-20): head re-GET live before generation;
     # the trusted merger re-checks the live exact head before dispatch.
-    enabled: true
+    # Disabled: PR #34 merged as 1897b79b816bcbf3c4c1326f5a5f5b0a72715623 on 2026-12-20; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-docs
     base_ref: main
     head_ref: docs/ab-runbook-fah-shell-ref
@@ -7816,7 +7971,8 @@ channels:
     # live pulls/46/files == allowed_paths (4 paths).
     # Policy batch A-31 (2026-12-20): head re-GET live before generation;
     # the trusted merger re-checks the live exact head before dispatch.
-    enabled: true
+    # Disabled: PR #46 merged as 950e118ba40585cc2a98c6f3a036406861132891 on 2026-12-21; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-console
     base_ref: main
     head_ref: c6-runs-operator-e2e
@@ -7832,7 +7988,8 @@ channels:
 
   fah-manage-settings-134:
     # Self-channel; head checked live by merger via expected_head_sha
-    enabled: true
+    # Disabled: PR #134 merged as 31abee4b10b17b4bcb486f97148c8c57a9cc7c4f on 2026-12-20; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-manage-settings
     base_ref: main
     head_ref: chore/policy-batch-2026-12-20
@@ -7853,7 +8010,8 @@ channels:
     # Verified head d416efaf22b80f30f578b930ab845c4d693fde0e; native test=success;
     # mergeable=true, mergeable_state=clean;
     # live pulls/138/files == allowed_paths (2 paths).
-    enabled: true
+    # Disabled: PR #138 merged as 28d3ba14db9d80c77b3112e08f2941a90945a6ca on 2026-12-20; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-manage-settings
     base_ref: main
     head_ref: feat/review-fix-signal
@@ -7869,7 +8027,8 @@ channels:
     # Verified head 0bc577c83db877456abf785b69c021d63580f001; native test=success;
     # mergeable=true, mergeable_state=clean;
     # live pulls/80/files == allowed_paths (3 paths).
-    enabled: true
+    # Disabled: PR #80 merged as 761401715904e62113ab0b97ba9c923d207a9a59 on 2026-12-20; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-work
     base_ref: main
     head_ref: feat/review-fix-run
@@ -7887,7 +8046,8 @@ channels:
     # mergeable=true, mergeable_state=blocked (initial; meta-review ещё не
     # запускался);
     # live pulls/381/files == allowed_paths (4 paths).
-    enabled: true
+    # Disabled: PR #381 merged as ce49b31b4b50075a66d04be68b4c0bbba7ecbe60 on 2026-12-20; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-core
     base_ref: main
     head_ref: feat/core-review-fix
@@ -7906,7 +8066,8 @@ channels:
     # head_ref == policy ref, allowed_paths = ровно 2 policy-файла.
     # `pr: 140` is the next sequential PR number at branch creation
     # (current max live PR = #139): re-verify it when the PR is opened.
-    enabled: true
+    # Disabled: PR #140 merged as 7adf8c38c28877aa3e14845dfac96164f5569d2e on 2026-12-20; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-manage-settings
     base_ref: main
     head_ref: chore/policy-review-fix-channels
@@ -7922,7 +8083,8 @@ channels:
     # Verified head e5d0a47f728380714709d63dc4f8e9d5ee33dccf; native test=success
     # mergeable_state=clean; added 2026-12-20 for free-autonomy-harness/fah-work#81
     # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
-    enabled: true
+    # Disabled: PR #81 merged as 55943015ff585ff354b232029ebd2cecf9539baa on 2026-12-20; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-work
     base_ref: main
     head_ref: feat/task-runner-template
@@ -7939,7 +8101,8 @@ channels:
     # Verified head 3308081de9356d50cc5952e9a6635d91c6c1102c; native test=success
     # mergeable_state=clean; added 2026-12-20 for free-autonomy-harness/fah-work#82
     # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
-    enabled: true
+    # Disabled: PR #82 merged as 5d703ce1d272fb605b7407cc1d7414b6117628ec on 2026-12-20; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-work
     base_ref: main
     head_ref: feat/review-fix-runner
@@ -7955,7 +8118,8 @@ channels:
     # Verified head 0ea77b09b63df509e932c52d1380f033200de6ae; native test=success
     # mergeable_state=clean; added 2026-12-20 for free-autonomy-harness/fah-work#83
     # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
-    enabled: true
+    # Disabled: PR #83 merged as 8604c51673c31d29343a3e786771770d991d1465 on 2026-12-20; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-work
     base_ref: main
     head_ref: feat/assembler-layer
@@ -7971,7 +8135,8 @@ channels:
     # Verified head 03047cc930e7e8d5de24603ac4421fe6b3480466; native test=success
     # mergeable_state=clean; added 2026-12-20 for free-autonomy-harness/fah-work#84
     # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
-    enabled: true
+    # Disabled: PR #84 merged as 8d5ec1620b2e36f1487d685960c51eea6af3c56b on 2026-12-20; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-work
     base_ref: main
     head_ref: test/review-fix-e2e
@@ -7986,7 +8151,8 @@ channels:
     # Verified head ace4f21e2e722e1633fdf018f3c815b1c5be3df6; native test=success
     # mergeable_state=blocked; added 2026-12-20 for free-autonomy-harness/fah-core#380
     # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
-    enabled: true
+    # Disabled: PR #380 merged as 5835e4c6f1fdcb3f84edc4d662218c690db3fe24 on 2026-12-20; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-core
     base_ref: main
     head_ref: fix/ab-compare-evidence
@@ -8002,7 +8168,8 @@ channels:
     # Verified head 2ab5a61a9d8b7d87d48b8d1fd0d57c1e593909d3; native test=success
     # mergeable_state=blocked; added 2026-12-20 for free-autonomy-harness/fah-core#377
     # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
-    enabled: true
+    # Disabled: PR #377 merged as ce22ba4774394e054ec8edf5befbf811e13d7eca on 2026-12-20; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-core
     base_ref: main
     head_ref: fix/p43-finished-semantics
@@ -8018,7 +8185,8 @@ channels:
     # Verified head 92aec77e09749f75e90a88828e7fffb705037d1f; native test=success
     # mergeable_state=blocked; added 2026-12-20 for free-autonomy-harness/fah-core#378
     # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
-    enabled: true
+    # Disabled: PR #378 merged as 6eb105747cdd36336bf90c0bc64bf898fa5d1c15 on 2026-12-20; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-core
     base_ref: main
     head_ref: fix/verify-pr-failure-artifact
@@ -8034,7 +8202,8 @@ channels:
     # Verified head c2ddf8255aadb802457a1659220f5423192d6a3c; native test=success,verify=success
     # mergeable_state=clean; added 2026-12-20 for free-autonomy-harness/fah-verify#42
     # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
-    enabled: true
+    # Disabled: PR #42 merged as a919fe2bd1c080480ec1df7d5ccc554faffba090 on 2026-12-20; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-verify
     base_ref: main
     head_ref: feat/review-key-order
@@ -8054,7 +8223,8 @@ channels:
     # Verified head 5904a0b2a29407f66c0e771598a2daf325c9d8d9; native test=success,verify=success
     # mergeable_state=clean; added 2026-12-20 for free-autonomy-harness/fah-verify#43
     # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
-    enabled: true
+    # Disabled: PR #43 merged as 1e5280bf914643b38ce3e2d802417aa6166312a2 on 2026-12-20; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-verify
     base_ref: main
     head_ref: feat/meta-review-task-kind
@@ -8070,7 +8240,8 @@ channels:
     # Verified head aa0ec16db6925090101b8006a5810e3345c1fa8a; native test=success
     # mergeable_state=clean; added 2026-12-20 for free-autonomy-harness/fah-manage-settings#139
     # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
-    enabled: true
+    # Disabled: PR #139 merged as 77caf98f093745468bcf66cb9d5fd9f45e984169 on 2026-12-20; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-manage-settings
     base_ref: main
     head_ref: feat/channel-gen-pr3
@@ -8088,7 +8259,8 @@ channels:
     # Verified head 768a9380b706afb1e54dd44909f85de0badf28b8; native test=success
     # mergeable_state=clean; added 2026-12-20 for free-autonomy-harness/fah-manage-settings#132
     # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
-    enabled: true
+    # Disabled: PR #132 merged as ee7287db9f0450d3eba7ba84b93f470006f26f51 on 2026-12-20; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-manage-settings
     base_ref: main
     head_ref: feat/kernel-post-merge-selftest
@@ -8105,7 +8277,8 @@ channels:
     # Verified head 115df91e43ce5e71563c0e6443cf5dba29312882; native docs=success
     # mergeable_state=clean; added 2026-12-20 for free-autonomy-harness/fah-docs#38
     # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
-    enabled: true
+    # Disabled: PR #38 merged as 3178fde346d7a6daa4242aabae4daeead8593e11 on 2026-12-20; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-docs
     base_ref: main
     head_ref: docs/verify-guide-triggers-app-identity
@@ -8120,7 +8293,8 @@ channels:
     # Verified head 0464794c97f51162fbde6887bbc79d54a0b0d748; native test=queued
     # mergeable_state=unstable; added 2026-12-20 for free-autonomy-harness/fah-manage-settings#141
     # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
-    enabled: true
+    # Disabled: PR #141 merged as 82726acfea001a42d8dcafb2a5f89297888b0d63 on 2026-12-20; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-manage-settings
     base_ref: main
     head_ref: chore/policy-batch2-2026-12-20
@@ -8136,7 +8310,8 @@ channels:
     # Verified head dfad3432c8f571207c5f3bd94710b034df367d2b; native test=success
     # mergeable_state=clean; added 2026-12-20 for free-autonomy-harness/fah-work#77
     # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
-    enabled: true
+    # Disabled: PR #77 merged as 808d9d1d05af992a93eb254898312df82162724a on 2026-12-20; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-work
     base_ref: main
     head_ref: fix/mistral-chain-followup
@@ -8160,7 +8335,8 @@ channels:
     # Verified head a1f130da6d4cff75b126e65db52f349904ea7d2e; native test=success
     # mergeable_state=clean; added 2026-12-20 for free-autonomy-harness/fah-work#85
     # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
-    enabled: true
+    # Disabled: PR #85 merged as 441cf2b4f52674d6d3d87ec2798022f549adf021 on 2026-12-20; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-work
     base_ref: main
     head_ref: fix/review-details-url
@@ -8176,7 +8352,8 @@ channels:
     # Verified head 6f02d6f66bc77cb8a901bc59573a03a82df527ae; native test=success
     # mergeable_state=clean; added 2026-12-20 for free-autonomy-harness/fah-work#79
     # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
-    enabled: true
+    # Disabled: PR #79 merged as 8503262653267460ee2af57c16b6202d31513e25 on 2026-12-20; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-work
     base_ref: main
     head_ref: feat/lessons-extract-q2
@@ -8192,7 +8369,8 @@ channels:
     # Verified head 5642e0ea1c81e8d0bd12fe5dd46c172843df1912; native test=success
     # mergeable_state=clean; added 2026-12-20 for free-autonomy-harness/fah-work#76
     # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
-    enabled: true
+    # Disabled: PR #76 merged as 1d1ff7f2deac7bc2aa88897830426ddb8286aa99 on 2026-12-20; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-work
     base_ref: main
     head_ref: docs/t36-remove-agent-guide
@@ -8207,7 +8385,8 @@ channels:
     # Verified head a3639d9a65127dc8d5b74994d8ff9ede8fa4c600; native test=success
     # mergeable_state=clean; added 2026-12-20 for free-autonomy-harness/fah-work#75
     # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
-    enabled: true
+    # Disabled: PR #75 merged as be743a4f118bd3ae19f6ee521b410ead26c962df on 2026-12-20; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-work
     base_ref: main
     head_ref: fix/gitleaks-feedback
@@ -8226,7 +8405,8 @@ channels:
     # Verified head 2fe551eb166dfa52308f5372b8d8d702bdd48a82; native test=success
     # mergeable_state=clean; added 2026-12-20 for free-autonomy-harness/fah-work#74
     # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
-    enabled: true
+    # Disabled: PR #74 merged as 36c0bf87178d52fb945ddb7eb8d157cd05ee4e60 on 2026-12-20; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-work
     base_ref: main
     head_ref: feat/testuser-review-retry-backoff
@@ -8243,7 +8423,8 @@ channels:
     # Verified head f1707a77b6ee8eb549598dd90baedb5a4e21ee85; native test=success
     # mergeable_state=blocked; added 2026-12-20 for free-autonomy-harness/fah-core#382
     # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
-    enabled: true
+    # Disabled: PR #382 merged as f114175b3ed947b35eae9517cb388da74f33b3e2 on 2026-12-20; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-core
     base_ref: main
     head_ref: feat/unconfirmed-issue
@@ -8259,7 +8440,8 @@ channels:
     # Verified head 6ec24ff0bd9130f21d68b4b5927c5bb98e39fa9f; native test=success
     # mergeable_state=blocked; added 2026-12-20 for free-autonomy-harness/fah-core#379
     # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
-    enabled: true
+    # Disabled: PR #379 merged as 272cd5191d0cec4a7e5f194d0158fe80caa182f6 on 2026-12-20; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-core
     base_ref: main
     head_ref: fix/safe-exit-nits-298
@@ -8276,7 +8458,8 @@ channels:
     # verified live at dispatch; merger re-checks exact head
     # native test enforced live by the merger, no audit SHA claimed (self channel)
     # added 2026-12-20 for free-autonomy-harness/fah-manage-settings#143
-    enabled: true
+    # Disabled: PR #143 merged as 02a8e3309f629d17ee8d633ee2a543deb5239a7e on 2026-12-20; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-manage-settings
     base_ref: main
     head_ref: chore/policy-batch3-2026-12-20
@@ -8292,7 +8475,8 @@ channels:
     # Verified head cda20855dc0632c6d315211f158de8fe3e6fad5e; native test=success
     # mergeable_state=clean; added 2026-12-20 for free-autonomy-harness/fah-manage-settings#137
     # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
-    enabled: true
+    # Disabled: PR #137 merged as cffd595ef60292f351c11cfcb4df5c687bdf8c65 on 2026-12-20; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-manage-settings
     base_ref: main
     head_ref: feat/snap-priority-wiring
@@ -8310,7 +8494,8 @@ channels:
     # Verified head cfe0aa09f42ec5b2fbefd41f1ca1d449c6beb249; native test=success,verify=success
     # mergeable_state=clean; added 2026-12-20 for free-autonomy-harness/fah-verify#38
     # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
-    enabled: true
+    # Disabled: PR #38 merged as ba7001f03f2d3a40ae40ee7d68c5b05dccdc882a on 2026-12-20; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-verify
     base_ref: main
     head_ref: test/profiles-vocabulary-parity
@@ -8326,7 +8511,8 @@ channels:
     # Verified head a26b95643642edc687a319e54e5fed029239bc80; native test=success,verify=success
     # mergeable_state=clean; added 2026-12-20 for free-autonomy-harness/fah-verify#40
     # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
-    enabled: true
+    # Disabled: PR #40 merged as 06fbc4406f84c3bbc83d1fdef798c2e8c5b2c083 on 2026-12-20; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-verify
     base_ref: main
     head_ref: feat/e3-prompt-code-links
@@ -8342,7 +8528,8 @@ channels:
     # Verified head 7b1047e27b3b85e6d62cd78a4ede409fc2713022; native test=success,verify=success
     # mergeable_state=clean; added 2026-12-20 for free-autonomy-harness/fah-verify#37
     # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
-    enabled: true
+    # Disabled: PR #37 merged as f5aa6e00d717c83f05e9a7f3c077341541acc521 on 2026-12-20; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-verify
     base_ref: main
     head_ref: docs/t36-remove-verify-agent-guide
@@ -8357,7 +8544,8 @@ channels:
     # verified live at dispatch; merger re-checks exact head
     # native test enforced live by the merger, no audit SHA claimed (self channel)
     # added 2026-12-20 for free-autonomy-harness/fah-manage-settings#144
-    enabled: true
+    # Disabled: PR #144 merged as 4ada70cab5813d0656962bdedeaa30783fd4fb51 on 2026-12-20; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-manage-settings
     base_ref: main
     head_ref: chore/policy-batch4-2026-12-20
@@ -8373,7 +8561,8 @@ channels:
     # Verified head a213678f862fb050b8f4ed593a7d4283533cc251; native test=success
     # mergeable_state=blocked; added 2026-12-20 for free-autonomy-harness/fah-core#383
     # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
-    enabled: true
+    # Disabled: PR #383 merged as 75c63961bd1b6d505fdcfb7008528ab4858b3b6a on 2026-12-20; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-core
     base_ref: main
     head_ref: feat/unconfirmed-triage
@@ -8389,7 +8578,8 @@ channels:
     # Verified head 4e1eab198f586969e4da0260d17be51a1e6d6103; native test=success
     # mergeable_state=blocked; added 2026-12-20 for free-autonomy-harness/fah-core#384
     # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
-    enabled: true
+    # Disabled: PR #384 merged as 15d8516e14649d27e8f3acbaeed9f4cae4260ce9 on 2026-12-20; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-core
     base_ref: main
     head_ref: feat/core-review-fix-wire
@@ -8405,7 +8595,8 @@ channels:
     # Verified head 827834b5c30a80911e30d1390ab4b24ffc569b68; native test=success
     # mergeable_state=clean; added 2026-12-20 for free-autonomy-harness/fah-manage-settings#142
     # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
-    enabled: true
+    # Disabled: PR #142 merged as 3006f5cbeeed75315de95634075b7a6812ef80a9 on 2026-12-20; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-manage-settings
     base_ref: main
     head_ref: feat/merge-failure-signal
@@ -8421,7 +8612,8 @@ channels:
     # Verified head 257db88574b734f82bf6a71d28bccb4f87269210; native test=success,verify=success
     # mergeable_state=clean; added 2026-12-21 for free-autonomy-harness/fah-verify#46
     # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
-    enabled: true
+    # Disabled: PR #46 merged as a9cf6db3b716ed319e4302c20dd803e3658cbdac on 2026-12-20; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-verify
     base_ref: main
     head_ref: feat/meta-review-task-artifact
@@ -8437,7 +8629,8 @@ channels:
     # Verified head 4a54dc1c3917a209de54684ac32955e6e2d9c09e; native test=success
     # mergeable_state=clean; added 2026-12-21 for free-autonomy-harness/fah-manage-settings#145
     # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
-    enabled: true
+    # Disabled: PR #145 merged as cc94e85b4584859683daf88a81dfaae352777cb5 on 2026-12-20; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-manage-settings
     base_ref: main
     head_ref: policy/verify-46
@@ -8453,7 +8646,8 @@ channels:
     # Verified head 10482c444cb98e1d545e7c1a1d899c0e8de48479; native test=success
     # mergeable_state=blocked; added 2026-12-21 for free-autonomy-harness/fah-core#385
     # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
-    enabled: true
+    # Disabled: PR #385 merged as f618a49b781609b8de3092873686b3cfb5508f34 on 2026-12-21; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-core
     base_ref: main
     head_ref: feat/merge-failure-dispatch
@@ -8471,7 +8665,8 @@ channels:
     # Verified head 55178c0e867aab8d33d0fcc7602ad6825587f160; native test=success
     # mergeable_state=clean; added 2026-12-21 for free-autonomy-harness/fah-work#86
     # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
-    enabled: true
+    # Disabled: PR #86 merged as 70e35a183e1231ab7d89e4d23be546f1a0fb7dec on 2026-12-20; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-work
     base_ref: main
     head_ref: fix/assembler-timeout-loader
@@ -8488,7 +8683,8 @@ channels:
     # native test=success,channel-policy=success; mergeable_state=clean
     # added 2026-12-21 for free-autonomy-harness/fah-manage-settings#146
     # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
-    enabled: true
+    # Disabled: PR #146 merged as 2ac7ccec76d343da8aa6413e11dac43efd389a54 on 2026-12-20; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-manage-settings
     base_ref: main
     head_ref: fix/train-retry-cap
@@ -8505,7 +8701,8 @@ channels:
     # Verified head 5ece6ea5eedb354e90c26392b1230988872a1acd; native test=queued
     # mergeable_state=unstable; added 2026-12-21 for free-autonomy-harness/fah-manage-settings#147
     # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
-    enabled: true
+    # Disabled: PR #147 merged as 5889e308c910c370962b219f888605fbb6157d0e on 2026-12-20; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-manage-settings
     base_ref: main
     head_ref: policy/batch-2026-12-21
@@ -8521,7 +8718,8 @@ channels:
     # Verified head 9edf1d7aa53c53fc962844dab020d2dbdd1b7931; native test=success
     # mergeable_state=clean; added 2026-12-21 for free-autonomy-harness/fah-work#87
     # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
-    enabled: true
+    # Disabled: PR #87 merged as 88ed8588fd405a986697c0214593c238b9ec6f94 on 2026-12-21; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-work
     base_ref: main
     head_ref: feat/no-issue-mode
@@ -8548,7 +8746,8 @@ channels:
     # Verified head 55de5b10209ce335f040c2908cec6ada7c01684e; native test=success
     # mergeable_state=clean; added 2026-12-21 for free-autonomy-harness/fah-core#387
     # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
-    enabled: true
+    # Disabled: PR #387 merged as 4dda5e6a4ccc88f0e5c10276a7595107364b1a3f on 2026-12-21; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-core
     base_ref: main
     head_ref: feat/unconfirmed-transitions
@@ -8564,7 +8763,8 @@ channels:
     # Verified head daae53e45e2f2fe7b9f4c80ce87d3a64427600da; native test=success,verify=success
     # mergeable_state=clean; added 2026-12-21 for free-autonomy-harness/fah-verify#45
     # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
-    enabled: true
+    # Disabled: PR #45 merged as cee19439409964f841d5a7a927428eca31e8bbfe on 2026-12-21; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-verify
     base_ref: main
     head_ref: f1-followup-main-guards
@@ -8580,7 +8780,8 @@ channels:
     # Verified head 77cab090042da0ae27eb938dea4cc1b90ddea81e; native test=success,verify=success
     # mergeable_state=clean; added 2026-12-21 for free-autonomy-harness/fah-verify#44
     # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
-    enabled: true
+    # Disabled: PR #44 merged as 8df3112d4b93c07458c6bac2adf2c77be92221f8 on 2026-12-21; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-verify
     base_ref: main
     head_ref: diag/meta-review-finish-reason
@@ -8601,7 +8802,8 @@ channels:
     # verified live at dispatch; merger re-checks exact head
     # native test enforced live by the merger, no audit SHA claimed (self channel)
     # added 2026-12-21 for free-autonomy-harness/fah-manage-settings#148
-    enabled: true
+    # Disabled: PR #148 merged as 0da331481f42eb3af7a1e9af025d72e53278f7ed on 2026-12-21; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-manage-settings
     base_ref: main
     head_ref: policy/batch3-2026-12-21
@@ -8617,7 +8819,8 @@ channels:
     # Verified head 26c87c72846cb25ed9e534465d4472ebc4172380; native test=success,channel-policy=success
     # mergeable_state=clean; added 2026-12-21 for free-autonomy-harness/fah-manage-settings#149
     # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
-    enabled: true
+    # Disabled: PR #149 merged as 82fe102593f5c9d47b979e359cb55f16313d4dc6 on 2026-12-21; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-manage-settings
     base_ref: main
     head_ref: fix/merge-train-schedule-coalescing
@@ -8635,7 +8838,8 @@ channels:
     # mergeable_state=blocked; suffix record for free-autonomy-harness/fah-core#385
     # (core-385 keeps the main 4-path set; this record matches the live 6-path Files API)
     # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
-    enabled: true
+    # Disabled: PR #385 merged as f618a49b781609b8de3092873686b3cfb5508f34 on 2026-12-21; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-core
     base_ref: main
     head_ref: feat/merge-failure-dispatch
@@ -8656,7 +8860,8 @@ channels:
     # mergeable=true, mergeable_state=clean; suffix record for free-autonomy-harness/fah-console#46
     # (fah-console-46 keeps the main 4-path set; this record matches the live 7-path Files API)
     # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
-    enabled: true
+    # Disabled: PR #46 merged as 950e118ba40585cc2a98c6f3a036406861132891 on 2026-12-21; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-console
     base_ref: main
     head_ref: c6-runs-operator-e2e
@@ -8677,7 +8882,8 @@ channels:
     # verified live at dispatch; merger re-checks exact head
     # native test enforced live by the merger, no audit SHA claimed (self channel)
     # added 2026-12-21 for free-autonomy-harness/fah-manage-settings#150
-    enabled: true
+    # Disabled: PR #150 merged as 59ccbad551df6b403eadc13d216982cc0afdd753 on 2026-12-21; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-manage-settings
     base_ref: main
     head_ref: policy/wave-2026-12-21b
@@ -8693,7 +8899,8 @@ channels:
     # Verified head 276c52ed3796a059e7b6368f305142cb90357700; native unit=success,parity=success
     # mergeable_state=clean; added 2026-12-21 for free-autonomy-harness/fah-shell#48
     # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
-    enabled: true
+    # Disabled: PR #48 merged as 5268a69c5a25c76e00b190d04c12f974f1be6d7a on 2026-12-21; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-shell
     base_ref: main
     head_ref: test/probe-budget-variable-path
@@ -8708,7 +8915,8 @@ channels:
     # Verified head adfc3c642469f212ac4eef35f2f21ab1ca2d511c; native unit=success,parity=success
     # mergeable_state=clean; added 2026-12-21 for free-autonomy-harness/fah-shell#49
     # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
-    enabled: true
+    # Disabled: PR #49 merged as 982692127dbda4f88a99ea713f0044adef357424 on 2026-12-21; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-shell
     base_ref: main
     head_ref: fix/memory-publish-loader-hardening
@@ -8724,7 +8932,8 @@ channels:
     # Verified head ff8cdab319482a8df91ebcd1b22242387644ff89; native unit=success,parity=success
     # mergeable_state=clean; added 2026-12-21 for free-autonomy-harness/fah-shell#50
     # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
-    enabled: true
+    # Disabled: PR #50 merged as 308139c639b587a1b2aa1d2883b4df635987e133 on 2026-12-21; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-shell
     base_ref: main
     head_ref: fix/memory-ttl-overflow-clamp
@@ -8740,7 +8949,8 @@ channels:
     # Verified head 6ca831c1f20e5602c1dd56d66d1de92c9aecc60e; native unit=success,parity=success
     # mergeable_state=clean; added 2026-12-21 for free-autonomy-harness/fah-shell#51
     # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
-    enabled: true
+    # Disabled: PR #51 merged as 9ef08e1c800dcba7418182c7797307071b78716b on 2026-12-21; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-shell
     base_ref: main
     head_ref: fix/harness-bench-fail-closed-json
@@ -8756,7 +8966,8 @@ channels:
     # Verified head 8301c04449a3793ae3a84413740d18178bf95832; native unit=success,parity=success
     # mergeable_state=clean; added 2026-12-21 for free-autonomy-harness/fah-shell#52
     # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
-    enabled: true
+    # Disabled: PR #52 merged as e1275210f78f7620ce6e9efce3700a96b0d79e71 on 2026-12-22; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-shell
     base_ref: main
     head_ref: fuzz13-adversarial
@@ -8776,7 +8987,8 @@ channels:
     # Verified head 7cb0f2cf0eca6c27adb0d1acf06d004ca8eff401; native test=success
     # mergeable_state=clean; added 2026-12-21 for free-autonomy-harness/fah-connection#18
     # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
-    enabled: true
+    # Disabled: PR #18 merged as 612eb253079da1eadefa50df319d337b42384e23 on 2026-12-21; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-connection
     base_ref: main
     head_ref: fix/manifest-bounded-read
@@ -8794,7 +9006,8 @@ channels:
     # Verified head 26633b370d6f1af7547d6fdcb8c878e42aabf2d4; native test=success
     # mergeable_state=clean; added 2026-12-21 for free-autonomy-harness/fah-connection#19
     # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
-    enabled: true
+    # Disabled: PR #19 merged as a0b9ac6f510637d4741b9d3323472ef7c856efe2 on 2026-12-21; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-connection
     base_ref: main
     head_ref: docs/examples-trio-events
@@ -8816,7 +9029,8 @@ channels:
     # Verified head 9dae9bfcb86675855819191f9611c8ee53088184; native test=success
     # mergeable_state=clean; added 2026-12-21 for free-autonomy-harness/fah-connection#20
     # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
-    enabled: true
+    # Disabled: PR #20 merged as e34617daf7fd2b1c21c5df4a4b098f1488d405dd on 2026-12-21; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-connection
     base_ref: main
     head_ref: docs/t121-trio-enabled-comments
@@ -8831,7 +9045,8 @@ channels:
     # Verified head 7b4eeb8ccf995cbc49368c2ad1309cf9a6c4fc4a; native docs=success
     # mergeable_state=clean; added 2026-12-21 for free-autonomy-harness/fah-docs#37
     # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
-    enabled: true
+    # Disabled: PR #37 merged as 8801e13200bab620957a9f72bb3416df35a8553e on 2026-12-21; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-docs
     base_ref: main
     head_ref: docs/readme-verify-guide
@@ -8846,7 +9061,8 @@ channels:
     # Verified head a19324b00a3495578d4b05467fb63dc1553a32b1; native test=success
     # mergeable_state=clean; added 2026-12-21 for free-autonomy-harness/fah-work#88
     # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
-    enabled: true
+    # Disabled: PR #88 merged as a2ab4650f28288e66f33fd38a48b5e6d5f0e08bc on 2026-12-21; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-work
     base_ref: main
     head_ref: t48/freellmapi-followups
@@ -8861,7 +9077,8 @@ channels:
     # Verified head 24b422a82afae5fd164b7282f73eba0fba60af3e; native test=success
     # mergeable_state=clean; added 2026-12-21 for free-autonomy-harness/fah-work#90
     # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
-    enabled: true
+    # Disabled: PR #90 merged as 7d20ee32ec86bf5a0a9e56a00f2eb6cc7efac3e0 on 2026-12-21; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-work
     base_ref: main
     head_ref: fix/testuser-error-robustness
@@ -8877,7 +9094,8 @@ channels:
     # Verified head 86ffb64a1d97202172f696cc4cbec1620e5a4828; native test=success
     # mergeable_state=clean; added 2026-12-21 for free-autonomy-harness/fah-work#91
     # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
-    enabled: true
+    # Disabled: PR #91 merged as cb6a45fc0afd5c50856ce026151d051bf4891b1a on 2026-12-21; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-work
     base_ref: main
     head_ref: fix/memory-ttl-overflow-clamp
@@ -8894,7 +9112,8 @@ channels:
     # Verified head 327c204391df4bae64f5899da00800a9e6dbfbad; native test=success
     # mergeable_state=clean; added 2026-12-21 for free-autonomy-harness/fah-work#92
     # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
-    enabled: true
+    # Disabled: PR #92 merged as b9145fdd9fcbceb35e3f7b5848900915904c26d3 on 2026-12-21; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-work
     base_ref: main
     head_ref: fuzz9-adversarial
@@ -8910,7 +9129,8 @@ channels:
     # Verified head 885157f9e5265a55759919c1953069bb284e1c79; native test=success
     # mergeable_state=clean; added 2026-12-21 for free-autonomy-harness/fah-work#93
     # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
-    enabled: true
+    # Disabled: PR #93 merged as 16fde571c2e762eec8a87773d25f813f9c161e96 on 2026-12-21; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-work
     base_ref: main
     head_ref: fuzz13-cost-report
@@ -8926,7 +9146,8 @@ channels:
     # Verified head 976b74679ab003a789e7051afcc71dd7eda52a38; native test=success
     # mergeable_state=clean; added 2026-12-21 for free-autonomy-harness/fah-work#94
     # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
-    enabled: true
+    # Disabled: PR #94 merged as 723e5dc9cea0f414b2e38af2fab8cde7df870ac2 on 2026-12-21; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-work
     base_ref: main
     head_ref: fuzz11-adversarial
@@ -8945,7 +9166,8 @@ channels:
     # verified live at dispatch; merger re-checks exact head
     # native test enforced live by the merger, no audit SHA claimed (self channel)
     # added 2026-12-21 for free-autonomy-harness/fah-manage-settings#151
-    enabled: true
+    # Disabled: PR #151 merged as ec674808b166e23b04c9920caa7e31f033d40c22 on 2026-12-21; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-manage-settings
     base_ref: main
     head_ref: policy/wave-2026-12-21c
@@ -8961,7 +9183,8 @@ channels:
     # Verified head afbb6540b980079eabe34457281e58a3c3f1fc58; native test=success
     # mergeable_state=clean; added 2026-12-21 for free-autonomy-harness/fah-work#96
     # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
-    enabled: true
+    # Disabled: PR #96 merged as ac9e20e9f5260cd2ba131e75b2eca6704da723ee on 2026-12-21; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-work
     base_ref: main
     head_ref: t127/wiring-review-fix
@@ -8982,7 +9205,8 @@ channels:
     # verified live at dispatch; merger re-checks exact head
     # native test enforced live by the merger, no audit SHA claimed (self channel)
     # added 2026-12-21 for free-autonomy-harness/fah-manage-settings#152
-    enabled: true
+    # Disabled: PR #152 merged as 7290d51f6adff2ed12dc28c3e22f1ec0dded8c98 on 2026-12-21; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-manage-settings
     base_ref: main
     head_ref: policy/wave-2026-12-21d
@@ -8998,7 +9222,8 @@ channels:
     # Verified head dacace4fbc02cabc6c7fc4ded1edb3613e0feb24; native test=success
     # mergeable_state=clean; added 2026-12-21 for free-autonomy-harness/fah-work#89
     # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
-    enabled: true
+    # Disabled: PR #89 merged as 04a946f250534edb5f28d17c70725d43a4931c90 on 2026-12-21; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-work
     base_ref: main
     head_ref: fix/harness2-huge-int-fail-closed
@@ -9014,7 +9239,8 @@ channels:
     # Verified head 2b905bf7227a7f7c74c936cb4e105119676f2d84; native test=success
     # mergeable_state=clean; added 2026-12-21 for free-autonomy-harness/fah-connection#17
     # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
-    enabled: true
+    # Disabled: PR #17 merged as c1d47f13b2c6c9fa0f62d07d2d6cf1053efbea44 on 2026-12-21; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-connection
     base_ref: main
     head_ref: fix/bus-sleep-seam
@@ -9032,7 +9258,8 @@ channels:
     # native test enforced live by the merger, no audit SHA claimed (self channel)
     # added 2026-12-21 for free-autonomy-harness/fah-manage-settings#153
     # precedent: identical self-channel merged in #148/#150/#151/#152 (same allowed_paths)
-    enabled: true
+    # Disabled: PR #153 merged as 3ff277181893de6bf9bdef4f4a342bd0940f6fc9 on 2026-12-21; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-manage-settings
     base_ref: main
     head_ref: policy/wave-2026-12-21e
@@ -9048,7 +9275,8 @@ channels:
     # Verified head 606b08213f4ef5e17647d3aa4c4a751768bbcb84; native test=success
     # mergeable_state=clean; added 2026-12-22 for free-autonomy-harness/fah-work#95
     # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
-    enabled: true
+    # Disabled: PR #95 merged as 395e5c32d204f5d19f9c16c4e9aa959687f11700 on 2026-12-22; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-work
     base_ref: main
     head_ref: fix/pinguard-fail-closed
@@ -9063,7 +9291,8 @@ channels:
     # Verified head 7b69daeb2a02d63c006f4a0ccf5b97c7f3b233cf; native test=success
     # mergeable_state=blocked; added 2026-12-22 for free-autonomy-harness/fah-core#389
     # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
-    enabled: true
+    # Disabled: PR #389 merged as 9789bd25206e34b7573d6224e952b5a15da8a6a4 on 2026-12-22; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-core
     base_ref: main
     head_ref: fix/news-deep-json
@@ -9079,7 +9308,8 @@ channels:
     # Verified head 86894ba6e2f2680e52eecd46f496e5f7686ee39f; native test=success
     # mergeable_state=blocked; added 2026-12-22 for free-autonomy-harness/fah-core#390
     # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
-    enabled: true
+    # Disabled: PR #390 merged as 5b01863c4d0f1e353c3ab6c93123e4c56334b911 on 2026-12-23; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-core
     base_ref: main
     head_ref: fix/verify-profile-input-guards
@@ -9095,7 +9325,8 @@ channels:
     # Verified head 951de94f01a9c87aa3a7ca9985a5de6013adb74c; native test=success
     # mergeable_state=blocked; added 2026-12-22 for free-autonomy-harness/fah-core#391
     # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
-    enabled: true
+    # Disabled: PR #391 merged as ffd06164b981cbd10ad5d8df634b9b0ac9b4d18a on 2026-12-22; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-core
     base_ref: main
     head_ref: fix/deps-huge-ref-int-limit
@@ -9113,7 +9344,8 @@ channels:
     # Verified head 09da655e4ee714df05c2905fee1d2cd552afd517; native test=in_progress at add time
     # mergeable_state=unstable; added 2026-12-22 for free-autonomy-harness/fah-manage-settings#155
     # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
-    enabled: true
+    # Disabled: PR #155 merged as 5f077e897cab82cbace075876b3dff77d79bff91 on 2026-12-22; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-manage-settings
     base_ref: main
     head_ref: feat/forward-failure-events-to-core
@@ -9131,7 +9363,8 @@ channels:
     # native test enforced live by the merger, no audit SHA claimed (self channel)
     # added 2026-12-22 for free-autonomy-harness/fah-manage-settings#156
     # precedent: identical self-channel merged in #148/#150/#151/#152 (same allowed_paths)
-    enabled: true
+    # Disabled: PR #156 merged as c64fb856ac53377dce9dc2416e15e7d9f06528ff on 2026-12-22; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-manage-settings
     base_ref: main
     head_ref: policy/wave-2026-12-22a
@@ -9151,7 +9384,8 @@ channels:
     # Verified head 42c09450a95bcd275bbc596104b0bcf30be5a1a5; native test=success
     # mergeable_state=clean; added 2026-12-22 for free-autonomy-harness/fah-verify#50
     # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
-    enabled: true
+    # Disabled: PR #50 merged as 6d48c0f9f5e4641ba3d7c3d76a3ee8739aebc746 on 2026-12-22; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-verify
     base_ref: main
     head_ref: feat/review-streams-stack-20261221
@@ -9173,7 +9407,8 @@ channels:
     # Verified head 706e8080d448f194caebc826186493ec115c6a9d; native test=success
     # mergeable_state=clean; added 2026-12-22 for free-autonomy-harness/fah-manage-settings#157
     # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
-    enabled: true
+    # Disabled: PR #157 merged as 6de5fe245d97aa06bdc66355bf300f3f93d34a5f on 2026-12-22; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-manage-settings
     base_ref: main
     head_ref: feat/auto-channel-gen
@@ -9195,7 +9430,8 @@ channels:
     # mergeable_state=clean; added 2026-12-22 for free-autonomy-harness/fah-manage-settings#158
     # Head may be updated by a nit fix: not pinned; the comment is audit only and
     # the trusted merger re-checks the live exact head before dispatch
-    enabled: true
+    # Disabled: PR #158 merged as 4df008f86d1d9f02762f9ea7fa1fce643ffaa36e on 2026-12-22; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-manage-settings
     base_ref: main
     head_ref: feat/declarative-protection
@@ -9213,7 +9449,8 @@ channels:
     # Verified head bd610d44c50d23ebf3088391843b76f3784f7bf6; native test=success
     # mergeable_state=clean; added 2026-12-22 for free-autonomy-harness/fah-work#99
     # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
-    enabled: true
+    # Disabled: PR #99 merged as 19c7637e5f6236d4c05a360e2a6a00f570661dbb on 2026-12-22; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-work
     base_ref: main
     head_ref: feat/model-stack-return-20261221
@@ -9247,7 +9484,8 @@ channels:
     # Verified head 0dc39323ff534b568d82593325722543613db875; native test=success
     # mergeable_state=blocked; added 2026-12-22 for free-autonomy-harness/fah-core#386
     # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
-    enabled: true
+    # Disabled: PR #386 merged as 1e19f11579a6e4f6bc2babd70ce44758a2366c06 on 2026-12-22; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-core
     base_ref: main
     head_ref: feat/d4-progress-gate
@@ -9277,7 +9515,8 @@ channels:
     # native test enforced live by the merger, no audit SHA claimed (self channel)
     # added 2026-12-22 for free-autonomy-harness/fah-manage-settings#159
     # precedent: identical self-channel merged in #148/#150/#151/#152 (same allowed_paths)
-    enabled: true
+    # Disabled: PR #159 merged as f5c97e8319d5a5640b4e23266ce993179e65add1 on 2026-12-22; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-manage-settings
     base_ref: main
     head_ref: policy/wave-2026-12-22b
@@ -9293,7 +9532,8 @@ channels:
     # Verified head ae436f43a7d85cb33a30a24562fa3bb945e62a44; native test=success
     # mergeable_state=clean; added 2026-12-23 for free-autonomy-harness/fah-manage-settings#164
     # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
-    enabled: true
+    # Disabled: PR #164 merged as 3bf8c332625bd8172add7362fb2cb9aab22e35f2 on 2026-12-22; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-manage-settings
     base_ref: main
     head_ref: fix/auto-channel-git-identity
@@ -9310,7 +9550,8 @@ channels:
     # Verified head 05d6d5672d3815f6e5fa940f18ff1dc1d20516c4; native test=queued
     # mergeable_state=blocked; added 2026-12-23 for free-autonomy-harness/fah-manage-settings#165
     # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
-    enabled: true
+    # Disabled: PR #165 merged as f4ff42cca9f7b173cd103d5c3184360637d97444 on 2026-12-22; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-manage-settings
     base_ref: main
     head_ref: policy/channel-164
@@ -9326,7 +9567,8 @@ channels:
     # Verified head f4ce25a29d787a07c489cadeed57a67342918af1; native test=success
     # mergeable_state=blocked; added 2026-12-23 for free-autonomy-harness/fah-core#388
     # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
-    enabled: true
+    # Disabled: PR #388 merged as 803f2cc70eada035f4341a9d6bcef5c992ee1aae on 2026-12-23; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-core
     base_ref: main
     head_ref: fix/d4-inf-counter
@@ -9341,7 +9583,8 @@ channels:
     # Verified head 8c851738cfbc7211f49c0275dbc9c214832f914e; native test=missing
     # mergeable_state=unknown; added 2026-12-23 for free-autonomy-harness/fah-manage-settings#180
     # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
-    enabled: true
+    # Disabled: PR #180 merged as 8f929eef17efeef2e87ca7e2c6f4aede5904f3e2 on 2026-12-23; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-manage-settings
     base_ref: main
     head_ref: auto/channel/fah-core-388-f4ce25a29d78
@@ -9357,7 +9600,8 @@ channels:
     # Verified head a719a40df3e2e2b35e8fff9bd95c2e3a00d17056; native docs=success
     # mergeable_state=clean; added 2026-12-23 for free-autonomy-harness/fah-docs#43
     # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
-    enabled: true
+    # Disabled: PR #43 merged as fc96957af0771cc016e60588a9ecc720f6e0f19a on 2026-12-23; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-docs
     base_ref: main
     head_ref: docs/runbook-live-snapshots
@@ -9372,7 +9616,8 @@ channels:
     # Verified head 3d99e523605a2d3b145c31de7a930f3530ddc47a; native docs=success
     # mergeable_state=clean; added 2026-12-23 for free-autonomy-harness/fah-docs#42
     # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
-    enabled: true
+    # Disabled: PR #42 merged as cf7011d760d940a33c2bb12153784c6bdb080c0b on 2026-12-23; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-docs
     base_ref: main
     head_ref: docs/guides-live-audit
@@ -9390,7 +9635,8 @@ channels:
     # Verified head df57d6c86f7031882322cf3f9f99764405e97963; native docs=success
     # mergeable_state=clean; added 2026-12-23 for free-autonomy-harness/fah-docs#41
     # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
-    enabled: true
+    # Disabled: PR #41 merged as f83f331f46aa685f572cd07c9bc1b30975321caa on 2026-12-23; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-docs
     base_ref: main
     head_ref: docs/review-budget
@@ -9405,7 +9651,8 @@ channels:
     # Verified head 97dd2ff9d2a7c9a0dfc5d92dfc2b5da2ef7020d7; native docs=success
     # mergeable_state=clean; added 2026-12-23 for free-autonomy-harness/fah-docs#40
     # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
-    enabled: true
+    # Disabled: PR #40 merged as 6944b72945a26590d30c0dd5dfca3b14112289be on 2026-12-23; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-docs
     base_ref: main
     head_ref: docs/ab-batch-llm-input
@@ -9420,7 +9667,8 @@ channels:
     # Verified head c16a564e1566ad7436f26b4339100b9af32f0e30; native docs=success
     # mergeable_state=clean; added 2026-12-23 for free-autonomy-harness/fah-docs#39
     # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
-    enabled: true
+    # Disabled: PR #39 merged as b77053363a8039d73f26d2c48eb89d6b5a2df8da on 2026-12-23; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-docs
     base_ref: main
     head_ref: docs/dev-oauth-rename
@@ -9436,7 +9684,8 @@ channels:
     # Verified head f3fc011c9b946a2247de52a430123e995829cf1f; native unit=success,parity=success
     # mergeable_state=clean; added 2026-12-23 for free-autonomy-harness/fah-shell#55
     # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
-    enabled: true
+    # Disabled: PR #55 merged as 680d914344915db66443449a819d7ec5f9aad3c8 on 2026-12-23; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-shell
     base_ref: main
     head_ref: fix/parity-pin-bump
@@ -9452,7 +9701,8 @@ channels:
     # Verified head 504355556e1d0f637b440ba7985b56b1ffcf5e99; native unit=success,parity=success
     # mergeable_state=clean; added 2026-12-23 for free-autonomy-harness/fah-shell#53
     # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
-    enabled: true
+    # Disabled: PR #53 merged as e362ba4eda73273ba08058ca818977b94c38f806 on 2026-12-23; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-shell
     base_ref: main
     head_ref: fix/extract-lesson-int-digits
@@ -9468,7 +9718,8 @@ channels:
     # Verified head 3187985f8794d9044e058b220dcd813124145c96; native test=success
     # mergeable_state=clean; added 2026-12-23 for free-autonomy-harness/fah-manage-settings#160
     # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
-    enabled: true
+    # Disabled: PR #160 merged as c45d23ffd680f58a64e5013d8eb3fcc7a35dd6a2 on 2026-12-23; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-manage-settings
     base_ref: main
     head_ref: fix/gitleaks-base-fetch
@@ -9484,7 +9735,8 @@ channels:
     # Verified head cb2f574f814252e2aa5c67d89c7b27285d42c479; native test=queued
     # mergeable_state=blocked; added 2026-12-23 for free-autonomy-harness/fah-manage-settings#190
     # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
-    enabled: true
+    # Disabled: PR #190 merged as 422fd5e0d2f4712b06e77c2e7f2b7e7d6eefaf69 on 2026-12-23; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-manage-settings
     base_ref: main
     head_ref: policy/batch-open-2026-12-23
@@ -9505,7 +9757,8 @@ channels:
     # Verified head cf445c97f2d8d7886647b511145215fc34da9dbd; native test=success
     # mergeable_state=blocked; added 2026-12-23 for free-autonomy-harness/fah-core#412
     # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
-    enabled: true
+    # Disabled: PR #412 merged as 5a25bd0d1c53b78b68b064cfd8329777f0e3f5eb on 2026-12-23; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-core
     base_ref: main
     head_ref: feat/target-rename-subq
@@ -9522,7 +9775,8 @@ channels:
     # Verified head d26d1d2dc2861f097b80e37499eb77de87a47035; native test=success
     # mergeable_state=blocked; added 2026-12-23 for free-autonomy-harness/fah-core#401
     # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
-    enabled: true
+    # Disabled: PR #401 merged as 3c175a41c86998e323cd37f865d4355e1e8f8487 on 2026-12-23; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-core
     base_ref: main
     head_ref: fix/news-sources-50-cap
@@ -9538,7 +9792,8 @@ channels:
     # Verified head ffaf2782ee903f2a1f26db6d9698740ae11f99c2; native test=success
     # mergeable_state=blocked; added 2026-12-23 for free-autonomy-harness/fah-core#399
     # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
-    enabled: true
+    # Disabled: PR #399 merged as 0d40b57b3c8c5b4d89454560b685068e7eb17195 on 2026-12-23; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-core
     base_ref: main
     head_ref: fix/node-b-json-limits
@@ -9599,7 +9854,8 @@ channels:
     # Verified head 518f6622aac1f22b9fc7ec85d56a9584b4d1eea7; native test=success
     # mergeable_state=unstable; added 2026-12-23 for free-autonomy-harness/fah-work#100
     # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
-    enabled: true
+    # Disabled: PR #100 merged as d52a62168c2b6fb66a650f1c282fd221467f521a on 2026-12-23; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-work
     base_ref: main
     head_ref: harness/issue-323-continue
@@ -9614,7 +9870,8 @@ channels:
     # Verified head d06a265692d3a1195bd7eab8ba6f9ce0909720b0; native docs=success
     # mergeable_state=clean; added 2026-12-23 for free-autonomy-harness/fah-docs#46
     # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
-    enabled: true
+    # Disabled: PR #46 merged as d49a4baaa67dee98b16fa1626927d07effc1c682 on 2026-12-23; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-docs
     base_ref: main
     head_ref: docs/guides-live-audit-3
@@ -9632,7 +9889,8 @@ channels:
     # Verified head c2ddb2b925fc39236557f712e374695c5daf46d8; native docs=success
     # mergeable_state=clean; added 2026-12-23 for free-autonomy-harness/fah-docs#45
     # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
-    enabled: true
+    # Disabled: PR #45 merged as fc5d956378dd5cbc4e2a2d922e246155a28aeb3d on 2026-12-23; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-docs
     base_ref: main
     head_ref: docs/bootstrap-smoke-routes
@@ -9664,11 +9922,28 @@ channels:
     # Verified head f50f8d436eaf2981c909a762c63f955b558268cc; native test=queued
     # mergeable_state=blocked; added 2026-12-23 for free-autonomy-harness/fah-manage-settings#204
     # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
-    enabled: true
+    # Disabled: PR #204 merged as 2ae23d8ca40af2093ee90ce38c0376c52b9b9fe4 on 2026-12-23; kept for audit record.
+    enabled: false
     repository: free-autonomy-harness/fah-manage-settings
     base_ref: main
     head_ref: chore/policy-wave-channels
     pr: 204
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - manual-dev-channels.yml
+      - tests/test_manual_dev_merge.py
+
+  fah-manage-settings-212:
+    # Verified head b9915ccac0a9ee195eaecf989d5b38fb5e3378ff; native test=missing
+    # mergeable_state=unknown; added 2026-12-23 for free-autonomy-harness/fah-manage-settings#212
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-manage-settings
+    base_ref: main
+    head_ref: auto/channel-cleanup
+    pr: 212
     native_checks: [test]
     issue: null
     issue_repo: null
