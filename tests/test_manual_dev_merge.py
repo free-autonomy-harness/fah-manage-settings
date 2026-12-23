@@ -682,7 +682,10 @@ class ManifestTest(unittest.TestCase):
         # audit only; merger перепроверяет live) + self-159 → ровно 243 enabled.
         # policy wave 2026-12-23a: добавляет 9 живых открытых PR без канала
         # (core-412/401/399/398/397, fah-work-100, fah-docs-46/45,
-        # fah-shell-54) + self этого policy-PR → ровно 266 enabled.
+        # fah-shell-54) + self этого policy-PR → было 266 enabled.
+        # channel-cleanup PR #212 выключает 259 merged/closed каналов →
+        # ровно 8 enabled (все live open: core-397/398, fah-core-320/366/366b/374,
+        # fah-shell-54, fah-manage-settings-212).
         self.assertEqual(
             {cid for cid, p in POLICIES.items() if p.enabled},
             {
@@ -3465,7 +3468,9 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual(len(core281.allowed_paths or ()), 4)
 
         core282 = POLICIES["core-282"]
-        self.assertTrue(core282.enabled)
+        # Disabled by channel cleanup: PR #282 closed without merge 2026-12-20;
+        # channel kept as audit record.
+        self.assertFalse(core282.enabled)
         self.assertEqual(core282.repository, "free-autonomy-harness/fah-core")
         self.assertEqual(core282.base_ref, "main")
         self.assertEqual(core282.head_ref, "prep/core-docs-removal-final")
@@ -3989,7 +3994,9 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual(len(work31.allowed_paths or ()), 4)
 
         work28 = POLICIES["fah-work-28"]
-        self.assertTrue(work28.enabled)
+        # Disabled by channel cleanup: PR #28 merged 2026-12-20;
+        # channel kept as audit record.
+        self.assertFalse(work28.enabled)
         self.assertEqual(work28.repository, "free-autonomy-harness/fah-work")
         self.assertEqual(work28.base_ref, "main")
         self.assertEqual(work28.head_ref, "feat/freellmapi-runner-step")
@@ -4070,7 +4077,9 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual(len(core290.allowed_paths or ()), 7)
 
         oauth7 = POLICIES["oauth-worker-tool-7"]
-        self.assertTrue(oauth7.enabled)
+        # Disabled by channel cleanup: PR #7 merged 2026-12-20;
+        # channel kept as audit record.
+        self.assertFalse(oauth7.enabled)
         self.assertEqual(oauth7.repository, "free-autonomy-harness/dev-oauth")
         self.assertEqual(oauth7.base_ref, "main")
         self.assertEqual(oauth7.head_ref, "feat/exchange-rate-limit")
@@ -4841,7 +4850,9 @@ class ManifestTest(unittest.TestCase):
         )
         self.assertEqual(len(core_312.allowed_paths or ()), 2)
         core_313 = POLICIES["fah-core-313"]
-        self.assertTrue(core_313.enabled)
+        # Disabled by channel cleanup: PR #313 merged 2026-12-20;
+        # channel kept as audit record.
+        self.assertFalse(core_313.enabled)
         self.assertEqual(core_313.repository, "free-autonomy-harness/fah-core")
         self.assertEqual(core_313.base_ref, "main")
         self.assertEqual(core_313.head_ref, "feat/depends-on-gate")
@@ -5166,7 +5177,9 @@ class ManifestTest(unittest.TestCase):
         # P9 existing-channel update: live Files API still equals this exact
         # 26-file allow-list on the verified head.
         work_22 = POLICIES["fah-work-22"]
-        self.assertTrue(work_22.enabled)
+        # Disabled by channel cleanup: PR #22 merged 2026-12-19;
+        # channel kept as audit record.
+        self.assertFalse(work_22.enabled)
         self.assertEqual(work_22.repository, "free-autonomy-harness/fah-work")
         self.assertEqual(work_22.base_ref, "main")
         self.assertEqual(work_22.head_ref, "fix/work-workflows-review")
@@ -5225,7 +5238,9 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual(len(core_319.allowed_paths or ()), 2)
 
         work_45 = POLICIES["fah-work-45"]
-        self.assertTrue(work_45.enabled)
+        # Disabled by channel cleanup: PR #45 merged 2026-12-19;
+        # channel kept as audit record.
+        self.assertFalse(work_45.enabled)
         self.assertEqual(work_45.repository, "free-autonomy-harness/fah-work")
         self.assertEqual(work_45.base_ref, "main")
         self.assertEqual(work_45.head_ref, "fix/t74-test-user-guard")
@@ -5413,7 +5428,9 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual(len(core_264.allowed_paths or ()), 4)
 
         docs_30 = POLICIES["fah-docs-30"]
-        self.assertTrue(docs_30.enabled)
+        # Disabled by channel cleanup: PR #30 merged 2026-12-19;
+        # channel kept as audit record.
+        self.assertFalse(docs_30.enabled)
         self.assertEqual(docs_30.repository, "free-autonomy-harness/fah-docs")
         self.assertEqual(docs_30.base_ref, "main")
         self.assertEqual(docs_30.head_ref, "docs/t80-owner-touch-inventory")
@@ -5505,7 +5522,9 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual(len(work_50.allowed_paths or ()), 2)
 
         manage_75 = POLICIES["fah-manage-settings-75"]
-        self.assertTrue(manage_75.enabled)
+        # Disabled by channel cleanup: PR #75 merged 2026-12-19;
+        # channel kept as audit record.
+        self.assertFalse(manage_75.enabled)
         self.assertEqual(
             manage_75.repository, "free-autonomy-harness/fah-manage-settings"
         )
