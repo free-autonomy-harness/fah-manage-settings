@@ -946,6 +946,50 @@ _POLICY_COMPARED_FIELDS = (
 )
 
 
+def _policy_document_divergence(
+    main_document: Mapping[str, Any], branch_document: Mapping[str, Any]
+) -> list[str]:
+    """Расхождения policy-ветки с main, которые merger отклонит (TOCTOU).
+
+    Merger читает policy self-канала с exact SHA ветки и требует, чтобы
+    КАЖДАЯ main-запись существовала в ветке без изменений: пропавший канал
+    или другое значение поля -- отказ «расходится с main». Единственное
+    исключение merger'а -- ``enabled: true→false`` для мёртвого PR; здесь оно
+    не проверяется по live PR (это решает сам merger), но и не блокируется:
+    pre-check в train нужен только чтобы не жечь заведомо красный run.
+
+    Ветка -- снимок main на момент создания policy-PR: пока main движется,
+    снимок устаревает, и dispatch гарантированно завершится отказом. Поэтому
+    train сверяет документы до dispatch'а; lifecycle обновит ветку, новый
+    head начнёт заново.
+    """
+    problems: list[str] = []
+    for channel_id, main_entry in main_document.items():
+        branch_entry = branch_document.get(channel_id)
+        if branch_entry is None:
+            problems.append(f"{channel_id}: отсутствует в policy ветки")
+            continue
+        try:
+            main_policy = mdm._validate_channel(str(channel_id), main_entry)
+            branch_policy = mdm._validate_channel(str(channel_id), branch_entry)
+        except mdm.ManualDevMergeError as exc:
+            problems.append(f"{channel_id}: запись невалидна: {exc}")
+            continue
+        diffs = [
+            f"{name}: main={getattr(main_policy, name)!r} "
+            f"branch={getattr(branch_policy, name)!r}"
+            for name in _POLICY_COMPARED_FIELDS
+            if getattr(main_policy, name) != getattr(branch_policy, name)
+        ]
+        if not diffs:
+            continue
+        if mdm._is_disable_transition(main_policy, branch_policy):
+            # Отключение канала: merger сам сверит, что live PR мёртв.
+            continue
+        problems.append(f"{channel_id}: " + "; ".join(diffs))
+    return problems
+
+
 def self_channel_policy_drift(
     gh_read: Any, policy: mdm.ChannelPolicy, head_sha: str
 ) -> str:
@@ -960,37 +1004,64 @@ def self_channel_policy_drift(
     только в ветке) пропускается к merger'у: он читает ветку как данные
     policy_ref и сам проверяет строгую форму новой записи (repo/base/head_ref/
     pr/native/paths) и номер открытого PR на exact head SHA до мутаций.
+
+    Дополнительно сверяется ВЕСЬ документ: merger отклонит policy_ref, если
+    любой main-канал отсутствует в ветке или отличается от main-записи.
+    Ветка -- снимок main на момент создания PR, поэтому старый снимок
+    гарантирует красный run; dispatch в таком состоянии не делается.
     """
     try:
-        branch = _policy_entry(gh_read, policy, head_sha)
-    except (GitHubError, MergeTrainError, mdm.ManualDevMergeError) as exc:
+        branch_document = _policy_document(gh_read, policy.repository, head_sha)
+    except (GitHubError, MergeTrainError) as exc:
         return f"self-channel: policy ветки не читается -- dispatch отменён: {exc}"
-    if branch is None:
+    branch_entry = branch_document.get(policy.channel_id)
+    if branch_entry is None:
         return (
             f"self-channel: канал {policy.channel_id!r} отсутствует в policy "
             "ветки -- dispatch отменён"
         )
     try:
-        main_entry = _policy_entry(gh_read, policy, DEFAULT_BRANCH)
-    except (GitHubError, MergeTrainError, mdm.ManualDevMergeError) as exc:
+        main_document = _policy_document(
+            gh_read, policy.repository, DEFAULT_BRANCH
+        )
+    except (GitHubError, MergeTrainError) as exc:
         return f"self-channel: policy main не читается -- dispatch отменён: {exc}"
-    if main_entry is None:
-        # Новый канал: merger получит policy_ref=ветка и валидирует запись
-        # строгой формой; train не блокирует и не сравнивает нечего.
-        return ""
-    problems = []
-    for name in _POLICY_COMPARED_FIELDS:
-        # Эталон -- live main-entry, а не frozen policy из checkout: main мог
-        # уехать между checkout и POST, и ветка, равная устаревшему main, не
-        # должна проходить guard.
-        main_value = getattr(main_entry, name)
-        branch_value = getattr(branch, name)
-        if main_value != branch_value:
-            problems.append(f"{name} main={main_value!r} branch={branch_value!r}")
-    if problems:
+    main_entry = main_document.get(policy.channel_id)
+    if main_entry is not None:
+        try:
+            main_policy = mdm._validate_channel(policy.channel_id, main_entry)
+            branch_policy = mdm._validate_channel(
+                policy.channel_id, branch_entry
+            )
+        except mdm.ManualDevMergeError as exc:
+            return (
+                f"self-channel: policy: запись {policy.channel_id!r} "
+                f"невалидна -- dispatch отменён: {exc}"
+            )
+        problems = []
+        for name in _POLICY_COMPARED_FIELDS:
+            # Эталон -- live main-entry, а не frozen policy из checkout: main
+            # мог уехать между checkout и POST, и ветка, равная устаревшему
+            # main, не должна проходить guard.
+            main_value = getattr(main_policy, name)
+            branch_value = getattr(branch_policy, name)
+            if main_value != branch_value:
+                problems.append(
+                    f"{name} main={main_value!r} branch={branch_value!r}"
+                )
+        if problems:
+            return (
+                "self-channel policy drift: merger читал бы policy, отличную "
+                "от main-записи -- dispatch отменён: " + "; ".join(problems)
+            )
+    divergence = _policy_document_divergence(main_document, branch_document)
+    if divergence:
+        shown = "; ".join(divergence[:10])
+        if len(divergence) > 10:
+            shown += f"; ... ещё {len(divergence) - 10}"
         return (
-            "self-channel policy drift: merger читал бы policy, отличную от "
-            "main-записи -- dispatch отменён: " + "; ".join(problems)
+            "self-channel policy drift: ветка -- устаревший снимок main "
+            "(merger отклонит policy_ref) -- dispatch отменён: " + shown
         )
     return ""
 
@@ -4186,45 +4257,47 @@ def self_channel_problems(
 
 def policy_pr_self_channel(
     gh_read: Any, pull: Mapping[str, Any]
-) -> tuple[mdm.ChannelPolicy | None, str]:
+) -> tuple[mdm.ChannelPolicy | None, dict[str, Any], str]:
     """Единственный валидный self-канал policy-PR из ветки на exact head.
 
-    ``(None, reason)`` -- канал отсутствует/дублируется/невалиден: dispatch по
-    догадке запрещён (lifecycle #217 обновит ветку своим прогоном).
+    ``(policy, document, reason)``; документ возвращается, чтобы вызывающий
+    сверил ветку с main без повторного чтения. ``(None, {}, reason)`` --
+    канал отсутствует/дублируется/невалиден: dispatch по догадке запрещён
+    (lifecycle #217 обновит ветку своим прогоном).
     """
     number = pull.get("number")
     if isinstance(number, bool) or not isinstance(number, int) or number <= 0:
-        return None, "номер PR некорректен"
+        return None, {}, "номер PR некорректен"
     head = pull.get("head") if isinstance(pull.get("head"), dict) else {}
     branch = str(head.get("ref") or "")
     sha = str(head.get("sha") or "")
     if not mdm.SHA_RE.fullmatch(sha):
-        return None, "head SHA не exact 40-hex"
+        return None, {}, "head SHA не exact 40-hex"
     try:
         document = _policy_document(gh_read, MANAGE_REPO, sha)
     except (GitHubError, MergeTrainError) as exc:
-        return None, f"policy ветки не читается: {exc}"
+        return None, {}, f"policy ветки не читается: {exc}"
     matches: list[mdm.ChannelPolicy] = []
     for channel_id, entry in document.items():
         if not isinstance(entry, dict):
-            return None, f"policy ветки: запись {channel_id!r} не mapping"
+            return None, {}, f"policy ветки: запись {channel_id!r} не mapping"
         try:
             policy = mdm._validate_channel(str(channel_id), entry)
         except mdm.ManualDevMergeError as exc:
-            return None, f"policy ветки: запись {channel_id!r} невалидна: {exc}"
+            return None, {}, f"policy ветки: запись {channel_id!r} невалидна: {exc}"
         if (
             policy.repository.casefold() == MANAGE_REPO.casefold()
             and policy.pr == number
         ):
             matches.append(policy)
     if not matches:
-        return None, "self-канал отсутствует в policy ветки"
+        return None, {}, "self-канал отсутствует в policy ветки"
     if len(matches) > 1:
-        return None, f"self-канал дублируется: {len(matches)} записей"
+        return None, {}, f"self-канал дублируется: {len(matches)} записей"
     problems = self_channel_problems(matches[0], pr=number, head_ref=branch)
     if problems:
-        return None, "self-канал невалиден: " + "; ".join(problems)
-    return matches[0], ""
+        return None, {}, "self-канал невалиден: " + "; ".join(problems)
+    return matches[0], document, ""
 
 
 def policy_pr_entry(document: Mapping[str, Any], pr: int) -> str | None:
@@ -4349,7 +4422,7 @@ def plan_policy_pr_bootstrap(
             return BootstrapPlan(plan)
     for pull in sorted(policy_prs, key=lambda item: int(item["number"])):
         number = int(pull["number"])
-        policy, problem = policy_pr_self_channel(gh_read, pull)
+        policy, branch_document, problem = policy_pr_self_channel(gh_read, pull)
         if policy is None:
             plan["skipped"].append({"pr": number, "reason": problem})
             continue
@@ -4361,6 +4434,27 @@ def plan_policy_pr_bootstrap(
                 {
                     "pr": number,
                     "reason": "канал уже есть в policy main -- обычный путь",
+                }
+            )
+            continue
+        divergence = _policy_document_divergence(
+            main_document, branch_document
+        )
+        if divergence:
+            # Ветка -- снимок main на момент создания PR. Merger сверяет
+            # документ целиком и отклонит устаревший снимок, поэтому dispatch
+            # только сжёг бы run: lifecycle обновит ветку, новый head начнёт
+            # заново. Не первый в очереди PR не должен занимать слот.
+            shown = "; ".join(divergence[:8])
+            if len(divergence) > 8:
+                shown += f"; ... ещё {len(divergence) - 8}"
+            plan["skipped"].append(
+                {
+                    "pr": number,
+                    "reason": (
+                        "policy ветки расходится с main (merger отклонит "
+                        "policy_ref): " + shown
+                    ),
                 }
             )
             continue

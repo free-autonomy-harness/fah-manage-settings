@@ -947,6 +947,38 @@ class DispatchTest(MergeTrainTestCase):
             plan["reason"],
         )
 
+    def test_self_channel_stale_document_cancels_post(self) -> None:
+        # Своя запись в ветке идентична main, но ветка -- старый снимок:
+        # другого main-канала в ней нет. Merger сверяет документ целиком и
+        # отклонит policy_ref, поэтому train не диспатчит заведомо красный run.
+        policy = channel(
+            "manage-self",
+            repository=MANAGE_REPO,
+            pr=7,
+            head_ref="feat/policy-wave",
+            allowed_paths=("manual-dev-channels.yml",),
+        )
+        self.setup_channel(policy, file_names=["manual-dev-channels.yml"])
+        newer = channel("main-only", pr=11, head_ref="manual/main-only")
+
+        def contents(path: str) -> dict:
+            if f"ref={HEAD_SHA}" in path:
+                return contents_payload(policy_document(policy))
+            self.assertIn("ref=main", path)
+            return contents_payload(policy_document(policy, newer))
+
+        self.reader.on_get(
+            f"/repos/{MANAGE_REPO}/contents/manual-dev-channels.yml", contents
+        )
+        manifest = self.write_manifest(policy)
+        code, stdout, _ = self.run_cli(self.base_argv(manifest) + ["--apply"])
+        self.assertEqual(code, 0)
+        self.assertEqual(self.app.posts, [])
+        plan = json.loads(stdout)
+        self.assertIn("устаревший снимок main", plan["reason"])
+        self.assertIn("main-only", plan["reason"])
+        self.assertIn("отсутствует в policy ветки", plan["reason"])
+
     def test_self_channel_policy_unreadable_cancels_post(self) -> None:
         policy = channel(
             "manage-self",
@@ -6066,6 +6098,40 @@ class PolicyPrBootstrapTest(MergeTrainTestCase):
         plan = json.loads(stdout)
         self.assertIsNone(plan["bootstrap"]["selected"])
         self.assertIn("policy main", json.dumps(plan["bootstrap"]))
+
+    def test_stale_branch_snapshot_is_skipped(self) -> None:
+        # Ветка -- снимок main на момент создания policy-PR: main успел
+        # получить канал, которого в ветке нет. Merger сверяет документ
+        # целиком и отклонит такой policy_ref, поэтому dispatch не делается:
+        # lifecycle обновит ветку, новый head начнёт заново.
+        newer = channel("main-only", pr=11, head_ref="manual/main-only")
+        manifest = self.setup_bootstrap(main_policies=(newer,))
+        code, stdout, stderr = self.run_bootstrap(manifest)
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual(self.app.posts, [])
+        plan = json.loads(stdout)
+        self.assertIsNone(plan["bootstrap"]["selected"])
+        skipped = plan["bootstrap"]["skipped"]
+        self.assertEqual([item["pr"] for item in skipped], [POLICY_PR_NUMBER])
+        self.assertIn("main-only", skipped[0]["reason"])
+        self.assertIn("отсутствует", skipped[0]["reason"])
+        self.assertIn("расходится с main", skipped[0]["reason"])
+
+    def test_branch_consistent_with_main_dispatches(self) -> None:
+        # Ветка содержит все main-записи без изменений (плюс свои новые):
+        # merger сможет провалидировать policy_ref -- dispatch разрешён.
+        ordinary = channel("main-channel", pr=12, head_ref="manual/main-channel")
+        manifest = self.setup_bootstrap(
+            branch_policies=(self.self_policy(), ordinary),
+            main_policies=(ordinary,),
+        )
+        code, stdout, stderr = self.run_bootstrap(manifest)
+        self.assertEqual(code, 0, stderr)
+        plan = json.loads(stdout)
+        self.assertEqual(plan["bootstrap"]["skipped"], [])
+        self.assertEqual(plan["bootstrap"]["selected"]["pr"], POLICY_PR_NUMBER)
+        self.assertTrue(plan["bootstrap"]["dispatched"]["dispatched"])
+        self.assertEqual(len(self.app.posts), 1)
 
 
 # -------------------------------------------------------------------- yaml
