@@ -10542,9 +10542,8 @@ channels:
       - tests/test_self_channel_audit.py
 
   fah-manage-settings-236:
-    # Verified head 8d1fd04770f6aaa8454a902d221917751fb70250; native test=in_progress
-    # mergeable_state=blocked; added 2026-12-23 for free-autonomy-harness/fah-manage-settings#236
     # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    # added 2026-12-23 for free-autonomy-harness/fah-manage-settings#236
     enabled: true
     repository: free-autonomy-harness/fah-manage-settings
     base_ref: main
