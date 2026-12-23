@@ -691,6 +691,9 @@ class ManifestTest(unittest.TestCase):
         # channel-cleanup PR #212 выключает 259 merged/closed каналов →
         # ровно 8 enabled (все live open: core-397/398, fah-core-320/366/366b/374,
         # fah-shell-54, fah-manage-settings-212).
+        # policy wave 2026-12-23c: добавляет 4 канала для зелёных открытых PR
+        # без канала (fah-docs-44/47/48, fah-manage-settings-201) + self-216
+        # этого policy-PR → ровно 13 enabled.
         self.assertEqual(
             {cid for cid, p in POLICIES.items() if p.enabled},
             {
@@ -775,12 +778,13 @@ class ManifestTest(unittest.TestCase):
                 "fah-docs-47",
                 "fah-docs-48",
                 "fah-manage-settings-201",
+                "fah-manage-settings-216",
             },
         )
 
     def test_required_channels_and_frozen_policy_are_exact(self) -> None:
-        self.assertEqual(len(POLICIES), 545)
-        self.assertEqual(sum(1 for policy in POLICIES.values() if policy.enabled), 12)
+        self.assertEqual(len(POLICIES), 546)
+        self.assertEqual(sum(1 for policy in POLICIES.values() if policy.enabled), 13)
         self.assertEqual(
             set(POLICIES),
             {
@@ -1387,6 +1391,7 @@ class ManifestTest(unittest.TestCase):
                 "fah-docs-47",
                 "fah-docs-48",
                 "fah-manage-settings-201",
+                "fah-manage-settings-216",
             },
         )
         # P4 cleanup: merged-enabled channels are audit records now.
