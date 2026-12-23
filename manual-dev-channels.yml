@@ -9479,3 +9479,19 @@ channels:
     allowed_paths:
       - .github/workflows/ci.yml
       - tests/test_ci_workflow.py
+
+  fah-manage-settings-190:
+    # Verified head cb2f574f814252e2aa5c67d89c7b27285d42c479; native test=queued
+    # mergeable_state=blocked; added 2026-12-23 for free-autonomy-harness/fah-manage-settings#190
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-manage-settings
+    base_ref: main
+    head_ref: policy/batch-open-2026-12-23
+    pr: 190
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - manual-dev-channels.yml
+      - tests/test_manual_dev_merge.py
