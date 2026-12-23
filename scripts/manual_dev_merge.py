@@ -730,6 +730,50 @@ def _policy_field_diffs(
     ]
 
 
+def _is_disable_transition(
+    main_policy: ChannelPolicy, ref_policy: ChannelPolicy
+) -> bool:
+    """Единственное расхождение -- ``enabled: true→false``.
+
+    Ослабление точечное: включение канала (false→true) и любое изменение
+    других сравниваемых полей по-прежнему расходятся с main.  Само по себе
+    это ещё не разрешение: отключить можно только мёртвый канал
+    (live PR merged/closed), что проверяет :func:`_dead_pr_problem`.
+    """
+    if not main_policy.enabled or ref_policy.enabled:
+        return False
+    return all(
+        getattr(main_policy, name) == getattr(ref_policy, name)
+        for name in _POLICY_COMPARED_FIELDS
+        if name != "enabled"
+    )
+
+
+def _dead_pr_problem(gh: Any, policy: ChannelPolicy) -> str | None:
+    """Live PR канала через API мёртв (merged/closed)?  None -- да, мёртв.
+
+    GitHub отдаёт merged PR как ``state: closed`` + ``merged_at``, поэтому
+    мёртвый -- это ровно ``state == closed`` (merged или closed без merge:
+    канал всё равно не может ничего смержить).  Открытый PR, неожиданный
+    state, ошибка транспорта или чужой payload возвращают причину отказа:
+    policy-волна не может отключить канал с живым PR (fail-closed).
+    """
+    label = f"{policy.repository}#{policy.pr}"
+    path = f"/repos/{policy.repository}/pulls/{policy.pr}"
+    try:
+        data = _api_get(gh, path, context=f"pulls/{policy.pr}")
+    except Exception as exc:  # noqa: BLE001 -- transport/API error fail-closed
+        return f"live PR {label} не читается ({type(exc).__name__})"
+    if not isinstance(data, dict):
+        return f"live PR {label}: неожиданный payload"
+    state = str(data.get("state") or "")
+    if state == "closed":
+        return None
+    if state == "open":
+        return f"live PR {label} ещё открыт"
+    return f"live PR {label}: неожиданный state {state or 'missing'!r}"
+
+
 def resolve_policy_ref_sha(
     gh: Any,
     policy_ref: str,
@@ -1050,7 +1094,10 @@ def resolve_channel_policy(
     ``policy_ref == main`` -- обычный путь: локальный checkout main является
     доверенной policy, SHA не резолвится.  Иначе policy читается с exact SHA
     ветки ТОЛЬКО как данные и разрешена лишь для self-канала: любая
-    существующая main-запись должна совпадать, а новый channel_id допускается
+    существующая main-запись должна совпадать (единственное исключение --
+    ``enabled: true→false`` для канала, чей live PR через API merged/closed:
+    policy-волна может отключить мёртвый канал, но не живой), а новый
+    channel_id допускается
     только в ровно зафиксированной форме (manage-репо, base ``main``,
     ``head_ref == policy_ref``, ``pr`` -- открытый PR на exact head SHA,
     native checks ровно ``test``, paths ровно policy-файл + этот тест,
@@ -1079,6 +1126,9 @@ def resolve_channel_policy(
         # сверяется с pulls API по exact head SHA (см. _validate_new_self_channel).
         _validate_new_self_channel(gh, policy, ref, ref_sha)
     problems: list[str] = []
+    # Кэш live-состояния PR на запуск: дубликаты каналов на один PR не
+    # плодят повторные GET.
+    dead_pr_cache: dict[tuple[str, int], str | None] = {}
     for known_id, main_policy in main_policies.items():
         ref_policy = ref_policies.get(known_id)
         if ref_policy is None:
@@ -1086,6 +1136,18 @@ def resolve_channel_policy(
             continue
         diffs = _policy_field_diffs(main_policy, ref_policy)
         if diffs:
+            if _is_disable_transition(main_policy, ref_policy):
+                # Отключение мёртвого канала (live PR merged/closed) -- не
+                # ослабление policy: канал уже ничего не может смержить, а
+                # запись остаётся аудит-следом.  Включение канала и правка
+                # других полей сюда не попадают; живой open PR -- отказ.
+                key = (main_policy.repository, main_policy.pr)
+                if key not in dead_pr_cache:
+                    dead_pr_cache[key] = _dead_pr_problem(gh, main_policy)
+                dead_problem = dead_pr_cache[key]
+                if dead_problem is None:
+                    continue
+                diffs = diffs + [dead_problem]
             problems.append(f"{known_id}: " + "; ".join(diffs))
     extra_new = sorted(set(ref_policies) - set(main_policies) - {channel_id})
     if extra_new:
