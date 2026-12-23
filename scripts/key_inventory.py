@@ -48,7 +48,7 @@ LEGACY_SLOTS_ENV = "HARNESS_KEY_SLOTS"
 LIMIT_ENV_PREFIX = "HARNESS_KEY_LIMIT_"
 DEFAULT_CORRIDOR = 1
 # Разрешённые top-level ключи конфига: providers читает этот inventory,
-# models.<alias> -- decision-клиент (Snap), merge -- retry-policy merge-train,
+# models.<alias> -- decision-клиент (Nemotron), merge -- retry-policy merge-train,
 # version -- схема файла. Неизвестный ключ по-прежнему fail-closed.
 _ALLOWED_TOP_LEVEL = frozenset({"merge", "version", "providers", "models"})
 
@@ -120,7 +120,7 @@ def load_providers(path: str | Path = FILENAME) -> tuple[Provider, ...]:
         data = {}
     if not isinstance(data, dict):
         raise KeyInventoryError(f"{config_path}: top-level must be a mapping")
-    # models.<alias> -- decision-модели (например Snap); inventory их не
+    # models.<alias> -- decision-модели (например Nemotron); inventory их не
     # читает, но и не должен считать весь конфиг невалидным из-за них.
     unknown = sorted(set(data) - _ALLOWED_TOP_LEVEL)
     if unknown:

@@ -1,4 +1,4 @@
-"""Тесты decision-клиента SubQ Snap: без сети, urlopen и sleep подменяются.
+"""Тесты decision-клиента Nemotron (NVIDIA chat-completions): без сети, urlopen и sleep подменяются.
 
 Проверяем контракт целиком: успешные noul/choice/score, строгую валидацию
 вопроса и ответа, fail-closed без ключа, отсутствие ретраев на 401/422,
@@ -19,23 +19,25 @@ from unittest import mock
 from scripts import decision_model
 from scripts.decision_model import DecisionModelError, decide
 
-API_KEY = "subq-test-key-do-not-log-0123456789"
+API_KEY = "nvidia-test-key-do-not-log-0123456789"
 ENV_NAMES = (
-    "SUBQ_API_KEY",
-    "SUBQ_BASE_URL",
-    "SUBQ_SNAP_MODEL",
-    "SUBQ_SNAP_TIMEOUT",
+    "NVIDIA_API_KEY",
+    "HARNESS_DECISION_BASE_URL",
+    "HARNESS_DECISION_MODEL",
+    "HARNESS_DECISION_TIMEOUT",
     "FAH_TEST_KEY",
 )
 NO_CONFIG = Path(tempfile.gettempdir()) / "fah-no-such-config.yml"
 
 
-def _response(payload: object) -> mock.MagicMock:
-    """Ответ urlopen, пригодный для использования в `with`."""
-    response = mock.MagicMock()
-    response.__enter__.return_value = response
-    response.read.return_value = json.dumps(payload).encode("utf-8")
-    return response
+def _response(payload: object, *, fenced: bool = False) -> mock.MagicMock:
+    """Ответ urlopen: chat-completions envelope с JSON-текстом модели."""
+    content = json.dumps(payload)
+    if fenced:
+        content = "```json\n" + content + "\n```"
+    return _raw_response(
+        json.dumps({"choices": [{"message": {"content": content}}]}).encode("utf-8")
+    )
 
 
 def _raw_response(raw: bytes) -> mock.MagicMock:
@@ -53,7 +55,7 @@ def _http_error(
     else:
         raw = str(body or "").encode("utf-8")
     return urllib.error.HTTPError(
-        "https://api.subq.ai/v1/systemone", code, "error", headers or {}, io.BytesIO(raw)
+        "https://integrate.api.nvidia.com/v1/chat/completions", code, "error", headers or {}, io.BytesIO(raw)
     )
 
 
@@ -63,7 +65,7 @@ def _noul_question(name: str = "gate") -> dict:
 
 def _noul_payload(value: float = 0.8, name: str = "gate") -> dict:
     return {
-        "model": "subq-snap-1.3",
+        "model": "nvidia/nemotron-3.5-super-vl-120b-a12b",
         "answers": {name: {"type": "noul", "noul": value}},
         "usage": {"input_tokens": 12, "output_tokens": 0},
     }
@@ -76,7 +78,7 @@ class DecisionTestCase(unittest.TestCase):
         self._saved_env = {name: os.environ.get(name) for name in ENV_NAMES}
         for name in ENV_NAMES:
             os.environ.pop(name, None)
-        os.environ["SUBQ_API_KEY"] = API_KEY
+        os.environ["NVIDIA_API_KEY"] = API_KEY
         self.addCleanup(self._restore_env)
 
         config_patch = mock.patch.object(decision_model, "CONFIG_PATH", NO_CONFIG)
@@ -109,13 +111,25 @@ class SuccessTest(DecisionTestCase):
         self.assertEqual(result, {"gate": {"type": "noul", "noul": 0.8}})
 
         request = fake.call_args[0][0]
-        self.assertEqual(request.full_url, "https://api.subq.ai/v1/systemone")
+        self.assertEqual(request.full_url, "https://integrate.api.nvidia.com/v1/chat/completions")
         self.assertEqual(request.get_header("Authorization"), f"Bearer {API_KEY}")
         payload = json.loads(request.data)
         self.assertEqual(payload["model"], decision_model.DEFAULT_MODEL)
-        self.assertEqual(payload["state"], "текст задачи")
-        self.assertEqual(payload["questions"], [_noul_question()])
-        self.assertIs(payload["store"], False)
+        self.assertEqual(
+            [message["role"] for message in payload["messages"]],
+            ["system", "user"],
+        )
+        self.assertIn("answers", payload["messages"][0]["content"])
+        user = json.loads(payload["messages"][1]["content"])
+        self.assertEqual(user["state"], "текст задачи")
+        self.assertEqual(user["questions"], [_noul_question()])
+        self.assertNotIn("store", payload)
+        self.assertIs(payload["stream"], False)
+
+    def test_markdown_fenced_json_is_accepted(self) -> None:
+        self.urlopen(_response(_noul_payload(0.4), fenced=True))
+        result = decide("s", [_noul_question()])
+        self.assertEqual(result, {"gate": {"type": "noul", "noul": 0.4}})
 
     def test_choice_answer(self) -> None:
         question = {
@@ -212,8 +226,7 @@ class ConfigTest(DecisionTestCase):
         path = self._write_config(
             "models:\n"
             "  snap:\n"
-            "    provider: subq\n"
-            "    api: systemone\n"
+            "    provider: nvidia\n"
             "    base_url: https://example.test/v1\n"
             "    key_env: FAH_TEST_KEY\n"
             "    model: test-snap-model\n"
@@ -225,7 +238,7 @@ class ConfigTest(DecisionTestCase):
             fake = self.urlopen(_response(_noul_payload()))
             decide("s", [_noul_question()])
         request = fake.call_args[0][0]
-        self.assertEqual(request.full_url, "https://example.test/v1/systemone")
+        self.assertEqual(request.full_url, "https://example.test/v1/chat/completions")
         payload = json.loads(request.data)
         self.assertEqual(payload["model"], "test-snap-model")
         self.assertLessEqual(fake.call_args.kwargs["timeout"], 5.0)
@@ -241,24 +254,24 @@ class ConfigTest(DecisionTestCase):
         )
 
     def test_env_overrides_defaults(self) -> None:
-        os.environ["SUBQ_BASE_URL"] = "https://env.test/v1/"
-        os.environ["SUBQ_SNAP_MODEL"] = "env-snap-model"
+        os.environ["HARNESS_DECISION_BASE_URL"] = "https://env.test/v1/"
+        os.environ["HARNESS_DECISION_MODEL"] = "env-snap-model"
         fake = self.urlopen(_response(_noul_payload()))
         decide("s", [_noul_question()])
         request = fake.call_args[0][0]
-        self.assertEqual(request.full_url, "https://env.test/v1/systemone")
+        self.assertEqual(request.full_url, "https://env.test/v1/chat/completions")
         self.assertEqual(json.loads(request.data)["model"], "env-snap-model")
 
     def test_timeout_from_env_numeric_string(self) -> None:
-        os.environ["SUBQ_SNAP_TIMEOUT"] = "60"
+        os.environ["HARNESS_DECISION_TIMEOUT"] = "60"
         self.assertEqual(decision_model.resolve_config()["timeout"], 60.0)
-        os.environ["SUBQ_SNAP_TIMEOUT"] = " 2.5 "
+        os.environ["HARNESS_DECISION_TIMEOUT"] = " 2.5 "
         self.assertEqual(decision_model.resolve_config()["timeout"], 2.5)
 
     def test_timeout_from_env_rejects_invalid_values(self) -> None:
         for raw in ("abc", "-5", "0", " ", "nan", "inf"):
             with self.subTest(raw=raw):
-                os.environ["SUBQ_SNAP_TIMEOUT"] = raw
+                os.environ["HARNESS_DECISION_TIMEOUT"] = raw
                 with self.assertRaisesRegex(DecisionModelError, "timeout"):
                     decision_model.resolve_config()
 
@@ -270,9 +283,9 @@ class ConfigTest(DecisionTestCase):
             "    model: config-model\n"
             "    timeout: 5\n"
         )
-        os.environ["SUBQ_BASE_URL"] = "https://env.test/v1"
-        os.environ["SUBQ_SNAP_MODEL"] = "env-model"
-        os.environ["SUBQ_SNAP_TIMEOUT"] = "60"
+        os.environ["HARNESS_DECISION_BASE_URL"] = "https://env.test/v1"
+        os.environ["HARNESS_DECISION_MODEL"] = "env-model"
+        os.environ["HARNESS_DECISION_TIMEOUT"] = "60"
         with mock.patch.object(decision_model, "CONFIG_PATH", path):
             config = decision_model.resolve_config()
         self.assertEqual(config["base_url"], "https://config.test/v1")
@@ -294,15 +307,15 @@ class ConfigTest(DecisionTestCase):
     def test_resolve_config_never_returns_key(self) -> None:
         config = decision_model.resolve_config()
         self.assertNotIn("key", config)
-        self.assertEqual(config["key_env"], "SUBQ_API_KEY")
+        self.assertEqual(config["key_env"], "NVIDIA_API_KEY")
         self.assertEqual(config["queue"], "")
 
 
 class FailClosedTest(DecisionTestCase):
     def test_missing_key_fails_before_http(self) -> None:
-        os.environ.pop("SUBQ_API_KEY", None)
+        os.environ.pop("NVIDIA_API_KEY", None)
         fake = self.urlopen(AssertionError("no network expected"))
-        with self.assertRaisesRegex(DecisionModelError, "SUBQ_API_KEY"):
+        with self.assertRaisesRegex(DecisionModelError, "NVIDIA_API_KEY"):
             decide("s", [_noul_question()])
         fake.assert_not_called()
 
@@ -358,7 +371,7 @@ class FailClosedTest(DecisionTestCase):
             decide("s", [_noul_question()])
 
     def test_response_without_answers(self) -> None:
-        self.urlopen(_response({"model": "subq-snap-1.3"}))
+        self.urlopen(_response({"model": "nvidia/nemotron-3.5-super-vl-120b-a12b"}))
         with self.assertRaisesRegex(DecisionModelError, "answers"):
             decide("s", [_noul_question()])
 

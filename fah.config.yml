@@ -18,18 +18,20 @@
 # Inventory и число слотов считает scripts/key_inventory.py. При пустом
 # наборе ключей сохраняется прежний коридор HARNESS_KEY_SLOTS.
 #
-# models.<alias> описывает decision-модель SubQ Snap (тот же клиент, что в
-# fah-core): key_env -- ИМЯ env-переменной с ключом (сам ключ сюда не
+# models.<alias> описывает decision-модель Nemotron (NVIDIA, тот же клиент,
+# что в fah-core): key_env -- ИМЯ env-переменной с ключом (сам ключ сюда не
 # попадает). Значений секретов здесь нет и быть не может.
 
 version: 1
 
 models:
   snap:
-    provider: subq
-    base_url: https://api.subq.ai/v1
-    key_env: SUBQ_API_KEY     # имя переменной, не ключ
-    model: subq-snap-latest
+    provider: nvidia
+    base_url: https://integrate.api.nvidia.com/v1
+    key_env: NVIDIA_API_KEY   # имя переменной, не ключ
+    model: nvidia/nemotron-3.5-super-vl-120b-a12b
+    timeout: 60
+    queue: service
 
 providers:
   nvidia:
