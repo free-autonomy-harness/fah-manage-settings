@@ -10535,3 +10535,19 @@ channels:
       - tests/test_nemotron_chain_guard.py
       - tests/test_subagent.py
       - tests/test_subq_chain.py
+
+  fah-manage-settings-250:
+    # Verified head d06ad4807bb41638e26f6bc0b99c02ea60e24315; native test=missing
+    # mergeable_state=unknown; added 2026-12-23 for free-autonomy-harness/fah-manage-settings#250
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-manage-settings
+    base_ref: main
+    head_ref: auto/channel/fah-work-117-15c6265cbfc3
+    pr: 250
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - manual-dev-channels.yml
+      - tests/test_manual_dev_merge.py
