@@ -49,6 +49,11 @@ pause и SHA, только что обработанный merger'ом. Любо
   коалесцирует schedule); только будит цикл, SHA не исключает; default =
   apply;
 * ``schedule`` */15 -- fallback-watchdog; workflow явно передаёт --apply;
+* ``repository_dispatch`` ``producer-complete`` -- trusted producer
+  (verify-pr/external) завершился; default = apply ТОЛЬКО для валидированного
+  payload'а (``repository``/``pr``/``head_sha``), неизвестный event_type или
+  битый payload = dry_run (fail-closed). Payload advisory: решения train
+  заново выводит из API-чтений под обычными гейтами, а не из него;
 * ``workflow_dispatch`` -- ручной запуск; default = dry-run, реальный
   dispatch только при явном ``dry_run=false``. Разрешён только с default
   branch (``refs/heads/main``): dispatch с ветки исполнял бы её код с
@@ -214,6 +219,11 @@ TRAIN_WORKFLOW_FILE = "merge-train.yml"
 TRAIN_WORKFLOW_NAME = "manage / merge-train"
 POLICY_FILE = "manual-dev-channels.yml"
 RESULT_ARTIFACT = "manual-dev-merge-result"
+# repository_dispatch event_type, которым trusted producer сигнализирует о
+# завершении своего прогона (wake train'а). Payload -- только advisory
+# координаты: train валидирует форму и включает apply, но решения о dispatch
+# заново выводит из API-чтений под обычными гейтами.
+PRODUCER_COMPLETE_ACTION = "producer-complete"
 
 # Commit-status contexts, которые ставит trusted producer, а не native CI.
 # Только они участвуют в producer-гейте; native check runs (test/verify/...)
@@ -1067,6 +1077,19 @@ class EventContext:
     run_id: int = 0
     status: str = ""
     conclusion: str = ""
+    # repository_dispatch: event_type и (только для валидного
+    # producer-complete) advisory координаты завершившегося producer'а.
+    dispatch_action: str = ""
+    producer: dict[str, Any] | None = None
+
+    @property
+    def producer_complete(self) -> bool:
+        """Валидированный repository_dispatch producer-complete."""
+        return (
+            self.name == "repository_dispatch"
+            and self.dispatch_action == PRODUCER_COMPLETE_ACTION
+            and self.producer is not None
+        )
 
     @property
     def is_merger_workflow(self) -> bool:
@@ -1097,13 +1120,61 @@ class EventContext:
         return not (self.is_merger_workflow or self.is_ci_workflow)
 
     def as_dict(self) -> dict[str, Any]:
-        return {
+        data: dict[str, Any] = {
             "name": self.name,
             "workflow": self.workflow_name or self.workflow_path,
             "run_id": self.run_id,
             "status": self.status,
             "conclusion": self.conclusion,
         }
+        if self.dispatch_action:
+            data["action"] = self.dispatch_action
+        if self.producer is not None:
+            data["producer"] = dict(self.producer)
+        return data
+
+
+def producer_complete_payload(raw: Any) -> dict[str, Any] | None:
+    """Строгая форма ``client_payload`` producer-complete; None = невалиден.
+
+    Payload -- advisory координаты для лога/трассировки: train НЕ принимает
+    по нему решений, все dispatch'и заново выводятся из API-чтений под
+    обычными гейтами. Валидация нужна только затем, чтобы произвольный или
+    битый ``repository_dispatch`` не включал apply-режим: неизвестные
+    поля игнорируются, обязательные -- строго проверяются, а неверно
+    типизированные опциональные отклоняют payload целиком (fail-closed).
+    """
+    if not isinstance(raw, dict):
+        return None
+    repository = raw.get("repository")
+    pr = raw.get("pr")
+    head_sha = raw.get("head_sha")
+    if not isinstance(repository, str) or not mdm.REPO_RE.fullmatch(repository):
+        return None
+    if isinstance(pr, bool) or not isinstance(pr, int) or pr <= 0:
+        return None
+    if not isinstance(head_sha, str) or not mdm.SHA_RE.fullmatch(head_sha):
+        return None
+    producer: dict[str, Any] = {
+        "repository": repository,
+        "pr": pr,
+        "head_sha": head_sha,
+    }
+    workflow = raw.get("workflow")
+    if workflow is not None:
+        if (
+            not isinstance(workflow, str)
+            or not workflow.strip()
+            or len(workflow) > 200
+        ):
+            return None
+        producer["workflow"] = workflow.strip()
+    run_id = raw.get("run_id")
+    if run_id is not None:
+        if isinstance(run_id, bool) or not isinstance(run_id, int) or run_id <= 0:
+            return None
+        producer["run_id"] = run_id
+    return producer
 
 
 def read_event(name: str, path: str | None) -> EventContext:
@@ -1118,6 +1189,17 @@ def read_event(name: str, path: str | None) -> EventContext:
         raise MergeTrainError(f"не читается event payload {path}: {exc}") from exc
     if not isinstance(payload, dict):
         return EventContext(name=name)
+    if name == "repository_dispatch":
+        # event_type приходит в ``action``, координаты -- в client_payload.
+        # Валидируется только producer-complete; всё остальное -- dry_run.
+        action = payload.get("action")
+        action_text = action if isinstance(action, str) else ""
+        producer = None
+        if action_text == PRODUCER_COMPLETE_ACTION:
+            producer = producer_complete_payload(payload.get("client_payload"))
+        return EventContext(
+            name=name, dispatch_action=action_text, producer=producer
+        )
     run = payload.get("workflow_run")
     if not isinstance(run, dict):
         return EventContext(name=name)
@@ -1133,16 +1215,31 @@ def read_event(name: str, path: str | None) -> EventContext:
 
 
 def resolve_mode(
-    *, event_name: str, dry_run: bool, apply: bool
+    *,
+    event_name: str,
+    dry_run: bool,
+    apply: bool,
+    producer_complete: bool = False,
 ) -> str:
-    """Явные флаги сильнее default'а; event-driven default = apply."""
+    """Явные флаги сильнее default'а; event-driven default = apply.
+
+    Apply-default получают только события, которые действительно несут
+    завершение работы: ``workflow_run`` и ВАЛИДИРОВАННЫЙ
+    ``repository_dispatch`` producer-complete. Неизвестный event_type или
+    битый payload остаётся dry_run: произвольный dispatch не повод
+    что-то запускать.
+    """
     if dry_run and apply:
         raise MergeTrainError("--dry-run и --apply взаимоисключающие")
     if apply:
         return "apply"
     if dry_run:
         return "dry_run"
-    return "apply" if event_name == "workflow_run" else "dry_run"
+    if event_name == "workflow_run":
+        return "apply"
+    if event_name == "repository_dispatch" and producer_complete:
+        return "apply"
+    return "dry_run"
 
 
 def enforce_dispatch_ref(event_name: str, ref: str) -> None:
@@ -4549,6 +4646,7 @@ def main(
             event_name=event.name,
             dry_run=args.dry_run,
             apply=args.apply,
+            producer_complete=event.producer_complete,
         )
     except MergeTrainError as exc:
         print(f"merge_train: {exc}", file=sys.stderr)

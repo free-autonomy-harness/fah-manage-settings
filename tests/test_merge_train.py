@@ -3295,6 +3295,167 @@ class EventModeTest(MergeTrainTestCase):
         self.assertFalse(mt.operator_gate_compatible("", ""))
 
 
+# ---------------------------------------------- repository_dispatch producer
+PRODUCER_PAYLOAD = {
+    "repository": "free-autonomy-harness/fah-core",
+    "pr": 318,
+    "head_sha": HEAD_SHA,
+}
+
+
+class RepositoryDispatchModeTest(MergeTrainTestCase):
+    """PR-W1: producer-complete -- apply; прочее -- dry_run (fail-closed).
+
+    Payload -- только advisory координаты: train по нему не принимает
+    решений, поэтому «мусорный payload» безопасно остаётся dry_run, а не
+    включает dispatch.
+    """
+
+    def dispatch_event(
+        self,
+        action: str = "producer-complete",
+        payload: object = PRODUCER_PAYLOAD,
+    ) -> str:
+        data: dict = {"action": action}
+        if payload is not None:
+            data["client_payload"] = payload
+        return self.write_event(data)
+
+    def run_dispatch(self, event_path: str, *extra: str):
+        policy = channel()
+        self.setup_channel(policy)
+        manifest = self.write_manifest(policy)
+        code, stdout, stderr = self.run_cli(
+            self.base_argv(manifest)
+            + [
+                "--event-name",
+                "repository_dispatch",
+                "--event-path",
+                event_path,
+                *extra,
+            ]
+        )
+        return code, stdout, stderr, policy
+
+    def test_producer_complete_is_apply_and_continues_tick(self) -> None:
+        code, stdout, stderr, policy = self.run_dispatch(self.dispatch_event())
+        self.assertEqual(code, 0, stderr)
+        plan = json.loads(stdout)
+        self.assertEqual(plan["mode"], "apply")
+        self.assertEqual(plan["event"]["action"], "producer-complete")
+        self.assertEqual(plan["event"]["producer"], PRODUCER_PAYLOAD)
+        # Завершение producer'а не теряется: это не merger event, SHA не
+        # исключается, тик продолжается и диспатчит готовый канал.
+        self.assertEqual(plan["exclude_head_sha"], "")
+        self.assertEqual(plan["ready"], [policy.channel_id])
+        self.assertEqual(len(self.app.posts), 1)
+        self.assertIn("manual-dev-merge.yml/dispatches", self.app.posts[0][0])
+
+    def test_garbage_payload_stays_dry_run(self) -> None:
+        invalid: list[object] = [
+            None,
+            {},
+            [],
+            "producer-complete",
+            {"repository": "fah-core", "pr": 318, "head_sha": HEAD_SHA},
+            {
+                "repository": PRODUCER_PAYLOAD["repository"],
+                "pr": "318",
+                "head_sha": HEAD_SHA,
+            },
+            {
+                "repository": PRODUCER_PAYLOAD["repository"],
+                "pr": True,
+                "head_sha": HEAD_SHA,
+            },
+            {
+                "repository": PRODUCER_PAYLOAD["repository"],
+                "pr": 0,
+                "head_sha": HEAD_SHA,
+            },
+            {
+                "repository": PRODUCER_PAYLOAD["repository"],
+                "pr": 318,
+                "head_sha": "abc",
+            },
+            {**PRODUCER_PAYLOAD, "run_id": "1"},
+            {**PRODUCER_PAYLOAD, "workflow": ""},
+        ]
+        for payload in invalid:
+            with self.subTest(payload=payload):
+                code, stdout, stderr, _ = self.run_dispatch(
+                    self.dispatch_event(payload=payload)
+                )
+                self.assertEqual(code, 0, stderr)
+                self.assertEqual(json.loads(stdout)["mode"], "dry_run")
+                self.assertEqual(self.app.posts, [])
+
+    def test_unknown_dispatch_action_stays_dry_run(self) -> None:
+        code, stdout, stderr, _ = self.run_dispatch(
+            self.dispatch_event(action="some-other-event")
+        )
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual(json.loads(stdout)["mode"], "dry_run")
+        self.assertEqual(self.app.posts, [])
+
+    def test_explicit_dry_run_wins_for_producer_complete(self) -> None:
+        code, stdout, stderr, _ = self.run_dispatch(
+            self.dispatch_event(), "--dry-run"
+        )
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual(json.loads(stdout)["mode"], "dry_run")
+        self.assertEqual(self.app.posts, [])
+
+    def test_resolve_mode_classifies_only_validated_producer_complete(
+        self,
+    ) -> None:
+        self.assertEqual(
+            mt.resolve_mode(
+                event_name="repository_dispatch",
+                dry_run=False,
+                apply=False,
+                producer_complete=True,
+            ),
+            "apply",
+        )
+        self.assertEqual(
+            mt.resolve_mode(
+                event_name="repository_dispatch",
+                dry_run=False,
+                apply=False,
+            ),
+            "dry_run",
+        )
+        self.assertEqual(
+            mt.resolve_mode(
+                event_name="repository_dispatch",
+                dry_run=True,
+                apply=False,
+                producer_complete=True,
+            ),
+            "dry_run",
+        )
+
+    def test_read_event_validates_payload(self) -> None:
+        valid = mt.read_event("repository_dispatch", self.dispatch_event())
+        self.assertTrue(valid.producer_complete)
+        self.assertEqual(valid.producer, PRODUCER_PAYLOAD)
+        garbage = mt.read_event(
+            "repository_dispatch",
+            self.dispatch_event(payload={"pr": 1}),
+        )
+        self.assertFalse(garbage.producer_complete)
+        self.assertIsNone(garbage.producer)
+
+    def test_malformed_event_json_fails_closed(self) -> None:
+        fd, path = tempfile.mkstemp(suffix=".json")
+        os.close(fd)
+        self._temp_files.append(path)
+        Path(path).write_text("{not-json", encoding="utf-8")
+        with self.assertRaises(mt.MergeTrainError):
+            mt.read_event("repository_dispatch", path)
+
+
 # ------------------------------------------------------------- dispatch ref
 class DispatchRefGuardTest(MergeTrainTestCase):
     """workflow_dispatch с non-main ref не доходит до GitHub-вызовов.
@@ -5296,6 +5457,26 @@ class WorkflowTest(unittest.TestCase):
         self.assertIn("args+=(--apply)", script)
         self.assertIn('DRY_RUN_INPUT:-true}', script)
         self.assertIn("args+=(--dry-run)", script)
+
+    def test_repository_dispatch_producer_complete_is_classified_by_script(
+        self,
+    ) -> None:
+        # PR-W1: триггер объявлен, но режим не форсируется workflow'ом:
+        # валидный producer-complete -> apply, прочее -> dry_run решает
+        # merge_train.py. Поля события в run: не интерполируются (STOP-4).
+        dispatch = self.on.get("repository_dispatch") or {}
+        self.assertEqual(dispatch.get("types"), ["producer-complete"])
+        script = "\n".join(
+            str(step.get("run") or "")
+            for step in self.doc["jobs"]["train"]["steps"]
+        )
+        self.assertIn("repository_dispatch)", script)
+        block = script.split("repository_dispatch)", 1)[1].split(";;", 1)[0]
+        self.assertNotIn("--dry-run", block)
+        self.assertNotIn("--apply", block)
+        text = WORKFLOW.read_text(encoding="utf-8")
+        self.assertNotIn("client_payload", text)
+        self.assertNotIn("github.event.action", text)
 
     def test_workflow_run_does_not_watch_itself(self) -> None:
         workflows = (self.on.get("workflow_run") or {}).get("workflows") or []

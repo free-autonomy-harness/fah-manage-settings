@@ -17,6 +17,11 @@ name: manage / merge-train
 #   * workflow_run completed от `ci` -- частый heartbeat: GitHub коалесцирует
 #     schedule, а каждый завершившийся ci-run (PR/push) будит train. Событие
 #     ничего не диспатчит само: цикл заново оценивает каналы по обычным гейтам;
+#   * repository_dispatch producer-complete -- trusted producer
+#     (verify-pr/external) закончил и будит train. Payload валидируется в
+#     scripts/merge_train.py: валидный producer-complete = apply,
+#     неизвестный event_type/битый payload = dry_run (fail-closed). Поля
+#     события в run: не интерполируются -- скрипт читает GITHUB_EVENT_PATH;
 #   * schedule */15 -- fallback-watchdog, если событие потерялось;
 #   * workflow_dispatch -- ручной запуск: dry_run=true по умолчанию, реальный
 #     dispatch только при явном dry_run=false.
@@ -37,6 +42,11 @@ on:
   workflow_run:
     workflows: ["manage / manual-dev-merge", "ci"]
     types: [completed]
+  # T133(3) PR-W1: producer завершился. Режим решает merge_train.py по
+  # валидированному payload'у, а не имя события: без валидного
+  # producer-complete этот триггер остаётся dry_run.
+  repository_dispatch:
+    types: [producer-complete]
   workflow_dispatch:
     inputs:
       dry_run:
@@ -222,6 +232,12 @@ jobs:
           case "$EVENT_NAME" in
             workflow_run|schedule)
               args+=(--apply)
+              ;;
+            repository_dispatch)
+              # producer-complete: режим определяет merge_train.py по
+              # валидированному payload'у (apply) и оставляет dry_run для
+              # неизвестного/битого dispatch. Поля события сюда не
+              # интерполируются: скрипт сам читает GITHUB_EVENT_PATH.
               ;;
             workflow_dispatch)
               if [ "${DRY_RUN_INPUT:-true}" = "false" ]; then
