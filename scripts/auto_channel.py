@@ -472,6 +472,34 @@ def apply_proposal(
             check=True,
         )
         runner.run(["git", "push"], cwd=root, check=True)
+        # Тело PR обязано описывать финальный diff: целевой канал + self-канал
+        # одним PR (счётчики guard-теста +2). Без этого независимый reviewer
+        # отклоняет PR как scope mismatch (тело обещает один канал, diff -- два).
+        updated_body = (
+            proposal.pr_body.rstrip()
+            + "\n\n## Self-канал этого policy-PR\n\n"
+            + f"- self-канал: `{expected_last}` — последний блок манифеста "
+            + "(добавлен `channel_gen self` вторым коммитом, форма записи "
+            + "ровно по `_validate_new_self_channel`).\n"
+            + "- целевой канал и self-канал приходят одним PR осознанно: "
+            + "guard-счётчики увеличены на 2 записи.\n"
+            + "- Verified head в комментариях манифеста — audit only: "
+            + "merger перепроверяет live exact head перед merge.\n"
+        )
+        runner.run(
+            [
+                "gh",
+                "pr",
+                "edit",
+                str(number),
+                "--repo",
+                SELF_REPO,
+                "--body",
+                updated_body,
+            ],
+            cwd=root,
+            check=True,
+        )
         url = created.get("url") if isinstance(created, dict) else None
         out(
             f"opened {url or '#' + str(number)}: {proposal.channel_id} "
