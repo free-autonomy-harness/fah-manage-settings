@@ -10431,3 +10431,21 @@ channels:
       - tests/test_ab_benchmark.py
       - tests/test_bench_m1.py
       - tests/test_harness2_lab_workflow.py
+
+  fah-verify-65:
+    # Verified head babb74f64167310bdf4a76d84a34fb7285dad58c; native test=success,verify=success
+    # mergeable_state=clean; added 2026-12-23 for free-autonomy-harness/fah-verify#65
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-verify
+    base_ref: main
+    head_ref: fix/modified-file-diff-chunks
+    pr: 65
+    native_checks: [test, verify]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - README.md
+      - scripts/meta_review.py
+      - tests/test_meta_review.py
+      - tests/test_meta_review_absence.py
