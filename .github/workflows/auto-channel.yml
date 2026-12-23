@@ -7,7 +7,11 @@ name: manage / auto-channel
 #   * этот workflow читает artifact, заново сверяет live head и применяет
 #     драфт через scripts/auto_channel.py: channel_gen add -> offline strict
 #     gate -> policy-ветка/PR -> channel_gen self (self-канал policy-PR
-#     добавляется последним) -> снова offline strict gate -> push.
+#     добавляется последним) -> снова offline strict gate -> push;
+#   * ПЕРЕД apply выполняется lifecycle открытых auto-channel PR (fah-core#407,
+#     второй порядок deadlock): dirty/behind policy-PR обновляется merge'ем
+#     main или пересборкой на свежем main; если канал больше нельзя перенести,
+#     PR закрывается с audit-комментарием.  Уважает HARNESS_PAUSED.
 #
 # Триггер -- завершение merge-train на main: plan artifact существует только
 # у такого run'а; workflow_run всегда исполняется из default branch.
@@ -68,6 +72,21 @@ jobs:
       - name: Install dependencies
         run: python3 -m pip install -r requirements.txt
 
+      # Второй порядок deadlock fah-core#407: dirty auto-channel PR не
+      # перебазируется, merge-train блокирует канал, пока PR открыт, -- канал
+      # не попадает в main никогда. Lifecycle работает от списка открытых PR
+      # (plan artifact для них пуст).  continue-on-error: сбой одного PR не
+      # должен отменять apply новых proposals.
+      - name: Reconcile auto-channel policy PRs
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          APP_TOKEN: ${{ steps.app.outputs.token }}
+          HARNESS_PAUSED: ${{ vars.HARNESS_PAUSED }}
+        run: |
+          set -euo pipefail
+          python3 scripts/auto_channel.py lifecycle
+
       - name: Download merge-train plan
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -86,6 +105,7 @@ jobs:
           # checkout-credentials для git push. Токены не печатаются.
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           APP_TOKEN: ${{ steps.app.outputs.token }}
+          HARNESS_PAUSED: ${{ vars.HARNESS_PAUSED }}
         run: |
           set -euo pipefail
           plan=train-plan/merge-train-plan.json

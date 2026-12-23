@@ -69,10 +69,15 @@ class SplitRunner:
         *,
         open_prs: list[dict] | None = None,
         fail_pr_create: bool = False,
+        created_pr: int = SELF_PR,
     ) -> None:
         self.calls: list[list[str]] = []
         self.open_prs = open_prs or []
         self.fail_pr_create = fail_pr_create
+        self.created_pr = created_pr
+        self.comments: list[tuple[int, str]] = []
+        self.closed: list[int] = []
+        self.edited: list[tuple[int, str]] = []
 
     def run(self, argv, *, cwd=None, check=False):
         argv = [str(arg) for arg in argv]
@@ -103,11 +108,29 @@ class SplitRunner:
             return ac.CommandResult(0, "https://example.test/pull/42\n")
         if argv[1:3] == ["pr", "view"]:
             return ac.CommandResult(
-                0, json.dumps({"number": SELF_PR, "url": "https://example.test/pull/42"})
+                0,
+                json.dumps(
+                    {
+                        "number": self.created_pr,
+                        "url": f"https://example.test/pull/{self.created_pr}",
+                    }
+                ),
             )
         if argv[1:3] == ["pr", "edit"]:
+            body = argv[argv.index("--body") + 1] if "--body" in argv else ""
+            self.edited.append((int(argv[3]), body))
             return ac.CommandResult(0, "https://example.test/pull/42\n")
+        if argv[1:3] == ["pr", "comment"]:
+            body = argv[argv.index("--body") + 1] if "--body" in argv else ""
+            self.comments.append((int(argv[3]), body))
+            return ac.CommandResult(0, "")
+        if argv[1:3] == ["pr", "close"]:
+            self.closed.append(int(argv[3]))
+            return ac.CommandResult(0, "")
         raise AssertionError(f"unexpected gh call: {argv}")
+
+    def count(self, *prefix: str) -> int:
+        return sum(1 for call in self.calls if call[: len(prefix)] == list(prefix))
 
 
 # ----------------------------------------------------------------- fixtures
@@ -529,7 +552,12 @@ class ApplyTest(unittest.TestCase):
         )
         stdout = io.StringIO()
         with mock.patch.dict(
-            os.environ, {"GH_TOKEN": read_token, "APP_TOKEN": write_token}
+            os.environ,
+            {
+                "GH_TOKEN": read_token,
+                "APP_TOKEN": write_token,
+                "HARNESS_PAUSED": "false",
+            },
         ), mock.patch.object(ac, "Runner") as runner_cls, mock.patch.object(
             ac, "GitHub"
         ) as github_cls, mock.patch.object(
@@ -574,6 +602,437 @@ class ApplyTest(unittest.TestCase):
             _outcome, runner = self.apply()
         self.assertNotIn(secret, "\n".join(self.out))
         self.assertNotIn(secret, json.dumps(runner.calls))
+
+
+# ---------------------------------------------------------------- lifecycle
+class LifecycleTest(unittest.TestCase):
+    """Lifecycle открытых auto-channel PR (второй порядок deadlock #407)."""
+
+    SOURCE_REPO = "free-autonomy-harness/fah-shell"
+    SOURCE_PR = 9
+    PR = 77
+    NEW_PR = 42
+    SOURCE_SHA = "a" * 40
+    SELF_SHA = "d" * 40
+    NEW_SHA = "e" * 40
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        self.origin = self.tmp / "origin.git"
+        subprocess.run(["git", "init", "-q", "--bare", str(self.origin)], check=True)
+        self.root = self.tmp / "repo"
+        self.root.mkdir()
+        (self.root / "tests").mkdir()
+        self.git("init", "-q", "-b", "main")
+        self.git("config", "user.name", "Test")
+        self.git("config", "user.email", "test@example.com")
+        self.shell1 = channel_block(
+            "fah-shell-1", repo=self.SOURCE_REPO, pr=1, head_ref="feat/existing"
+        )
+        self.shell9 = channel_block(
+            f"fah-shell-{self.SOURCE_PR}",
+            repo=self.SOURCE_REPO,
+            pr=self.SOURCE_PR,
+            head_ref="feat/new",
+        )
+        self.branch = (
+            f"auto/channel/fah-shell-{self.SOURCE_PR}-{self.SOURCE_SHA[:12]}"
+        )
+        self.self77 = channel_block(
+            f"fah-manage-settings-{self.PR}",
+            repo=cg.SELF_REPO,
+            pr=self.PR,
+            head_ref=self.branch,
+            native="[test]",
+            paths=ac.POLICY_FILES,
+        )
+        self.write_policy([self.shell1], {"fah-shell-1"})
+        self.git("add", ".")
+        self.git("commit", "-q", "-m", "init")
+        self.git("remote", "add", "origin", str(self.origin))
+        self.git("push", "-q", "-u", "origin", "main")
+        self.create_auto_branch()
+        self.reader = FakeReadGH()
+        self.route_source_pull()
+        self.route_self_pull(self.PR, self.branch, self.SELF_SHA, "dirty")
+        self.route_self_pull(self.NEW_PR, self.branch, self.NEW_SHA, "clean")
+        self.out: list[str] = []
+
+    # ------------------------------------------------------------- helpers
+    def git(self, *args: str) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            ["git", *args],
+            cwd=self.root,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+
+    def git_show(self, ref: str, path: str) -> str:
+        return subprocess.run(
+            ["git", "--git-dir", str(self.origin), "show", f"{ref}:{path}"],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+
+    def write_policy(self, blocks: list[str], ids: set[str]) -> None:
+        (self.root / "manual-dev-channels.yml").write_text(
+            manifest_text(*blocks), encoding="utf-8"
+        )
+        (self.root / "tests" / "test_manual_dev_merge.py").write_text(
+            guard_fixture(ids, ids), encoding="utf-8"
+        )
+
+    def create_auto_branch(self) -> None:
+        self.git("checkout", "-q", "-b", self.branch, "main")
+        self.write_policy(
+            [self.shell1, self.shell9, self.self77],
+            {
+                "fah-shell-1",
+                f"fah-shell-{self.SOURCE_PR}",
+                f"fah-manage-settings-{self.PR}",
+            },
+        )
+        self.git("add", ".")
+        self.git("commit", "-q", "-m", "auto channel")
+        self.git("push", "-q", "-u", "origin", self.branch)
+        self.git("checkout", "-q", "main")
+
+    def advance_main(
+        self, blocks: list[str], ids: set[str], message: str = "main moves"
+    ) -> None:
+        self.write_policy(blocks, ids)
+        self.git("add", ".")
+        self.git("commit", "-q", "-m", message)
+        self.git("push", "-q", "origin", "main")
+
+    def route_source_pull(
+        self,
+        *,
+        head_ref: str = "feat/new",
+        head_sha: str = SOURCE_SHA,
+        state: str = "open",
+    ) -> None:
+        repo = self.SOURCE_REPO
+        files = ("src/a.py", "src/b.py")
+        self.reader = getattr(self, "reader", FakeReadGH())
+        self.reader.route(
+            f"/repos/{repo}/pulls/{self.SOURCE_PR}/files",
+            [{"filename": name, "status": "modified"} for name in files],
+        )
+        self.reader.route(
+            f"/repos/{repo}/pulls/{self.SOURCE_PR}",
+            {
+                "number": self.SOURCE_PR,
+                "state": state,
+                "draft": False,
+                "merged": False,
+                "merged_at": None,
+                "mergeable": True,
+                "mergeable_state": "clean",
+                "base": {
+                    "ref": "main",
+                    "sha": BASE_SHA,
+                    "repo": {"full_name": repo},
+                },
+                "head": {
+                    "ref": head_ref,
+                    "sha": head_sha,
+                    "repo": {"full_name": repo},
+                },
+                "title": "Source PR",
+                "body": "Source body",
+                "changed_files": len(files),
+                "issue": None,
+            },
+        )
+
+        def checks(path: str) -> dict:
+            name = (parse_qs(urlparse(path).query).get("check_name") or [""])[0]
+            runs = {
+                "unit": [native_run("unit", head_sha)],
+                "parity": [native_run("parity", head_sha)],
+            }
+            if name:
+                return {"check_runs": runs.get(name, [])}
+            return {"check_runs": [run for group in runs.values() for run in group]}
+
+        self.reader.route(f"/repos/{repo}/commits/{head_sha}/check-runs", checks)
+
+    def route_self_pull(
+        self, number: int, head_ref: str, head_sha: str, mergeable_state: str = "clean"
+    ) -> None:
+        repo = cg.SELF_REPO
+        files = [
+            {"filename": "manual-dev-channels.yml", "status": "modified"},
+            {"filename": "tests/test_manual_dev_merge.py", "status": "modified"},
+        ]
+        self.reader.route(f"/repos/{repo}/pulls/{number}/files", files)
+        self.reader.route(
+            f"/repos/{repo}/pulls/{number}",
+            {
+                "number": number,
+                "state": "open",
+                "draft": False,
+                "merged": False,
+                "merged_at": None,
+                "mergeable": mergeable_state != "dirty",
+                "mergeable_state": mergeable_state,
+                "base": {
+                    "ref": "main",
+                    "sha": BASE_SHA,
+                    "repo": {"full_name": repo},
+                },
+                "head": {
+                    "ref": head_ref,
+                    "sha": head_sha,
+                    "repo": {"full_name": repo},
+                },
+                "title": "policy",
+                "body": "policy",
+                "changed_files": 2,
+            },
+        )
+        self.reader.route(
+            f"/repos/{repo}/commits/{head_sha}/check-runs",
+            {"check_runs": [native_run("test", head_sha)]},
+        )
+
+    def auto_pr(
+        self,
+        *,
+        number: int | None = None,
+        branch: str | None = None,
+        mergeable: str = "CONFLICTING",
+        status: str = "DIRTY",
+        author: str | None = None,
+        title: str | None = None,
+    ) -> dict:
+        number = self.PR if number is None else number
+        return {
+            "number": number,
+            "title": title
+            or f"[auto-channel] fah-shell-{self.SOURCE_PR}: policy для "
+            f"{self.SOURCE_REPO}#{self.SOURCE_PR}",
+            "headRefName": branch or self.branch,
+            "headRepositoryOwner": {"login": "free-autonomy-harness"},
+            "isCrossRepository": False,
+            "author": {"login": author or ac.GIT_IDENTITY_NAME},
+            "mergeable": mergeable,
+            "mergeStateStatus": status,
+            "baseRefName": "main",
+            "headRefOid": self.SELF_SHA,
+            "body": "policy body",
+        }
+
+    def run_lifecycle(
+        self, runner: SplitRunner, pause: str | None = "false", **kwargs
+    ) -> list[str]:
+        return ac.run_lifecycle(
+            runner=runner,
+            root=self.root,
+            read_client=self.reader,
+            pause_value=pause,
+            out=self.out.append,
+            **kwargs,
+        )
+
+    # --------------------------------------------------------------- tests
+    def test_pause_decision_values(self) -> None:
+        self.assertEqual(ac.pause_decision("false").state, "run")
+        self.assertEqual(ac.pause_decision("FALSE").state, "run")
+        self.assertEqual(ac.pause_decision("true").state, "paused")
+        self.assertEqual(ac.pause_decision(None).state, "unknown")
+        self.assertEqual(ac.pause_decision("").state, "unknown")
+        self.assertEqual(ac.pause_decision("yes").state, "unknown")
+
+    def test_pause_true_is_noop_and_unknown_fails(self) -> None:
+        runner = SplitRunner()
+        self.assertEqual(self.run_lifecycle(runner, pause="true"), [])
+        self.assertEqual(runner.calls, [])
+        with self.assertRaises(ac.AutoChannelError):
+            self.run_lifecycle(SplitRunner(), pause=None)
+
+    def test_clean_pr_is_not_touched(self) -> None:
+        runner = SplitRunner(
+            open_prs=[self.auto_pr(mergeable="MERGEABLE", status="CLEAN")]
+        )
+        reports = self.run_lifecycle(runner)
+        self.assertTrue(any("fresh/clean" in report for report in reports), reports)
+        self.assertEqual(runner.count("git", "merge"), 0)
+        self.assertEqual(runner.count("git", "push"), 0)
+        self.assertEqual(runner.comments, [])
+        self.assertEqual(runner.closed, [])
+
+    def test_unknown_mergeability_is_skipped(self) -> None:
+        runner = SplitRunner(
+            open_prs=[self.auto_pr(mergeable="UNKNOWN", status="UNKNOWN")]
+        )
+        reports = self.run_lifecycle(runner)
+        self.assertTrue(any("mergeability unknown" in r for r in reports), reports)
+        self.assertEqual(runner.count("git", "merge"), 0)
+
+    def test_foreign_pr_is_ignored(self) -> None:
+        runner = SplitRunner(open_prs=[self.auto_pr(author="someone-else")])
+        reports = self.run_lifecycle(runner)
+        self.assertEqual(reports, [])
+        self.assertEqual(runner.closed, [])
+        self.assertEqual(runner.count("git", "merge"), 0)
+
+    def test_dirty_pr_merges_main_and_is_idempotent(self) -> None:
+        # Правка main в СЕРЕДИНЕ первого блока: не соседствует с добавлением
+        # новых блоков в конец, поэтому merge проходит без конфликта.
+        moved = channel_block(
+            "fah-shell-1",
+            repo=self.SOURCE_REPO,
+            pr=1,
+            head_ref="feat/renamed",
+        )
+        self.advance_main([moved], {"fah-shell-1"}, "main moves")
+        runner = SplitRunner(open_prs=[self.auto_pr()])
+        reports = self.run_lifecycle(runner)
+        self.assertTrue(any("updated" in report for report in reports), reports)
+        self.assertEqual(runner.count("git", "merge"), 1)
+        self.assertEqual(runner.count("git", "push"), 1)
+        manifest = self.git_show(self.branch, "manual-dev-channels.yml")
+        self.assertIn("feat/renamed", manifest)  # main влит в ветку
+        self.assertTrue(runner.edited, "тело PR обновлено lifecycle-секцией")
+        body = runner.edited[-1][1]
+        self.assertIn("Lifecycle этого policy-PR", body)
+        self.assertIn("policy_ref=", body)
+        # Повторный прогон: ветка уже содержит main -> noop без push/дублей.
+        reports2 = self.run_lifecycle(runner)
+        self.assertTrue(any("noop" in report for report in reports2), reports2)
+        self.assertEqual(runner.count("git", "push"), 1)
+
+    def test_conflicting_pr_is_rebuilt_on_main(self) -> None:
+        self.advance_main(
+            [
+                self.shell1,
+                channel_block(
+                    "fah-shell-2",
+                    repo=self.SOURCE_REPO,
+                    pr=2,
+                    head_ref="feat/two",
+                ),
+            ],
+            {"fah-shell-1", "fah-shell-2"},
+            "conflicting main",
+        )
+        runner = SplitRunner(open_prs=[self.auto_pr()])
+        reports = self.run_lifecycle(runner)
+        self.assertTrue(any("rebuilt" in report for report in reports), reports)
+        self.assertEqual(runner.closed, [])
+        self.assertEqual(runner.count("gh", "pr", "create"), 0)
+        self.assertTrue(
+            any(
+                "--force-with-lease=" in arg
+                for call in runner.calls
+                if call[0] == "git"
+                for arg in call
+            ),
+            "force-push обязан нести явный lease",
+        )
+        manifest = self.git_show(self.branch, "manual-dev-channels.yml")
+        self.assertIn("fah-shell-2", manifest)  # свежий main
+        self.assertIn(f"fah-shell-{self.SOURCE_PR}", manifest)  # канал сохранён
+        self.assertIn(f"fah-manage-settings-{self.PR}", manifest)  # тот же PR
+        self.assertTrue(runner.edited)
+        self.assertIn("Lifecycle этого policy-PR", runner.edited[-1][1])
+        # Повторный прогон не делает второй force-push: ветка уже на main.
+        lease_pushes = [
+            call
+            for call in runner.calls
+            if call[0] == "git" and any("--force-with-lease=" in a for a in call)
+        ]
+        self.run_lifecycle(runner)
+        self.assertEqual(
+            len(
+                [
+                    call
+                    for call in runner.calls
+                    if call[0] == "git" and any("--force-with-lease=" in a for a in call)
+                ]
+            ),
+            len(lease_pushes),
+        )
+
+    def test_stale_source_head_is_recreated(self) -> None:
+        new_sha = "b" * 40
+        new_branch = f"auto/channel/fah-shell-{self.SOURCE_PR}-{new_sha[:12]}"
+        self.route_source_pull(head_sha=new_sha)
+        self.route_self_pull(self.NEW_PR, new_branch, self.NEW_SHA, "clean")
+        runner = SplitRunner(open_prs=[self.auto_pr()])
+        reports = self.run_lifecycle(runner)
+        self.assertTrue(any("набор устарел" in report for report in reports), reports)
+        self.assertEqual(runner.closed, [self.PR])
+        self.assertEqual(runner.count("gh", "pr", "create"), 1)
+
+    def test_channel_already_in_main_is_closed(self) -> None:
+        self.advance_main(
+            [self.shell1, self.shell9],
+            {"fah-shell-1", f"fah-shell-{self.SOURCE_PR}"},
+            "channel landed",
+        )
+        runner = SplitRunner(open_prs=[self.auto_pr()])
+        reports = self.run_lifecycle(runner)
+        self.assertTrue(any("уже в main" in report for report in reports), reports)
+        self.assertEqual(runner.closed, [self.PR])
+        self.assertEqual(runner.count("git", "merge"), 0)
+
+    def test_duplicates_close_older_and_keep_best(self) -> None:
+        runner = SplitRunner(
+            open_prs=[
+                self.auto_pr(
+                    number=self.PR, mergeable="MERGEABLE", status="CLEAN"
+                ),
+                self.auto_pr(
+                    number=76,
+                    branch="auto/channel/fah-shell-9-deadbeef0000",
+                ),
+            ]
+        )
+        self.run_lifecycle(runner)
+        self.assertEqual(runner.closed, [76])
+        self.assertEqual(runner.count("git", "merge"), 0)
+
+    def test_dry_run_reports_without_writes(self) -> None:
+        runner = SplitRunner(open_prs=[self.auto_pr()])
+        reports = self.run_lifecycle(runner, dry_run=True)
+        self.assertTrue(any("would refresh" in report for report in reports), reports)
+        self.assertEqual(runner.count("git", "merge"), 0)
+        self.assertEqual(runner.count("git", "push"), 0)
+        self.assertEqual(runner.closed, [])
+
+    def test_max_updates_budget_is_respected(self) -> None:
+        runner = SplitRunner(open_prs=[self.auto_pr()])
+        reports = self.run_lifecycle(runner, max_updates=0)
+        self.assertTrue(any("бюджет" in report for report in reports), reports)
+        self.assertEqual(runner.count("git", "merge"), 0)
+
+    def test_main_pause_true_does_not_run(self) -> None:
+        runner = SplitRunner()
+        code = ac.main(
+            ["lifecycle", "--pause-value", "true"],
+            runner=runner,
+            read_client=self.reader,
+            root=self.root,
+            out=self.out.append,
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(runner.calls, [])
+
+    def test_lifecycle_section_replaces_not_grows(self) -> None:
+        body = ac.with_lifecycle_section("base body", "первый прогон")
+        self.assertIn("первый прогон", body)
+        again = ac.with_lifecycle_section(body, "второй прогон")
+        self.assertNotIn("первый прогон", again)
+        self.assertIn("второй прогон", again)
+        self.assertEqual(again.count(ac.LIFECYCLE_MARKER), 1)
+        self.assertTrue(again.startswith("base body"))
 
 
 if __name__ == "__main__":
