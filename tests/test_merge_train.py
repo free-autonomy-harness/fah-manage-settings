@@ -6133,6 +6133,78 @@ class PolicyPrBootstrapTest(MergeTrainTestCase):
         self.assertTrue(plan["bootstrap"]["dispatched"]["dispatched"])
         self.assertEqual(len(self.app.posts), 1)
 
+    def test_stale_policy_pr_does_not_block_fresh_one(self) -> None:
+        # Устаревший policy-PR не занимает bootstrap-слот: он пропускается с
+        # причиной, а свежий PR (ветка содержит актуальный main) диспатчится.
+        # Иначе один старый снимок вечно блокировал бы очередь.
+        fresh_sha = OTHER_SHA
+        fresh_branch = "auto/channel/fah-shell-78-def456"
+        fresh_title = (
+            "[auto-channel] fah-shell-78: policy для "
+            "free-autonomy-harness/fah-shell#78"
+        )
+        stale_pull = self.policy_pull()
+        fresh_pull = self.policy_pull(
+            number=301,
+            title=fresh_title,
+            head={
+                "ref": fresh_branch,
+                "sha": fresh_sha,
+                "repo": {"full_name": MANAGE_REPO},
+            },
+        )
+        fresh_self = self.self_policy(
+            channel_id="fah-manage-settings-301", pr=301, head_ref=fresh_branch
+        )
+        main_only = channel("main-only", pr=11, head_ref="manual/main-only")
+        ordinary = channel("ordinary", pr=2, head_ref="manual/ordinary")
+        self.setup_channel(ordinary, draft=True)
+        manifest = self.write_manifest(ordinary)
+        self.reader.on_get(
+            f"/repos/{MANAGE_REPO}/pulls?state=open&per_page=100&page=1",
+            [stale_pull, fresh_pull],
+        )
+        self.reader.on_get(
+            f"/repos/{MANAGE_REPO}/contents/manual-dev-channels.yml"
+            f"?ref={HEAD_SHA}",
+            contents_payload(policy_document(self.self_policy())),
+        )
+        self.reader.on_get(
+            f"/repos/{MANAGE_REPO}/contents/manual-dev-channels.yml"
+            f"?ref={fresh_sha}",
+            contents_payload(policy_document(fresh_self, main_only)),
+        )
+        self.reader.on_get(
+            f"/repos/{MANAGE_REPO}/contents/manual-dev-channels.yml?ref=main",
+            contents_payload(policy_document(main_only)),
+        )
+        self.reader.on_get(
+            f"/repos/{MANAGE_REPO}/pulls/301",
+            {
+                "number": 301,
+                "state": "open",
+                "merged": False,
+                "head": {"ref": fresh_branch, "sha": fresh_sha},
+            },
+        )
+        code, stdout, stderr = self.run_bootstrap(manifest)
+        self.assertEqual(code, 0, stderr)
+        plan = json.loads(stdout)
+        self.assertEqual(
+            [item["pr"] for item in plan["bootstrap"]["skipped"]],
+            [POLICY_PR_NUMBER],
+        )
+        self.assertEqual(plan["bootstrap"]["selected"]["pr"], 301)
+        self.assertEqual(
+            plan["bootstrap"]["selected"]["channel_id"],
+            "fah-manage-settings-301",
+        )
+        self.assertTrue(plan["bootstrap"]["dispatched"]["dispatched"])
+        self.assertEqual(len(self.app.posts), 1)
+        self.assertEqual(
+            self.app.posts[0][1]["inputs"]["policy_ref"], fresh_branch
+        )
+
 
 # -------------------------------------------------------------------- yaml
 class WorkflowTest(unittest.TestCase):
