@@ -10231,8 +10231,8 @@ channels:
       - src/components/ConsolePage.test.tsx
 
   fah-manage-settings-222:
-    # Verified head a9c25aa2fc9d4ecde52428f281f85fb55c4099cc; native test=queued
-    # mergeable_state=blocked; added 2026-12-23 for free-autonomy-harness/fah-manage-settings#222
+    # Verified head 50aa857b4a1cb8f249b1daa57306ee83428de813; native test=success
+    # mergeable_state=unstable; added 2026-12-23 for free-autonomy-harness/fah-manage-settings#222
     # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
     enabled: true
     repository: free-autonomy-harness/fah-manage-settings
