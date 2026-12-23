@@ -10394,3 +10394,20 @@ channels:
       - scripts/test_user.py
       - tests/test_nemotron_chain_guard.py
       - tests/test_test_user_routes.py
+
+  core-415:
+    # Verified head 4dc6888199e7e6863c21b2f6a16b9e1c71b9f876; native test=success
+    # mergeable_state=blocked; added 2026-12-23 for free-autonomy-harness/fah-core#415
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-core
+    base_ref: main
+    head_ref: feat/manifest-sha-pin
+    pr: 415
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - scripts/module_manifest.py
+      - scripts/module_manifest.schema.json
+      - tests/test_module_manifest.py
