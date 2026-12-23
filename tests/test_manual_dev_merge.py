@@ -7156,6 +7156,213 @@ class ReviewTest(unittest.TestCase):
                 self.assertEqual(gh.merge_calls, [])
 
 
+class ReviewReuseTest(unittest.TestCase):
+    """PR-M2: reuse meta-review success только по Base того же base SHA."""
+
+    BASE = "c" * 40
+    OTHER_BASE = "d" * 40
+
+    @staticmethod
+    def _stream_ids() -> list[int]:
+        from review_stream_dispatch import STREAM_IDS
+
+        return list(STREAM_IDS)
+
+    @staticmethod
+    def _lease_run(stream: int) -> dict:
+        from datetime import datetime, timezone
+
+        from review_stream_dispatch import LEASE_CHECK_NAME
+
+        return {
+            "id": 1000 + stream,
+            "name": LEASE_CHECK_NAME,
+            "status": "in_progress",
+            "started_at": datetime.now(timezone.utc).isoformat(),
+            "output": {"title": f"stream={stream}"},
+        }
+
+    @staticmethod
+    def _review_with_base(
+        base: str | None, *, id: int = 41, **overrides: object
+    ) -> dict:
+        summary = (
+            "Channel: `test-channel`\n\n"
+            "Verdict: `approve`\n\n"
+            + (f"Base: {base}\n\n" if base else "")
+            + "diff_truncated: false\n\n"
+            "prompt_chars: 10\n\n"
+            "model_attempts:\n- model=x attempt=1 ok=true duration_ms=1\n\n"
+            "- ok"
+        )
+        return review_run(
+            id=id,
+            output={"title": "meta-review: approve", "summary": summary},
+            **overrides,
+        )
+
+    def test_same_base_success_is_reused_without_dispatch(self) -> None:
+        gh = FakeGH(review_runs=[self._review_with_base(self.BASE)])
+        result = merge(gh)
+        self.assertTrue(result["merged"])
+        self.assertEqual(gh.dispatches, [])
+        self.assertEqual(result["review_reuse_reason"], "reused")
+        self.assertTrue(result["review_reused"])
+        self.assertEqual(result["review_reused_run_id"], 41)
+        self.assertEqual(result["meta_review_dispatch_count"], 0)
+        self.assertEqual(result["review_run_id"], 41)
+        self.assertEqual(result["review_class"], "approved")
+        self.assertEqual(len(gh.merge_calls), 1)
+
+    def test_other_base_success_is_not_reused(self) -> None:
+        gh = FakeGH(review_runs=[self._review_with_base(self.OTHER_BASE)])
+        result = merge(gh)
+        self.assertTrue(result["merged"])
+        self.assertEqual(len(gh.dispatches), 1)
+        self.assertEqual(result["review_reuse_reason"], "latest-base-mismatch")
+        self.assertNotIn("review_reused", result)
+
+    def test_missing_base_line_is_not_reused(self) -> None:
+        gh = FakeGH(review_runs=[review_run(id=41)])
+        result = merge(gh)
+        self.assertEqual(len(gh.dispatches), 1)
+        self.assertEqual(result["review_reuse_reason"], "latest-base-missing")
+
+    def test_base_line_after_metadata_is_not_trusted(self) -> None:
+        # Base в секции причин (после diff_truncated) -- недоверенный текст,
+        # а не metadata-контракт: reuse запрещён.
+        run = review_run(
+            id=41,
+            output={
+                "title": "meta-review: approve",
+                "summary": (
+                    "Verdict: `approve`\n\n"
+                    "diff_truncated: false\n\n"
+                    f"Base: {self.BASE}\n"
+                ),
+            },
+        )
+        gh = FakeGH(review_runs=[run])
+        result = merge(gh)
+        self.assertEqual(len(gh.dispatches), 1)
+        self.assertEqual(result["review_reuse_reason"], "latest-base-missing")
+
+    def test_review_on_other_head_is_not_reused(self) -> None:
+        gh = FakeGH(
+            review_runs=[self._review_with_base(self.BASE, head_sha=NEW_HEAD_SHA)]
+        )
+        result = merge(gh)
+        self.assertEqual(len(gh.dispatches), 1)
+        self.assertEqual(result["review_reuse_reason"], "no-review-run")
+
+    def test_invalid_details_url_is_not_reused(self) -> None:
+        gh = FakeGH(
+            review_runs=[
+                self._review_with_base(
+                    self.BASE, details_url="https://evil.invalid/fah-verify/actions/runs/1"
+                )
+            ]
+        )
+        result = merge(gh)
+        self.assertEqual(len(gh.dispatches), 1)
+        self.assertEqual(result["review_reuse_reason"], "latest-details-url-invalid")
+
+    def test_cached_reject_wins_over_reusable_success(self) -> None:
+        gh = FakeGH(
+            review_runs=[self._review_with_base(self.BASE, id=41), reject_run(id=42)]
+        )
+        with self.assertRaises(mdm.ManualDevMergeError) as ctx:
+            merge(gh)
+        self.assertIn("cached meta-review reject", str(ctx.exception))
+        self.assertEqual(gh.dispatches, [])
+        self.assertEqual(gh.merge_calls, [])
+
+    def test_newer_unavailable_blocks_reuse_and_keeps_retry_cap(self) -> None:
+        # Более свежий failure не прячется за старым success: reuse нет,
+        # единственный повтор сохраняется (cap не обходится).
+        gh = FakeGH(
+            review_runs=[
+                self._review_with_base(self.BASE, id=41),
+                unavailable_run(id=42),
+            ]
+        )
+        result = merge(gh)
+        self.assertTrue(result["merged"])
+        self.assertEqual(len(gh.dispatches), 1)
+        self.assertEqual(result["review_reuse_reason"], "latest-not-success")
+
+    def test_failure_with_base_line_is_not_reused(self) -> None:
+        run = unavailable_run(
+            id=42,
+            output={
+                "title": "meta-review: reviewer unavailable",
+                "summary": (
+                    "Verdict: `unavailable`\n\n"
+                    f"Base: {self.BASE}\n\n"
+                    "diff_truncated: false\n"
+                ),
+            },
+        )
+        gh = FakeGH(review_runs=[run])
+        result = merge(gh)
+        self.assertTrue(result["merged"])
+        self.assertEqual(len(gh.dispatches), 1)
+        self.assertEqual(result["review_reuse_reason"], "latest-not-success")
+
+    def test_reuse_holds_when_all_streams_busy(self) -> None:
+        # Заняты все потоки, но валидный success уже есть: reuse не тратит
+        # поток и не упирается в исчерпание.
+        gh = FakeGH(
+            native_runs=[native_run()]
+            + [self._lease_run(sid) for sid in self._stream_ids()],
+            review_runs=[self._review_with_base(self.BASE)],
+        )
+        result = merge(gh)
+        self.assertTrue(result["merged"])
+        self.assertEqual(gh.dispatches, [])
+        self.assertEqual(result["meta_review_dispatch_count"], 0)
+
+    def test_busy_streams_pick_lowest_free(self) -> None:
+        ids = self._stream_ids()
+        gh = FakeGH(
+            native_runs=[native_run()] + [self._lease_run(sid) for sid in ids[:3]]
+        )
+        merge(gh)
+        payload = gh.dispatches[0][1]["client_payload"]
+        self.assertEqual(payload["stream"], ids[3])
+        self.assertEqual(
+            payload["assumed_busy"], ",".join(str(s) for s in ids[:3])
+        )
+
+    def test_stream_exhaustion_keeps_fail_closed_without_stream_fields(self) -> None:
+        gh = FakeGH(
+            native_runs=[native_run()]
+            + [self._lease_run(sid) for sid in self._stream_ids()],
+            dispatched_reviews=[unavailable_run(id=201), unavailable_run(id=202)],
+        )
+        with self.assertRaises(mdm.ManualDevMergeError):
+            merge(gh)
+        self.assertEqual(len(gh.dispatches), 2)
+        for _path, payload in gh.dispatches:
+            self.assertNotIn("stream", payload["client_payload"])
+        self.assertEqual(gh.merge_calls, [])
+
+    def test_reuse_toctou_base_change_blocks_merge(self) -> None:
+        class BaseShiftGH(FakeGH):
+            def _current_base_sha(self) -> str:
+                self.base_reads = getattr(self, "base_reads", 0) + 1
+                if self.base_reads > 1:
+                    return "e" * 40
+                return super()._current_base_sha()
+
+        gh = BaseShiftGH(review_runs=[self._review_with_base(self.BASE)])
+        with self.assertRaises(mdm.ManualDevMergeError) as ctx:
+            merge(gh)
+        self.assertIn("base SHA изменился", str(ctx.exception))
+        self.assertEqual(gh.merge_calls, [])
+        self.assertEqual(gh.dispatches, [])
+
+
 class ToctouTest(unittest.TestCase):
     def test_head_change_after_dispatch_blocks_merge(self) -> None:
         gh = FakeGH(head_after_dispatch=NEW_HEAD_SHA)
