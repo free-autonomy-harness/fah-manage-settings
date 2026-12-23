@@ -983,6 +983,22 @@ class LifecycleTest(unittest.TestCase):
         self.assertEqual(runner.closed, [self.PR])
         self.assertEqual(runner.count("git", "merge"), 0)
 
+    def test_app_author_without_bot_suffix_is_ours(self) -> None:
+        # Live (2026-12-23): gh pr list --json author идёт через GraphQL и
+        # отдаёт App-login БЕЗ суффикса [bot] ("free-autonomy-harness-settings"),
+        # тогда как REST -- с суффиксом. Обе формы -- наши auto-PR, иначе
+        # lifecycle молча не видит ни одного PR.
+        self.advance_main(
+            [self.shell1, self.shell9],
+            {"fah-shell-1", f"fah-shell-{self.SOURCE_PR}"},
+            "channel landed",
+        )
+        bare = ac.GIT_IDENTITY_NAME.removesuffix("[bot]")
+        runner = SplitRunner(open_prs=[self.auto_pr(author=bare)])
+        reports = self.run_lifecycle(runner)
+        self.assertTrue(any("уже в main" in report for report in reports), reports)
+        self.assertEqual(runner.closed, [self.PR])
+
     def test_duplicates_close_older_and_keep_best(self) -> None:
         runner = SplitRunner(
             open_prs=[
