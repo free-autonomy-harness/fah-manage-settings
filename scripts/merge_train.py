@@ -96,8 +96,10 @@ pause и SHA, только что обработанный merger'ом. Любо
 per (channel, pr, exact head SHA, stage) в DispatchRecord (result-artifact
 merger'а), поэтому счётчик переживает тики train. Классы: meta-review
 ``unavailable``/``stale`` -- одна стадия, не больше ``HARNESS_MAX_MERGER_
-ATTEMPTS`` merger-попыток (default 2 = 1 повтор); ``reject`` -- 0 на том же
-SHA (нужен новый head); failure до review -- ``HARNESS_MAX_PRE_REVIEW_
+ATTEMPTS`` merger-попыток (default 2 = 1 повтор); ``reject`` -- merge не
+повторяется на том же SHA (нужен новый head), но merger диспатчится ровно
+один раз на (channel, pr, SHA), чтобы эмитнуть review-fix spec (без merge);
+failure до review -- ``HARNESS_MAX_PRE_REVIEW_
 RETRIES``; failure после review с ``error_class`` infra/retryable --
 ``HARNESS_MAX_MERGE_FAILURE_RETRIES``, owner/content -- 0; native rerun
 только для ``HARNESS_NATIVE_RETRYABLE_CONCLUSIONS`` (cancelled/timed_out/
@@ -2311,6 +2313,9 @@ class Decision:
     # Native rerun: workflow run из details_url check run'а.
     rerun_run_id: int = 0
     rerun_check: str = ""
+    # Merger диспатчится не для merge, а чтобы эмитнуть review-fix spec
+    # (meta-review reject): merge по-прежнему запрещён.
+    review_fix: bool = False
 
     @property
     def dispatch(self) -> bool:
@@ -2336,6 +2341,8 @@ class Decision:
             "dispatch_ref": self.dispatch_ref,
             "policy_ref": self.policy_ref,
         }
+        if self.review_fix:
+            data["review_fix"] = True
         if self.stage:
             data["retry"] = {
                 "stage": self.stage,
@@ -2475,7 +2482,9 @@ def evaluate_channel(
 
     PR-M1: повторы ограничены декларативной ``RetryPolicy``, счётчик попыток
     -- per (channel, pr, exact head SHA, stage) из DispatchRecord. Cached
-    reject и детерминированный native failure не ретраятся никогда;
+    reject не ретраится для merge, но даёт ровно один dispatch merger'а на
+    SHA для review-fix spec (дедуп -- по истории); детерминированный native
+    failure не ретраится никогда;
     ``max_unavailable_retries`` -- легаси alias общего merger-attempt cap'а.
     """
     retry = retry or RetryPolicy()
@@ -2635,23 +2644,107 @@ def evaluate_channel(
     retry_class = ""
     backoff = 0.0
     if review.kind == "reject":
-        log_retry_decision(
-            channel_id=policy.channel_id,
-            pr=policy.pr,
-            head_sha=head_sha,
-            stage=STAGE_META_REVIEW,
-            attempt=0,
-            cap=0,
-            retry_class="reject",
-            action="stop",
+        # Reject терминален для MERGE, но не для review-fix: merger --
+        # единственный эмиттер repository_dispatch ``review-fix`` в fah-core,
+        # поэтому без его прогона замечания reviewer'а не попадают в работу.
+        # Ровно один dispatch merger'а на (channel, pr, exact SHA): повторный
+        # тик того же SHA дедуплицируется историей DispatchRecord (ядро тоже
+        # дедуплицирует сигнал по head SHA), новый SHA считается с нуля.
+        # Merger остаётся fail-closed: на cached reject он не мержит, только
+        # формирует review-fix spec и завершается failure.
+        prior = [
+            record
+            for record in history.for_sha(head_sha)
+            if (not record.channel_id or record.channel_id == policy.channel_id)
+            and (not record.pr or record.pr == policy.pr)
+        ]
+        latest = max(prior, key=lambda record: record.run_id) if prior else None
+        reject_seen = any(record.review_class == "reject" for record in prior)
+        retryable_failure = (
+            latest is not None
+            and latest.conclusion == "failure"
+            and latest.error_class in ("infra", "retryable")
         )
-        return _skip(
-            policy,
-            review.reason,
-            head_sha,
-            stage=STAGE_META_REVIEW,
-            retry_class="reject",
-        )
+        if reject_seen or (prior and not retryable_failure):
+            log_retry_decision(
+                channel_id=policy.channel_id,
+                pr=policy.pr,
+                head_sha=head_sha,
+                stage=STAGE_META_REVIEW,
+                attempt=len(prior),
+                cap=0,
+                retry_class="reject",
+                action="stop",
+            )
+            return _skip(
+                policy,
+                review.reason
+                + "; merger уже диспатчился на этот SHA -- review-fix "
+                "не дублируется (повтор только на новом SHA)",
+                head_sha,
+                stage=STAGE_META_REVIEW,
+                attempt=len(prior),
+                retry_class="reject",
+            )
+        if latest is None:
+            # Свободного merger-прогона на SHA ещё не было: один dispatch
+            # для review-fix. Cap -- тот же merger-attempt cap, что и у
+            # прочих стадий (0 = не диспатчить вовсе).
+            cap = retry.max_merger_attempts
+            if cap <= 0:
+                log_retry_decision(
+                    channel_id=policy.channel_id,
+                    pr=policy.pr,
+                    head_sha=head_sha,
+                    stage=STAGE_META_REVIEW,
+                    attempt=0,
+                    cap=cap,
+                    retry_class="reject",
+                    action="stop",
+                )
+                return _skip(
+                    policy,
+                    review.reason
+                    + f"; merger-attempt cap исчерпан (0/{cap})",
+                    head_sha,
+                    stage=STAGE_META_REVIEW,
+                    attempt=0,
+                    cap=cap,
+                    retry_class="reject",
+                )
+            log_retry_decision(
+                channel_id=policy.channel_id,
+                pr=policy.pr,
+                head_sha=head_sha,
+                stage=STAGE_META_REVIEW,
+                attempt=0,
+                cap=cap,
+                retry_class="reject",
+                action="dispatch",
+            )
+            return Decision(
+                channel_id=policy.channel_id,
+                action="dispatch_merger",
+                reason=(
+                    review.reason
+                    + "; dispatch merger'а для review-fix (merge reject'ом "
+                    "запрещён, merger fail-closed)"
+                ),
+                repository=policy.repository,
+                pr=policy.pr,
+                head_sha=head_sha,
+                dispatch_ref=dispatch_ref(policy),
+                policy_ref=merger_policy_ref(policy),
+                stage=STAGE_META_REVIEW,
+                attempt=0,
+                cap=cap,
+                retry_class="reject",
+                backoff=retry.backoff_for(1),
+                review_fix=True,
+            )
+        # Прежний прогон упал retryable/infra: обычная retry-логика ниже
+        # решит, положен ли ещё один dispatch в пределах cap'а. Reject уже
+        # виденный merger'ом сюда не попадает (reject_seen выше).
     if review.kind == "pending":
         return _skip(policy, review.reason, head_sha)
     if review.kind in ("unavailable", "stale"):
@@ -4232,7 +4325,15 @@ def run_train(
     plan["unreadable"] = unreadable
     plan["decisions"] = [decision.as_dict() for decision in decisions]
     plan["ready"] = [
-        decision.channel_id for decision in decisions if decision.dispatch
+        decision.channel_id
+        for decision in decisions
+        if decision.dispatch and not decision.review_fix
+    ]
+    # Reject-канал: merger диспатчится только чтобы отправить review-fix,
+    # merge запрещён. Держим отдельно от ready, чтобы reject не выглядел
+    # «готовым к merge» и не терялся из отчёта.
+    plan["review_fix_ready"] = [
+        decision.channel_id for decision in decisions if decision.review_fix
     ]
     plan["producer_ready"] = [
         decision.channel_id
