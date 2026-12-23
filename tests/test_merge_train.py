@@ -979,6 +979,51 @@ class DispatchTest(MergeTrainTestCase):
         self.assertIn("main-only", plan["reason"])
         self.assertIn("отсутствует в policy ветки", plan["reason"])
 
+    def test_self_channel_disable_transition_checks_live_pr(self) -> None:
+        # enabled: true→false merger прощает только мёртвому live PR. Train
+        # повторяет ту же live-проверку: для живого PR dispatch не делается,
+        # для закрытого -- делается.
+        policy = channel(
+            "manage-self",
+            repository=MANAGE_REPO,
+            pr=7,
+            head_ref="feat/policy-wave",
+            allowed_paths=("manual-dev-channels.yml",),
+        )
+        self.setup_channel(policy, file_names=["manual-dev-channels.yml"])
+        other = channel("other", pr=11, head_ref="manual/other")
+        disabled_other = channel(
+            "other", pr=11, head_ref="manual/other", enabled=False
+        )
+
+        def contents(path: str) -> dict:
+            if f"ref={HEAD_SHA}" in path:
+                return contents_payload(policy_document(policy, disabled_other))
+            self.assertIn("ref=main", path)
+            return contents_payload(policy_document(policy, other))
+
+        self.reader.on_get(
+            f"/repos/{MANAGE_REPO}/contents/manual-dev-channels.yml", contents
+        )
+        manifest = self.write_manifest(policy)
+
+        self.reader.on_get(
+            f"/repos/{other.repository}/pulls/{other.pr}", {"state": "open"}
+        )
+        code, stdout, _ = self.run_cli(self.base_argv(manifest) + ["--apply"])
+        self.assertEqual(code, 0)
+        self.assertEqual(self.app.posts, [])
+        plan = json.loads(stdout)
+        self.assertIn("other", plan["reason"])
+        self.assertIn("ещё открыт", plan["reason"])
+
+        self.reader.on_get(
+            f"/repos/{other.repository}/pulls/{other.pr}", {"state": "closed"}
+        )
+        code, _, stderr = self.run_cli(self.base_argv(manifest) + ["--apply"])
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual(len(self.app.posts), 1)
+
     def test_self_channel_policy_unreadable_cancels_post(self) -> None:
         policy = channel(
             "manage-self",

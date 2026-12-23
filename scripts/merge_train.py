@@ -933,30 +933,31 @@ def _policy_document(
     return doc["channels"]
 
 
-_POLICY_COMPARED_FIELDS = (
-    "enabled",
-    "repository",
-    "base_ref",
-    "head_ref",
-    "pr",
-    "native_checks",
-    "issue",
-    "issue_repo",
-    "allowed_paths",
-)
+# Единственный источник истины -- merger: локальная копия списка полей молча
+# разошлась бы с его сверкой при добавлении поля.
+_POLICY_COMPARED_FIELDS = mdm._POLICY_COMPARED_FIELDS
 
 
 def _policy_document_divergence(
-    main_document: Mapping[str, Any], branch_document: Mapping[str, Any]
+    gh_read: Any,
+    main_document: Mapping[str, Any],
+    branch_document: Mapping[str, Any],
 ) -> list[str]:
     """Расхождения policy-ветки с main, которые merger отклонит (TOCTOU).
 
     Merger читает policy self-канала с exact SHA ветки и требует, чтобы
     КАЖДАЯ main-запись существовала в ветке без изменений: пропавший канал
     или другое значение поля -- отказ «расходится с main». Единственное
-    исключение merger'а -- ``enabled: true→false`` для мёртвого PR; здесь оно
-    не проверяется по live PR (это решает сам merger), но и не блокируется:
-    pre-check в train нужен только чтобы не жечь заведомо красный run.
+    исключение merger'а -- ``enabled: true→false`` для канала с мёртвым live
+    PR; train повторяет и эту проверку через тот же ``_dead_pr_problem``
+    (кэш на канал за вызов), иначе диспатчил бы заведомо красный run.
+
+    Сверяются только main-записи. Каналы, существующие лишь в ветке
+    (extra), merger разрешает условно: policy_ref обязан указывать ровно на
+    head мерджащегося PR, и PR обязан менять policy-файл
+    (``_extra_new_channel_problems``). Train уже гарантирует пин
+    (``policy_ref`` = head_ref, читается по exact SHA), а проверку файлов PR
+    оставляет merger'у -- дублировать её здесь незачем.
 
     Ветка -- снимок main на момент создания policy-PR: пока main движется,
     снимок устаревает, и dispatch гарантированно завершится отказом. Поэтому
@@ -964,6 +965,7 @@ def _policy_document_divergence(
     head начнёт заново.
     """
     problems: list[str] = []
+    dead_pr_cache: dict[tuple[str, int], str | None] = {}
     for channel_id, main_entry in main_document.items():
         branch_entry = branch_document.get(channel_id)
         if branch_entry is None:
@@ -984,8 +986,15 @@ def _policy_document_divergence(
         if not diffs:
             continue
         if mdm._is_disable_transition(main_policy, branch_policy):
-            # Отключение канала: merger сам сверит, что live PR мёртв.
-            continue
+            # То же исключение, что у merger'а: отключить можно только канал
+            # с мёртвым live PR. Живой PR остаётся расхождением.
+            key = (main_policy.repository, main_policy.pr)
+            if key not in dead_pr_cache:
+                dead_pr_cache[key] = mdm._dead_pr_problem(gh_read, main_policy)
+            dead_problem = dead_pr_cache[key]
+            if dead_problem is None:
+                continue
+            diffs = diffs + [dead_problem]
         problems.append(f"{channel_id}: " + "; ".join(diffs))
     return problems
 
@@ -1054,7 +1063,9 @@ def self_channel_policy_drift(
                 "self-channel policy drift: merger читал бы policy, отличную "
                 "от main-записи -- dispatch отменён: " + "; ".join(problems)
             )
-    divergence = _policy_document_divergence(main_document, branch_document)
+    divergence = _policy_document_divergence(
+        gh_read, main_document, branch_document
+    )
     if divergence:
         shown = "; ".join(divergence[:10])
         if len(divergence) > 10:
@@ -4438,7 +4449,7 @@ def plan_policy_pr_bootstrap(
             )
             continue
         divergence = _policy_document_divergence(
-            main_document, branch_document
+            gh_read, main_document, branch_document
         )
         if divergence:
             # Ветка -- снимок main на момент создания PR. Merger сверяет
