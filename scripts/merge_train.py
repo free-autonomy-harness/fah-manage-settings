@@ -49,6 +49,11 @@ pause и SHA, только что обработанный merger'ом. Любо
   коалесцирует schedule); только будит цикл, SHA не исключает; default =
   apply;
 * ``schedule`` */15 -- fallback-watchdog; workflow явно передаёт --apply;
+* ``repository_dispatch`` ``producer-complete`` -- trusted producer
+  (verify-pr/external) завершился; default = apply ТОЛЬКО для валидированного
+  payload'а (``repository``/``pr``/``head_sha``), неизвестный event_type или
+  битый payload = dry_run (fail-closed). Payload advisory: решения train
+  заново выводит из API-чтений под обычными гейтами, а не из него;
 * ``workflow_dispatch`` -- ручной запуск; default = dry-run, реальный
   dispatch только при явном ``dry_run=false``. Разрешён только с default
   branch (``refs/heads/main``): dispatch с ветки исполнял бы её код с
@@ -86,10 +91,11 @@ pause и SHA, только что обработанный merger'ом. Любо
     отказывается до dispatch'а;
 11. непосредственно перед POST PR перечитывается: head SHA обязан совпасть с
     решением; для self-канала policy-запись ветки на exact head SHA сверяется
-    с frozen main-записью по всем полям, а channel_id обязан уже существовать
-    в main -- merger всегда диспатчится из main, поэтому новый self-канал
-    (есть только в ветке) пропускается до trusted-merger policy_ref-механизма
-    (fah-manage-settings#86); расхождение -> skip.
+    с live main-записью по всем полям (расхождение -> skip). Новая
+    self-запись, которой в main ещё нет, допускается только bootstrap-путём:
+    merger получает ветку как данные policy_ref и сам валидирует строгую
+    форму записи, native checks, meta-review и exact SHA до мутаций
+    (fah-manage-settings#86).
 
 Повторы (T133(3) PR-M1) ограничены декларативной политикой: cap'ы из
 ``fah.config.yml`` ``merge.retry`` / repository variables и счётчик попыток
@@ -121,6 +127,18 @@ approve на exact head, запись отсутствует в live main и о�
 сюда не относится), train в apply-фазе сам диспатчит его (manual-channel,
 лимит ``AUTO_REVIEW_DISPATCH_LIMIT`` за цикл) — оператор для этого не
 нужен; proposal канала появится следующим циклом при approve.
+
+Bootstrap policy-PR (``HARNESS_POLICY_PR_BOOTSTRAP=1``, default off):
+auto-channel открывает policy-PR, но self-канал живёт только в ветке, а
+main-манифест его не содержит -- обычная оценка каналов не строит для него
+Decision, и цепочка meta-review/merger не стартует. Train (единственный,
+у кого APP_TOKEN умеет actions: write) находит открытые policy-PR строгой
+формы (ветка ``auto/channel/*``, автор -- settings bot, точный title),
+читает policy из ветки на exact head и доставляет merger'у РОВНО ОДИН
+workflow_dispatch на (policy-PR, head SHA) с ``policy_ref``=ветка. Все
+merge-гейты остаются в merger'е: train ничего не мержит и статусов не
+пишет. Дедуп -- DispatchRecord/run-name exact SHA, active run канала и
+занятая lane; новый head начинает заново.
 
 Никаких direct merge/force/самодельных check-run'ов: мутирующие операции --
 ``POST .../manual-dev-merge.yml/dispatches``, ``POST <repo>/actions/workflows/
@@ -214,6 +232,11 @@ TRAIN_WORKFLOW_FILE = "merge-train.yml"
 TRAIN_WORKFLOW_NAME = "manage / merge-train"
 POLICY_FILE = "manual-dev-channels.yml"
 RESULT_ARTIFACT = "manual-dev-merge-result"
+# repository_dispatch event_type, которым trusted producer сигнализирует о
+# завершении своего прогона (wake train'а). Payload -- только advisory
+# координаты: train валидирует форму и включает apply, но решения о dispatch
+# заново выводит из API-чтений под обычными гейтами.
+PRODUCER_COMPLETE_ACTION = "producer-complete"
 
 # Commit-status contexts, которые ставит trusted producer, а не native CI.
 # Только они участвуют в producer-гейте; native check runs (test/verify/...)
@@ -856,9 +879,26 @@ def _policy_entry(
     SHA (не подвижный head_ref), для main -- сам main. Документ -- только
     данные: YAML парсится strict-валидатором канала и никогда не исполняется.
     """
+    entry = _policy_document(gh_read, policy.repository, ref).get(
+        policy.channel_id
+    )
+    if entry is None:
+        return None
+    return mdm._validate_channel(policy.channel_id, entry)
+
+
+def _policy_document(
+    gh_read: Any, repository: str, ref: str
+) -> dict[str, Any]:
+    """Сырое ``channels`` mapping policy-документа на ``ref``.
+
+    Общий read-only слой для self-каналов: ``ref`` -- exact commit SHA или
+    ветка, содержимое -- только данные (YAML), никогда не исполняется.
+    Ошибки чтения/декодирования пробрасываются как MergeTrainError.
+    """
     quoted = urllib.parse.quote(ref, safe="")
     data = gh_read.get(
-        f"/repos/{policy.repository}/contents/{POLICY_FILE}?ref={quoted}"
+        f"/repos/{repository}/contents/{POLICY_FILE}?ref={quoted}"
     )
     if not isinstance(data, dict):
         raise MergeTrainError("GitHub вернул неожиданный payload contents")
@@ -882,10 +922,7 @@ def _policy_entry(
         raise MergeTrainError(f"policy не YAML: {exc}") from exc
     if not isinstance(doc, dict) or not isinstance(doc.get("channels"), dict):
         raise MergeTrainError("policy не содержит channels mapping")
-    entry = doc["channels"].get(policy.channel_id)
-    if entry is None:
-        return None
-    return mdm._validate_channel(policy.channel_id, entry)
+    return doc["channels"]
 
 
 _POLICY_COMPARED_FIELDS = (
@@ -1067,6 +1104,19 @@ class EventContext:
     run_id: int = 0
     status: str = ""
     conclusion: str = ""
+    # repository_dispatch: event_type и (только для валидного
+    # producer-complete) advisory координаты завершившегося producer'а.
+    dispatch_action: str = ""
+    producer: dict[str, Any] | None = None
+
+    @property
+    def producer_complete(self) -> bool:
+        """Валидированный repository_dispatch producer-complete."""
+        return (
+            self.name == "repository_dispatch"
+            and self.dispatch_action == PRODUCER_COMPLETE_ACTION
+            and self.producer is not None
+        )
 
     @property
     def is_merger_workflow(self) -> bool:
@@ -1097,13 +1147,61 @@ class EventContext:
         return not (self.is_merger_workflow or self.is_ci_workflow)
 
     def as_dict(self) -> dict[str, Any]:
-        return {
+        data: dict[str, Any] = {
             "name": self.name,
             "workflow": self.workflow_name or self.workflow_path,
             "run_id": self.run_id,
             "status": self.status,
             "conclusion": self.conclusion,
         }
+        if self.dispatch_action:
+            data["action"] = self.dispatch_action
+        if self.producer is not None:
+            data["producer"] = dict(self.producer)
+        return data
+
+
+def producer_complete_payload(raw: Any) -> dict[str, Any] | None:
+    """Строгая форма ``client_payload`` producer-complete; None = невалиден.
+
+    Payload -- advisory координаты для лога/трассировки: train НЕ принимает
+    по нему решений, все dispatch'и заново выводятся из API-чтений под
+    обычными гейтами. Валидация нужна только затем, чтобы произвольный или
+    битый ``repository_dispatch`` не включал apply-режим: неизвестные
+    поля игнорируются, обязательные -- строго проверяются, а неверно
+    типизированные опциональные отклоняют payload целиком (fail-closed).
+    """
+    if not isinstance(raw, dict):
+        return None
+    repository = raw.get("repository")
+    pr = raw.get("pr")
+    head_sha = raw.get("head_sha")
+    if not isinstance(repository, str) or not mdm.REPO_RE.fullmatch(repository):
+        return None
+    if isinstance(pr, bool) or not isinstance(pr, int) or pr <= 0:
+        return None
+    if not isinstance(head_sha, str) or not mdm.SHA_RE.fullmatch(head_sha):
+        return None
+    producer: dict[str, Any] = {
+        "repository": repository,
+        "pr": pr,
+        "head_sha": head_sha,
+    }
+    workflow = raw.get("workflow")
+    if workflow is not None:
+        if (
+            not isinstance(workflow, str)
+            or not workflow.strip()
+            or len(workflow) > 200
+        ):
+            return None
+        producer["workflow"] = workflow.strip()
+    run_id = raw.get("run_id")
+    if run_id is not None:
+        if isinstance(run_id, bool) or not isinstance(run_id, int) or run_id <= 0:
+            return None
+        producer["run_id"] = run_id
+    return producer
 
 
 def read_event(name: str, path: str | None) -> EventContext:
@@ -1118,6 +1216,17 @@ def read_event(name: str, path: str | None) -> EventContext:
         raise MergeTrainError(f"не читается event payload {path}: {exc}") from exc
     if not isinstance(payload, dict):
         return EventContext(name=name)
+    if name == "repository_dispatch":
+        # event_type приходит в ``action``, координаты -- в client_payload.
+        # Валидируется только producer-complete; всё остальное -- dry_run.
+        action = payload.get("action")
+        action_text = action if isinstance(action, str) else ""
+        producer = None
+        if action_text == PRODUCER_COMPLETE_ACTION:
+            producer = producer_complete_payload(payload.get("client_payload"))
+        return EventContext(
+            name=name, dispatch_action=action_text, producer=producer
+        )
     run = payload.get("workflow_run")
     if not isinstance(run, dict):
         return EventContext(name=name)
@@ -1133,16 +1242,31 @@ def read_event(name: str, path: str | None) -> EventContext:
 
 
 def resolve_mode(
-    *, event_name: str, dry_run: bool, apply: bool
+    *,
+    event_name: str,
+    dry_run: bool,
+    apply: bool,
+    producer_complete: bool = False,
 ) -> str:
-    """Явные флаги сильнее default'а; event-driven default = apply."""
+    """Явные флаги сильнее default'а; event-driven default = apply.
+
+    Apply-default получают только события, которые действительно несут
+    завершение работы: ``workflow_run`` и ВАЛИДИРОВАННЫЙ
+    ``repository_dispatch`` producer-complete. Неизвестный event_type или
+    битый payload остаётся dry_run: произвольный dispatch не повод
+    что-то запускать.
+    """
     if dry_run and apply:
         raise MergeTrainError("--dry-run и --apply взаимоисключающие")
     if apply:
         return "apply"
     if dry_run:
         return "dry_run"
-    return "apply" if event_name == "workflow_run" else "dry_run"
+    if event_name == "workflow_run":
+        return "apply"
+    if event_name == "repository_dispatch" and producer_complete:
+        return "apply"
+    return "dry_run"
 
 
 def enforce_dispatch_ref(event_name: str, ref: str) -> None:
@@ -1264,6 +1388,28 @@ def parse_run_channel(run: dict[str, Any]) -> str | None:
         channel_id = tokens[2]
         if channel_id:
             return channel_id
+    return None
+
+
+def parse_run_sha(run: dict[str, Any]) -> str | None:
+    """expected_head_sha из run-name ``manual-dev-merge <lane> <channel> <sha>``.
+
+    Четвёртый токен -- exact head SHA PR, для которого merger запущен. Нужен
+    bootstrap-дедупу policy-PR: run-name виден в runs API и для active, и для
+    completed run'ов, у которых result-artifact уже недоступен.
+    """
+    for key in ("display_title", "name"):
+        title = str(run.get(key) or "").strip()
+        if not title:
+            continue
+        tokens = title.split()
+        if len(tokens) < 4 or tokens[0] != MERGER_RUN_NAME_PREFIX:
+            continue
+        if not mdm.REPO_RE.fullmatch(tokens[1]):
+            continue
+        sha = tokens[3]
+        if mdm.SHA_RE.fullmatch(sha):
+            return sha
     return None
 
 
@@ -3654,6 +3800,355 @@ def plan_auto_channels(
     return plan
 
 
+# ------------------------------------------------------- policy-PR bootstrap
+# Корень второго порядка: новый PR не имеет канала в main, значит train не
+# строит для него Decision, meta-review не диспатчится, merger не
+# диспатчится. auto-channel открывает policy-PR, но его self-канал
+# существует только в ветке, а у auto-channel App-токена нет actions: write.
+# Train -- единственный компонент, который и видит открытые policy-PR, и
+# имеет APP_TOKEN с actions: write. Поэтому он доставляет ОДИН
+# merger-dispatch на (policy-PR, exact head) через уже существующий trusted
+# путь policy_ref: merger сам валидирует branch-запись, native checks,
+# meta-review и exact SHA. Train ничего не мержит и не создаёт статусов.
+#
+# Флаг -- декларативная ёмкость (repository variable), default off: как и
+# авто-каналы, это новая мутирующая возможность, которую включает владелец.
+POLICY_PR_BOOTSTRAP_ENV = "HARNESS_POLICY_PR_BOOTSTRAP"
+POLICY_PR_BOOTSTRAP_TRUE = frozenset({"1", "true", "yes", "on"})
+POLICY_PR_BRANCH_PREFIX = "auto/channel/"
+# Автор policy-PR -- App ``free-autonomy-harness-settings`` (тот же bot,
+# которым train диспатчит merger). Чужой автор -- не наш PR.
+POLICY_PR_AUTHOR = MERGER_BOT_ACTOR
+# Точный title, который генерирует auto-channel proposal:
+# ``[auto-channel] <channel_id>: policy для <owner/repo>#<pr>``.
+POLICY_PR_TITLE_RE = re.compile(
+    re.escape(AUTO_CHANNEL_MARKER)
+    + r" (?P<channel_id>[A-Za-z0-9._-]+): policy для "
+    r"(?P<repository>[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)#(?P<pr>[0-9]+)$"
+)
+
+
+def policy_pr_bootstrap_flag(
+    env: Mapping[str, str] | None = None,
+) -> tuple[bool, str]:
+    """(включено?, причина) для ``HARNESS_POLICY_PR_BOOTSTRAP``; default off.
+
+    Только явное ``1/true/yes/on`` включает; пусто -- тихий off (прежнее
+    поведение), мусор -- off + warning, чтобы ошибка конфигурации была видна.
+    """
+    source = os.environ if env is None else env
+    raw = str(source.get(POLICY_PR_BOOTSTRAP_ENV) or "").strip()
+    if not raw:
+        return (
+            False,
+            f"{POLICY_PR_BOOTSTRAP_ENV} не задан -- policy-PR bootstrap выключен",
+        )
+    if raw.lower() in POLICY_PR_BOOTSTRAP_TRUE:
+        return True, f"{POLICY_PR_BOOTSTRAP_ENV}={raw}"
+    print(
+        f"merge_train: WARNING {POLICY_PR_BOOTSTRAP_ENV}={raw!r} некорректен "
+        "(нужно 1/true/yes/on) -- policy-PR bootstrap выключен",
+        file=sys.stderr,
+    )
+    return (
+        False,
+        f"{POLICY_PR_BOOTSTRAP_ENV}={raw!r} некорректен -- выключен",
+    )
+
+
+@dataclass(frozen=True)
+class PolicyPrCandidate:
+    """auto-channel policy-PR с валидным self-каналом в ветке (данные)."""
+
+    pr: int
+    head_ref: str
+    head_sha: str
+    channel_id: str
+    policy: mdm.ChannelPolicy
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "pr": self.pr,
+            "head_ref": self.head_ref,
+            "head_sha": self.head_sha,
+            "channel_id": self.channel_id,
+        }
+
+
+def policy_pr_shape_problem(pull: Mapping[str, Any]) -> str:
+    """Почему открытый pull -- НЕ auto-channel policy-PR ("" = это он)."""
+    number = pull.get("number")
+    if isinstance(number, bool) or not isinstance(number, int) or number <= 0:
+        return "номер PR некорректен"
+    head = pull.get("head") if isinstance(pull.get("head"), dict) else {}
+    head_repo = head.get("repo") if isinstance(head.get("repo"), dict) else {}
+    full_name = str((head_repo or {}).get("full_name") or "")
+    if full_name.casefold() != MANAGE_REPO.casefold():
+        return f"head repo {full_name or 'missing'!r} != {MANAGE_REPO}"
+    branch = str(head.get("ref") or "")
+    if not branch.startswith(POLICY_PR_BRANCH_PREFIX):
+        return f"ветка {branch!r} не {POLICY_PR_BRANCH_PREFIX}*"
+    user = pull.get("user") if isinstance(pull.get("user"), dict) else {}
+    author = str((user or {}).get("login") or "")
+    if author != POLICY_PR_AUTHOR:
+        return f"автор {author or 'missing'!r} != {POLICY_PR_AUTHOR}"
+    title = str(pull.get("title") or "")
+    if POLICY_PR_TITLE_RE.match(title) is None:
+        return (
+            "title не в точном формате "
+            f"{AUTO_CHANNEL_MARKER} <channel>: policy для <owner/repo>#<pr>"
+        )
+    if pull.get("draft"):
+        return "draft"
+    return ""
+
+
+def self_channel_problems(
+    policy: mdm.ChannelPolicy, *, pr: int, head_ref: str
+) -> list[str]:
+    """Расхождения self-канала policy-PR со строгой формой (пусто = валиден).
+
+    Форма -- ровно то, что генерирует ``channel_gen self``: self-repository,
+    номер policy-PR, base main, head_ref ветки, enabled, native checks
+    репозитория (test) и два policy-файла в allowed_paths.
+    """
+    problems: list[str] = []
+    if policy.repository.casefold() != MANAGE_REPO.casefold():
+        problems.append(f"repository={policy.repository!r}")
+    if policy.pr != pr:
+        problems.append(f"pr={policy.pr}")
+    if policy.base_ref != DEFAULT_BRANCH:
+        problems.append(f"base_ref={policy.base_ref!r}")
+    if policy.head_ref != head_ref:
+        problems.append(f"head_ref={policy.head_ref!r}")
+    if not policy.enabled:
+        problems.append("enabled=false")
+    native = cg.NATIVE_CHECKS.get(MANAGE_REPO, ())
+    if tuple(policy.native_checks) != native:
+        problems.append(f"native_checks={list(policy.native_checks)!r}")
+    if (
+        policy.allowed_paths is None
+        or tuple(policy.allowed_paths) != cg.POLICY_PR_PATHS
+    ):
+        problems.append(f"allowed_paths={policy.allowed_paths!r}")
+    return problems
+
+
+def policy_pr_self_channel(
+    gh_read: Any, pull: Mapping[str, Any]
+) -> tuple[mdm.ChannelPolicy | None, str]:
+    """Единственный валидный self-канал policy-PR из ветки на exact head.
+
+    ``(None, reason)`` -- канал отсутствует/дублируется/невалиден: dispatch по
+    догадке запрещён (lifecycle #217 обновит ветку своим прогоном).
+    """
+    number = pull.get("number")
+    if isinstance(number, bool) or not isinstance(number, int) or number <= 0:
+        return None, "номер PR некорректен"
+    head = pull.get("head") if isinstance(pull.get("head"), dict) else {}
+    branch = str(head.get("ref") or "")
+    sha = str(head.get("sha") or "")
+    if not mdm.SHA_RE.fullmatch(sha):
+        return None, "head SHA не exact 40-hex"
+    try:
+        document = _policy_document(gh_read, MANAGE_REPO, sha)
+    except (GitHubError, MergeTrainError) as exc:
+        return None, f"policy ветки не читается: {exc}"
+    matches: list[mdm.ChannelPolicy] = []
+    for channel_id, entry in document.items():
+        if not isinstance(entry, dict):
+            return None, f"policy ветки: запись {channel_id!r} не mapping"
+        try:
+            policy = mdm._validate_channel(str(channel_id), entry)
+        except mdm.ManualDevMergeError as exc:
+            return None, f"policy ветки: запись {channel_id!r} невалидна: {exc}"
+        if (
+            policy.repository.casefold() == MANAGE_REPO.casefold()
+            and policy.pr == number
+        ):
+            matches.append(policy)
+    if not matches:
+        return None, "self-канал отсутствует в policy ветки"
+    if len(matches) > 1:
+        return None, f"self-канал дублируется: {len(matches)} записей"
+    problems = self_channel_problems(matches[0], pr=number, head_ref=branch)
+    if problems:
+        return None, "self-канал невалиден: " + "; ".join(problems)
+    return matches[0], ""
+
+
+def policy_pr_entry(document: Mapping[str, Any], pr: int) -> str | None:
+    """channel_id self-записи этого PR в policy-документе; None = записи нет.
+
+    Сопоставление по repository+pr, а не по id: self-канал мог быть добавлен
+    в main под другим id, и тогда вести его должен обычный путь train'а.
+    """
+    for channel_id, entry in document.items():
+        if not isinstance(entry, dict):
+            continue
+        if (
+            str(entry.get("repository") or "").casefold()
+            == MANAGE_REPO.casefold()
+            and entry.get("pr") == pr
+        ):
+            return str(channel_id)
+    return None
+
+
+def policy_pr_block_reason(
+    candidate: PolicyPrCandidate,
+    *,
+    history: RunHistory,
+    runs: list[dict[str, Any]],
+) -> str:
+    """Идемпотентность: merger уже запускался/идёт на этот exact SHA?
+
+    Персистентный след -- DispatchRecord из result-artifact'ов merger'ов
+    (RunHistory каждый тик строится заново из runs истории). Run-name SHA
+    закрывает окно, когда run завершился, а artifact ещё не прочитан/истёк;
+    active run по channel_id -- гонку двух train-прогонов. Новый head SHA
+    начинается с чистого листа.
+    """
+    sha = candidate.head_sha
+    for run in runs:
+        run_id = _run_int_id(run)
+        if parse_run_sha(run) == sha:
+            return (
+                f"merger run {run_id} уже существует для {sha[:12]} "
+                f"(status={run.get('status') or 'missing'})"
+            )
+        if (
+            str(run.get("status") or "") in ACTIVE_STATUSES
+            and parse_run_channel(run) == candidate.channel_id
+        ):
+            return (
+                f"merger run {run_id} уже active для канала "
+                f"{candidate.channel_id}"
+            )
+    for record in history.for_sha(sha):
+        if record.channel_id and record.channel_id != candidate.channel_id:
+            continue
+        return (
+            f"DispatchRecord: run {record.run_id} уже был на {sha[:12]} "
+            f"(conclusion={record.conclusion or 'missing'})"
+        )
+    return ""
+
+
+@dataclass(frozen=True)
+class BootstrapPlan:
+    """Read-only план bootstrap'а + выбранный decision (не в JSON плана)."""
+
+    plan: dict[str, Any]
+    decision: Decision | None = None
+    policy: mdm.ChannelPolicy | None = None
+
+
+def plan_policy_pr_bootstrap(
+    gh_read: Any,
+    *,
+    history: RunHistory,
+    runs: list[dict[str, Any]],
+    lane_remaining: int,
+    env: Mapping[str, str] | None = None,
+) -> BootstrapPlan:
+    """Один готовый к dispatch policy-PR (read-only, ничего не мутирует).
+
+    Не больше одного кандидата за тик: merger-очередь полосы последовательная,
+    второй dispatch того же момента только встал бы в очередь. Порядок --
+    номер PR по возрастанию (сначала старейший). Любая ошибка чтения --
+    skip с причиной, а не догадка и не падение train'а.
+    """
+    enabled, reason = policy_pr_bootstrap_flag(env)
+    plan: dict[str, Any] = {
+        "enabled": enabled,
+        "reason": reason,
+        "open_policy_prs": [],
+        "skipped": [],
+        "selected": None,
+        "dispatched": None,
+    }
+    if not enabled:
+        return BootstrapPlan(plan)
+    try:
+        pulls = cg.list_open_pulls(cg.ApiCache(gh_read), MANAGE_REPO)
+    except (GitHubError, cg.ChannelGenError) as exc:
+        plan["reason"] = f"открытые PR не читаются: {exc}"
+        return BootstrapPlan(plan)
+    policy_prs = [
+        pull
+        for pull in pulls
+        if isinstance(pull, dict) and not policy_pr_shape_problem(pull)
+    ]
+    plan["open_policy_prs"] = sorted(
+        int(pull["number"]) for pull in policy_prs
+    )
+    if lane_remaining <= 0:
+        plan["reason"] = (
+            f"lane {MANAGE_REPO} занята merger-очередью -- bootstrap ждёт"
+        )
+        return BootstrapPlan(plan)
+    main_document: dict[str, Any] = {}
+    if policy_prs:
+        try:
+            main_document = _policy_document(
+                gh_read, MANAGE_REPO, DEFAULT_BRANCH
+            )
+        except (GitHubError, MergeTrainError) as exc:
+            plan["reason"] = f"policy main не читается: {exc}"
+            return BootstrapPlan(plan)
+    for pull in sorted(policy_prs, key=lambda item: int(item["number"])):
+        number = int(pull["number"])
+        policy, problem = policy_pr_self_channel(gh_read, pull)
+        if policy is None:
+            plan["skipped"].append({"pr": number, "reason": problem})
+            continue
+        if policy_pr_entry(main_document, number) is not None:
+            # Канал уже в main: его ведёт обычная оценка каналов (со всеми
+            # retry/cached-reject правилами). Bootstrap -- только для
+            # branch-only self-канала, иначе он обходил бы их.
+            plan["skipped"].append(
+                {
+                    "pr": number,
+                    "reason": "канал уже есть в policy main -- обычный путь",
+                }
+            )
+            continue
+        head = pull.get("head") if isinstance(pull.get("head"), dict) else {}
+        candidate = PolicyPrCandidate(
+            pr=number,
+            head_ref=str(head.get("ref") or ""),
+            head_sha=str(head.get("sha") or ""),
+            channel_id=policy.channel_id,
+            policy=policy,
+        )
+        block = policy_pr_block_reason(candidate, history=history, runs=runs)
+        if block:
+            plan["skipped"].append({"pr": number, "reason": block})
+            continue
+        decision = Decision(
+            channel_id=candidate.channel_id,
+            action="dispatch_merger",
+            reason=(
+                "policy-PR bootstrap: self-канал есть только в ветке, "
+                "main-манифест его не содержит"
+            ),
+            repository=MANAGE_REPO,
+            pr=candidate.pr,
+            head_sha=candidate.head_sha,
+            dispatch_ref=DEFAULT_BRANCH,
+            policy_ref=candidate.head_ref,
+        )
+        plan["selected"] = candidate.as_dict()
+        return BootstrapPlan(plan, decision, policy)
+    plan["reason"] = (
+        "нет policy-PR, готового к bootstrap"
+        if not plan["skipped"]
+        else "все открытые policy-PR пропущены (см. skipped)"
+    )
+    return BootstrapPlan(plan)
+
+
 # ------------------------------------------------------------------ actions
 def dispatch_merger(
     gh: Any,
@@ -4105,10 +4600,21 @@ def run_train(
             file=sys.stderr,
         )
 
+    # Bootstrap policy-PR: self-канал существует только в ветке, поэтому
+    # обычная оценка каналов из main-манифеста его не видит. План read-only;
+    # сам dispatch -- в фазе действий (и только в apply).
+    bootstrap = plan_policy_pr_bootstrap(
+        gh_read,
+        history=history,
+        runs=runs,
+        lane_remaining=occupancy.remaining(MANAGE_REPO, lane_concurrency),
+    )
+    plan["bootstrap"] = bootstrap.plan
+
     channel_ids = sorted(channels)
     if args.limit > 0:
         channel_ids = channel_ids[: args.limit]
-    if not channel_ids:
+    if not channel_ids and bootstrap.decision is None:
         emit()
         return 0
     # Ёмкость цикла по lane = лимит полосы минус уже active runs в ней. Лимит
@@ -4127,7 +4633,7 @@ def run_train(
         lane for lane, capacity in lane_capacity.items() if capacity > 0
     }
     plan["free_lanes"] = sorted(free_lanes)
-    if not free_lanes:
+    if not free_lanes and bootstrap.decision is None:
         if occupancy.truncated:
             run_ids = ", ".join(str(run_id) for run_id in occupancy.run_ids) or "?"
             plan["reason"] = (
@@ -4317,6 +4823,7 @@ def run_train(
         remaining = deadline - clock()
         if (
             selected
+            or bootstrap.decision is not None
             or mode != "apply"
             or not pending
             or remaining <= 0
@@ -4380,7 +4887,11 @@ def run_train(
     meta_review_entries = (
         (plan.get("auto_channels") or {}).get("meta_review_dispatches") or []
     )
-    if mode != "apply" or (not selected and not meta_review_entries):
+    if mode != "apply" or (
+        not selected
+        and not meta_review_entries
+        and bootstrap.decision is None
+    ):
         emit()
         return 0
 
@@ -4431,6 +4942,60 @@ def run_train(
                     clock=clock,
                 )
         results.append({"channel_id": chosen.channel_id, **dispatched})
+    # Bootstrap policy-PR: доставляем merger'у ветку policy_ref, но только
+    # если в этом тике ещё нет merger-dispatch в ту же полосу (очередь
+    # последовательная) и не включён wait-режим с уже сделанным dispatch'ем
+    # (он допускает ровно один dispatch за прогон).
+    if bootstrap.decision is not None and bootstrap.policy is not None:
+        manage_lane_used = any(
+            chosen.action == "dispatch_merger"
+            and channels[chosen.channel_id].repository.casefold()
+            == MANAGE_REPO.casefold()
+            for chosen in selected
+        )
+        if manage_lane_used or (wait_after_dispatch and results):
+            plan["bootstrap"]["dispatched"] = {
+                "dispatched": False,
+                "busy": True,
+                "reason": "в этом тике уже есть merger-dispatch",
+            }
+        else:
+            recheck = pre_dispatch_recheck(
+                gh_read, bootstrap.policy, bootstrap.decision
+            )
+            if recheck:
+                plan["bootstrap"]["dispatched"] = {
+                    "dispatched": False,
+                    "cancelled": True,
+                    "reason": recheck,
+                }
+            else:
+                dispatched = dispatch_merger(
+                    gh,
+                    gh_read,
+                    args.repo,
+                    bootstrap.decision,
+                    lane_limit=lane_concurrency,
+                )
+                previous_run_ids = set(dispatched.pop("previous_run_ids", []))
+                if dispatched.get("dispatched") and wait_after_dispatch:
+                    waited = wait_for_merger_run(
+                        gh_read,
+                        args.repo,
+                        previous_run_ids=previous_run_ids,
+                        timeout=args.wait_timeout,
+                        poll=args.poll_interval,
+                        sleep=sleep,
+                        clock=clock,
+                    )
+                plan["bootstrap"]["dispatched"] = dispatched
+                results.append(
+                    {
+                        "channel_id": bootstrap.decision.channel_id,
+                        "kind": "merger",
+                        **dispatched,
+                    }
+                )
     # PR без канала и без meta-review: запуск review -- работа харнеса,
     # а не оператора. Сбой dispatch'а -- failed (exit != 0), как у merger'ов.
     for entry in meta_review_entries:
@@ -4549,6 +5114,7 @@ def main(
             event_name=event.name,
             dry_run=args.dry_run,
             apply=args.apply,
+            producer_complete=event.producer_complete,
         )
     except MergeTrainError as exc:
         print(f"merge_train: {exc}", file=sys.stderr)

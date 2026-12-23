@@ -17,6 +17,11 @@ name: manage / merge-train
 #   * workflow_run completed от `ci` -- частый heartbeat: GitHub коалесцирует
 #     schedule, а каждый завершившийся ci-run (PR/push) будит train. Событие
 #     ничего не диспатчит само: цикл заново оценивает каналы по обычным гейтам;
+#   * repository_dispatch producer-complete -- trusted producer
+#     (verify-pr/external) закончил и будит train. Payload валидируется в
+#     scripts/merge_train.py: валидный producer-complete = apply,
+#     неизвестный event_type/битый payload = dry_run (fail-closed). Поля
+#     события в run: не интерполируются -- скрипт читает GITHUB_EVENT_PATH;
 #   * schedule */15 -- fallback-watchdog, если событие потерялось;
 #   * workflow_dispatch -- ручной запуск: dry_run=true по умолчанию, реальный
 #     dispatch только при явном dry_run=false.
@@ -37,6 +42,11 @@ on:
   workflow_run:
     workflows: ["manage / manual-dev-merge", "ci"]
     types: [completed]
+  # T133(3) PR-W1: producer завершился. Режим решает merge_train.py по
+  # валидированному payload'у, а не имя события: без валидного
+  # producer-complete этот триггер остаётся dry_run.
+  repository_dispatch:
+    types: [producer-complete]
   workflow_dispatch:
     inputs:
       dry_run:
@@ -196,6 +206,11 @@ jobs:
           # (прежнее поведение); 1/true/yes/on -> train предлагает policy-драфты
           # для готовых PR без канала, PR открывает auto-channel.yml.
           HARNESS_AUTO_CHANNELS: ${{ vars.HARNESS_AUTO_CHANNELS }}
+          # Bootstrap policy-PR: self-канал auto-channel'а существует только
+          # в ветке, поэтому train (APP_TOKEN с actions: write) сам доставляет
+          # merger-dispatch на (policy-PR, exact head) через policy_ref.
+          # Пусто/мусор -> off; 1/true/yes/on -> включено.
+          HARNESS_POLICY_PR_BOOTSTRAP: ${{ vars.HARNESS_POLICY_PR_BOOTSTRAP }}
           APP_SLUG: ${{ steps.app.outputs.app-slug }}
           REVIEWER_APP_ID: ${{ secrets.REVIEWER_APP_ID }}
           MANAGE_APP_ID: ${{ secrets.MANAGE_APP_ID }}
@@ -222,6 +237,12 @@ jobs:
           case "$EVENT_NAME" in
             workflow_run|schedule)
               args+=(--apply)
+              ;;
+            repository_dispatch)
+              # producer-complete: режим определяет merge_train.py по
+              # валидированному payload'у (apply) и оставляет dry_run для
+              # неизвестного/битого dispatch. Поля события сюда не
+              # интерполируются: скрипт сам читает GITHUB_EVENT_PATH.
               ;;
             workflow_dispatch)
               if [ "${DRY_RUN_INPUT:-true}" = "false" ]; then
@@ -280,6 +301,14 @@ jobs:
               print(
                   "- Producer ready: "
                   + ", ".join("`" + c + "`" for c in producer_ready)
+              )
+          bootstrap = plan.get("bootstrap") or {}
+          if bootstrap.get("enabled"):
+              chosen = bootstrap.get("selected") or {}
+              print(
+                  "- Bootstrap policy-PR: "
+                  f"{('#' + str(chosen.get('pr'))) if chosen else 'none'} "
+                  f"({bootstrap.get('reason') or 'n/a'})"
               )
           auto = plan.get("auto_channels") or {}
           if auto.get("enabled"):
