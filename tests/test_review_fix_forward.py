@@ -7,6 +7,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
 import sys
 import unittest
 from pathlib import Path
@@ -72,7 +74,7 @@ def _signal() -> dict:
 
 
 class ReviewFixForwardTest(unittest.TestCase):
-    def test_review_fix_spec_is_forwarded_in_merger_form(self) -> None:
+    def test_review_fix_spec_is_forwarded_in_canonical_form(self) -> None:
         gh = RecordingGH()
         forwarded = mdm.forward_failure_events(gh, {"review_fix_spec": _spec()})
         self.assertEqual(forwarded, ["review-fix"])
@@ -81,17 +83,18 @@ class ReviewFixForwardTest(unittest.TestCase):
         self.assertEqual(path, "/repos/free-autonomy-harness/fah-core/dispatches")
         self.assertEqual(payload["event_type"], "review-fix")
         client = payload["client_payload"]
-        # details_url переименован в review_details_url, ключи 1:1.
-        self.assertNotIn("details_url", client)
-        self.assertEqual(
-            client["review_details_url"],
-            "https://github.com/free-autonomy-harness/fah-verify/actions/runs/123",
-        )
+        # canonical-форма core: spec вложен, details_url -> spec.details_url.
+        self.assertEqual(client["repo"], "free-autonomy-harness/fah-shell")
         self.assertEqual(client["pr"], 52)
         self.assertEqual(client["head_sha"], HEAD_SHA)
-        self.assertTrue(client["emitted"])
-        self.assertEqual(client["action"], "spec-only")
-        self.assertEqual(client["signal_ordinal"], 1)
+        self.assertEqual(client["head_ref"], "fuzz13-adversarial")
+        self.assertEqual(client["base_sha"], "c" * 40)
+        self.assertEqual(
+            client["spec"]["details_url"],
+            "https://github.com/free-autonomy-harness/fah-verify/actions/runs/123",
+        )
+        self.assertNotIn("details_url", client)
+        self.assertNotIn("review_details_url", client)
 
     def test_merge_failure_signal_is_forwarded_as_is(self) -> None:
         gh = RecordingGH()
@@ -155,7 +158,7 @@ class ReviewFixForwardTest(unittest.TestCase):
         spec["instruction"] = "i" * 9000
         gh = RecordingGH()
         mdm.forward_failure_events(gh, {"review_fix_spec": spec})
-        client = gh.calls[0][1]["client_payload"]
+        client = gh.calls[0][1]["client_payload"]["spec"]
         self.assertEqual(len(client["title"]), 500)
         self.assertEqual(len(client["summary"]), 2000)
         self.assertEqual(len(client["points"][0]), 1000)
@@ -170,7 +173,7 @@ class ReviewFixForwardTest(unittest.TestCase):
         spec["points"] = ["GH_TOKEN истёк", "token=xxxxxxxx"]
         gh = RecordingGH()
         mdm.forward_failure_events(gh, {"review_fix_spec": spec})
-        client = gh.calls[0][1]["client_payload"]
+        client = gh.calls[0][1]["client_payload"]["spec"]
         # Позитивные проверки результата: форма вырезана, остальной текст цел.
         self.assertEqual(client["title"], "REDACTED не задан")
         self.assertEqual(client["summary"], "Authorization: REDACTED")
@@ -192,7 +195,7 @@ class ReviewFixForwardTest(unittest.TestCase):
         spec["review_run_id"] = 0
         gh = RecordingGH()
         mdm.forward_failure_events(gh, {"review_fix_spec": spec})
-        self.assertIsNone(gh.calls[0][1]["client_payload"]["review_run_id"])
+        self.assertIsNone(gh.calls[0][1]["client_payload"]["spec"]["review_run_id"])
 
     def test_capped_spec_is_not_forwarded(self) -> None:
         # Реальная capped-форма maybe_emit_review_fix_spec
@@ -240,6 +243,95 @@ class ReviewFixForwardTest(unittest.TestCase):
         )
         self.assertEqual(forwarded, [])
         self.assertEqual(gh.calls, [])  # merge-failure как fallback не ушёл
+
+
+class ReviewFixPayloadContractTest(unittest.TestCase):
+    """client_payload review-fix: лимит GitHub и точный контракт fah-core."""
+
+    def _client(self, spec: dict | None = None) -> dict:
+        gh = RecordingGH()
+        forwarded = mdm.forward_failure_events(
+            gh, {"review_fix_spec": _spec() if spec is None else spec}
+        )
+        self.assertEqual(forwarded, ["review-fix"])
+        self.assertEqual(len(gh.calls), 1)  # fake-gh: реальной сети нет
+        return gh.calls[0][1]["client_payload"]
+
+    def test_payload_fits_github_limit_with_exact_core_keys(self) -> None:
+        # GitHub: не больше 10 top-level свойств client_payload.
+        client = self._client()
+        self.assertLessEqual(
+            len(client), mdm.GITHUB_DISPATCH_MAX_PAYLOAD_PROPERTIES
+        )
+        # Ровно canonical-набор ядра, без полей merger-shape.
+        self.assertEqual(set(client), mdm.CORE_REVIEW_FIX_PAYLOAD_KEYS)
+        self.assertEqual(set(client["spec"]), mdm.CORE_REVIEW_FIX_SPEC_KEYS)
+        for key in (
+            "version",
+            "kind",
+            "emitted",
+            "action",
+            "cap",
+            "signal_ordinal",
+            "review_details_url",
+        ):
+            self.assertNotIn(key, client)
+
+    def test_each_field_is_nonempty_and_valid_for_core(self) -> None:
+        client = self._client()
+        self.assertIsNotNone(
+            mdm.CORE_REVIEW_FIX_REPO_RE.fullmatch(client["repo"])
+        )
+        self.assertIsInstance(client["pr"], int)
+        self.assertGreater(client["pr"], 0)
+        for field in ("head_sha", "base_sha"):
+            self.assertRegex(client[field], r"^[0-9a-f]{40}$")
+        self.assertNotEqual(client["base_sha"], client["head_sha"])
+        self.assertTrue(mdm._review_fix_head_ref_valid(client["head_ref"]))
+        spec = client["spec"]
+        self.assertTrue(spec["title"].strip())
+        self.assertTrue(spec["instruction"].strip())
+        self.assertIsInstance(spec["capped"], bool)
+        self.assertTrue(all(point.strip() for point in spec["points"]))
+        self.assertIsInstance(spec["review_run_id"], int)
+        self.assertTrue(spec["details_url"].startswith("https://"))
+
+    def test_title_falls_back_to_summary_like_core(self) -> None:
+        spec = _spec()
+        spec["title"] = ""
+        spec["summary"] = "first line\n- bullet"
+        client = self._client(spec)
+        self.assertEqual(client["spec"]["title"], "first line")
+        self.assertEqual(client["spec"]["summary"], "first line\n- bullet")
+
+    def test_invalid_details_url_becomes_null(self) -> None:
+        spec = _spec()
+        spec["details_url"] = "not a url"
+        client = self._client(spec)
+        self.assertIsNone(client["spec"]["details_url"])
+
+    def test_422_error_is_logged_without_payload_or_secrets(self) -> None:
+        class Reject422GH(RecordingGH):
+            def post(self, path: str, payload: dict) -> None:
+                raise RuntimeError(
+                    "GitHub API 422: No more than 10 properties are allowed; "
+                    "token ghp_" + "B" * 30
+                )
+
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            forwarded = mdm.forward_failure_events(
+                Reject422GH(), {"review_fix_spec": _spec()}
+            )
+        self.assertEqual(forwarded, [])
+        log = err.getvalue()
+        self.assertIn("422", log)
+        self.assertIn("No more than 10 properties", log)
+        # Ни payload, ни секретов в логе.
+        self.assertNotIn("ghp_", log)
+        self.assertNotIn("masked title", log)
+        self.assertNotIn("masked summary", log)
+        self.assertNotIn(HEAD_SHA, log)
 
 
 if __name__ == "__main__":
