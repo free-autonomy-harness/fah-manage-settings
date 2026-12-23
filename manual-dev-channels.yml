@@ -10029,3 +10029,54 @@ channels:
     allowed_paths:
       - manual-dev-channels.yml
       - tests/test_manual_dev_merge.py
+
+  fah-manage-settings-218:
+    # Verified head c67a936cd4dc9474fa1ae9647bf21881a498ff98; native test=success
+    # mergeable_state=clean; added 2026-12-23 for free-autonomy-harness/fah-manage-settings#218
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-manage-settings
+    base_ref: main
+    head_ref: fix/pr-w1-dispatch-mode
+    pr: 218
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - .github/workflows/merge-train.yml
+      - scripts/merge_train.py
+      - tests/test_merge_train.py
+
+  fah-manage-settings-217:
+    # Verified head 64acc6d1e7a43022c958fa0ee5347faca725a983; native test=success
+    # mergeable_state=clean; added 2026-12-23 for free-autonomy-harness/fah-manage-settings#217
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-manage-settings
+    base_ref: main
+    head_ref: fix/auto-channel-lifecycle
+    pr: 217
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - .github/workflows/auto-channel.yml
+      - scripts/auto_channel.py
+      - tests/test_auto_channel.py
+
+  fah-manage-settings-119:
+    # Verified head 0ee099942e8b4ae51b3338a0cc395cb380001531; native test=success
+    # mergeable_state=clean; added 2026-12-23 for free-autonomy-harness/fah-manage-settings#119
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-manage-settings
+    base_ref: main
+    head_ref: feat/snap-config-models
+    pr: 119
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - fah.config.yml
+      - scripts/key_inventory.py
+      - tests/test_harness_key_inventory.py
