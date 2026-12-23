@@ -10555,3 +10555,19 @@ channels:
     allowed_paths:
       - scripts/subagent_protocol.py
       - tests/test_subagent_roles.py
+
+  fah-manage-settings-260:
+    # Verified head f6627fd5bb857ee73e5dc6bcd09e7489bf0d1000; native test=missing
+    # mergeable_state=unknown; added 2026-12-23 for free-autonomy-harness/fah-manage-settings#260
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-manage-settings
+    base_ref: main
+    head_ref: auto/channel/fah-work-121-7d129ce63bde
+    pr: 260
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - manual-dev-channels.yml
+      - tests/test_manual_dev_merge.py
