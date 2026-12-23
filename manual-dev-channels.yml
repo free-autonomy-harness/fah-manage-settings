@@ -7474,11 +7474,13 @@ channels:
       - manual-dev-channels.yml
       - tests/test_manual_dev_merge.py
   fah-core-374:
-    # Verified head bba34571a9498b1a5db255eb9211bcd8bc8fffb2; native test=success;
+    # Verified head 5f41affc66e81c1ca954ecf5a28b575bb9e517c1; native test=success;
     # mergeable=true, mergeable_state=blocked (initial snapshot only);
-    # live pulls/374/files == allowed_paths (2 paths).
+    # live pulls/374/files == allowed_paths (3 paths).
     # Policy batch A-31 (2026-12-20): head re-GET live before generation;
     # the trusted merger re-checks the live exact head before dispatch.
+    # Policy wave 2026-12-23f: head advanced and the live file set gained
+    # tests/test_daily.py (3 paths); allowed_paths refreshed in place.
     enabled: true
     repository: free-autonomy-harness/fah-core
     base_ref: main
@@ -7489,6 +7491,7 @@ channels:
     issue_repo: null
     allowed_paths:
       - scripts/daily.py
+      - tests/test_daily.py
       - tests/test_daily_integrations.py
 
   fah-core-373:
