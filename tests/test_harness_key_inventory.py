@@ -17,6 +17,7 @@ import os
 import sys
 import tempfile
 import unittest
+import warnings
 from pathlib import Path
 from unittest import mock
 
@@ -385,6 +386,125 @@ class InventoryTest(unittest.TestCase):
             code = ki.main(["--config", "/nonexistent/fah.config.yml"])
         self.assertEqual(code, 1)
         self.assertIn("fah.config.yml", err.getvalue())
+
+    # --- A-37 остаток: env-override HARNESS_KEY_LIMIT_<PROVIDER> ---
+
+    def test_env_limit_name_is_uppercase_with_underscores(self) -> None:
+        self.assertEqual(ki.limit_env_name("subq"), "HARNESS_KEY_LIMIT_SUBQ")
+        self.assertEqual(
+            ki.limit_env_name("my-provider"), "HARNESS_KEY_LIMIT_MY_PROVIDER"
+        )
+
+    def test_env_limit_overrides_config(self) -> None:
+        inventory = ki.discover(
+            self.providers,
+            {
+                "SUBQ_API_KEY": "s",
+                "HARNESS_KEY_LIMIT_SUBQ": "2",
+                "NVIDIA_API_KEY": "n",
+                "HARNESS_KEY_LIMIT_NVIDIA": "7",
+            },
+        )
+        self.assertEqual(self.provider(inventory, "subq").limit, 2)
+        self.assertEqual(self.provider(inventory, "subq").slots, 2)
+        self.assertEqual(self.provider(inventory, "nvidia").limit, 7)
+        self.assertEqual(inventory.slots, 9)
+
+    def test_env_limit_does_not_leak_to_other_providers(self) -> None:
+        inventory = ki.discover(
+            self.providers,
+            {"SUBQ_API_KEY": "s", "NVIDIA_API_KEY": "n", "HARNESS_KEY_LIMIT_SUBQ": "3"},
+        )
+        self.assertEqual(self.provider(inventory, "subq").limit, 3)
+        self.assertEqual(self.provider(inventory, "nvidia").limit, 1)
+
+    def test_no_env_limit_keeps_config_behaviour(self) -> None:
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            inventory = ki.discover(
+                self.providers, {"SUBQ_API_KEY": "s", "NVIDIA_API_KEY": "n"}
+            )
+        self.assertEqual(caught, [])
+        self.assertEqual(self.provider(inventory, "subq").limit, 5)
+        self.assertEqual(self.provider(inventory, "nvidia").limit, 1)
+        self.assertEqual(inventory.slots, 6)
+
+    def test_invalid_env_limit_falls_back_to_config_with_warning(self) -> None:
+        for provider in ("SUBQ", "NVIDIA"):
+            for raw in ("", "   ", "junk", "0", "-3", "2.5", "+4", "0x10"):
+                with self.subTest(provider=provider, raw=raw):
+                    with self.assertWarns(UserWarning) as ctx:
+                        limit = ki.effective_limit(
+                            next(
+                                item
+                                for item in self.providers
+                                if item.name == provider.lower()
+                            ),
+                            {f"HARNESS_KEY_LIMIT_{provider}": raw},
+                        )
+                    expected = 5 if provider == "SUBQ" else 1
+                    self.assertEqual(limit, expected)
+                    message = str(ctx.warning)
+                    self.assertIn(f"HARNESS_KEY_LIMIT_{provider}", message)
+                    self.assertIn(str(expected), message)
+                    if raw.strip():
+                        self.assertNotIn(raw.strip(), message)
+
+    def test_invalid_env_limit_does_not_crash_discover(self) -> None:
+        with self.assertWarns(UserWarning):
+            inventory = ki.discover(
+                self.providers,
+                {"SUBQ_API_KEY": "s", "HARNESS_KEY_LIMIT_SUBQ": "0"},
+            )
+        self.assertEqual(self.provider(inventory, "subq").limit, 5)
+        self.assertEqual(inventory.slots, 5)
+
+    def test_unknown_provider_env_limit_is_ignored(self) -> None:
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            inventory = ki.discover(
+                self.providers,
+                {
+                    "SUBQ_API_KEY": "s",
+                    "HARNESS_KEY_LIMIT_UNKNOWN": "9",
+                    "HARNESS_KEY_LIMIT_SUBQEXTRA": "9",
+                },
+            )
+        self.assertEqual(caught, [])
+        self.assertEqual(self.provider(inventory, "subq").limit, 5)
+        self.assertEqual([item.name for item in inventory.providers], ["nvidia", "subq"])
+
+    def test_env_limit_value_is_never_printed(self) -> None:
+        with self.assertWarns(UserWarning) as ctx:
+            inventory = ki.discover(
+                self.providers,
+                {"SUBQ_API_KEY": "s", "HARNESS_KEY_LIMIT_SUBQ": MARKER},
+            )
+        text = (
+            str(ctx.warning)
+            + json.dumps(ki.report(inventory))
+            + ki.format_human(inventory)
+        )
+        self.assertNotIn(MARKER, text)
+        self.assertIn("HARNESS_KEY_LIMIT_SUBQ", str(ctx.warning))
+        self.assertIn("5", str(ctx.warning))
+
+    def test_cli_json_uses_env_limit(self) -> None:
+        out = io.StringIO()
+        with mock.patch.dict(
+            os.environ,
+            {"SUBQ_API_KEY": "s", "HARNESS_KEY_LIMIT_SUBQ": "4"},
+            clear=True,
+        ):
+            with contextlib.redirect_stdout(out):
+                code = ki.main(["--config", str(CANONICAL), "--json"])
+        self.assertEqual(code, 0)
+        payload = json.loads(out.getvalue())
+        subq = next(
+            item for item in payload["providers"] if item["name"] == "subq"
+        )
+        self.assertEqual(subq["limit"], 4)
+        self.assertEqual(subq["slots"], 4)
 
 
 if __name__ == "__main__":

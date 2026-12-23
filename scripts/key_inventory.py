@@ -9,6 +9,11 @@ Inventory строится из ФАКТИЧЕСКИ настроенных им
 
 Число слотов = сумма ``limit`` по всем живым ключам (лимит задаётся
 декларативно на провайдера в ``fah.config.yml``, не константой в коде).
+Приоритет источника лимита: env-override ``HARNESS_KEY_LIMIT_<PROVIDER>``
+(например ``HARNESS_KEY_LIMIT_SUBQ``) > ``providers.<p>.limit``. Пустое,
+нечисловое, нулевое или отрицательное значение переменной не роняет
+inventory: оно игнорируется с warning, и действует лимит из конфига.
+Значение переменной никогда не печатается — только её имя и число-лимит.
 Если ни одного ключа нет, сохраняется прежний коридор: ``HARNESS_KEY_SLOTS``
 из окружения (ASCII-число >= 1), иначе 1 — ровно прежнее поведение.
 
@@ -31,6 +36,7 @@ import json
 import os
 import re
 import sys
+import warnings
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping, Sequence
@@ -39,6 +45,7 @@ import yaml
 
 FILENAME = "fah.config.yml"
 LEGACY_SLOTS_ENV = "HARNESS_KEY_SLOTS"
+LIMIT_ENV_PREFIX = "HARNESS_KEY_LIMIT_"
 DEFAULT_CORRIDOR = 1
 # Разрешённые top-level ключи конфига: providers читает этот inventory,
 # models.<alias> -- decision-клиент (Snap), merge -- retry-policy merge-train,
@@ -219,6 +226,34 @@ def legacy_corridor(env: Mapping[str, str]) -> int:
     return DEFAULT_CORRIDOR
 
 
+def limit_env_name(provider: str) -> str:
+    """Имя env-override лимита: HARNESS_KEY_LIMIT_<PROVIDER> (``-`` -> ``_``)."""
+    return f"{LIMIT_ENV_PREFIX}{provider.upper().replace('-', '_')}"
+
+
+def effective_limit(provider: Provider, env: Mapping[str, str]) -> int:
+    """Лимит на один ключ: env-override приоритетнее конфига.
+
+    Допустимо только ASCII-число >= 1. Пустое/нечисловое/0/отрицательное
+    значение не роняет inventory: возвращается ``provider.limit``, а в
+    warning попадают лишь имя переменной и число-лимит (никогда значение).
+    Переменные для провайдеров, которых нет в конфиге, не читаются.
+    """
+    name = limit_env_name(provider.name)
+    raw_value = env.get(name)
+    if raw_value is None:
+        return provider.limit
+    raw = str(raw_value).strip()
+    if _DIGITS_RE.match(raw) and int(raw) >= 1:
+        return int(raw)
+    warnings.warn(
+        f"{name}: invalid key limit ignored (expected an ASCII integer >= 1); "
+        f"using config limit {provider.limit}",
+        stacklevel=2,
+    )
+    return provider.limit
+
+
 def discover(
     providers: Sequence[Provider],
     env: Mapping[str, str] | None = None,
@@ -229,7 +264,7 @@ def discover(
         ProviderInventory(
             name=provider.name,
             secret=provider.secret,
-            limit=provider.limit,
+            limit=effective_limit(provider, source_env),
             keys=tuple(
                 candidate
                 for candidate in provider.candidates()
