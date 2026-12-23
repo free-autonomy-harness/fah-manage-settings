@@ -1321,11 +1321,196 @@ def guard_remove_id(text: str, test_name: str, old_id: str) -> str:
     return result
 
 
-ASSERT_LINE_RE = re.compile(
-    r"^([ \t]*(?:self\.)?)(assertTrue|assertFalse)"
-    r"(\(\s*POLICIES\s*\[\s*['\"]([^'\"]+)['\"]\s*\]\s*\.\s*enabled\s*\))",
-    re.MULTILINE,
+# Точечные assert'ы enabled: только exact channel-объект, AST вместо regex.
+# Формы: ``assertTrue(<chan>.enabled)``, ``assertFalse(<chan>.enabled)``,
+# ``self.assertTrue(<chan>.enabled)`` (в т.ч. многострочные вызовы), где
+# ``<chan>`` -- ``POLICIES["id"]`` или локальный alias ``x = POLICIES["id"]``
+# в той же области видимости. Alias с несколькими id (переприсвоение) и
+# неразрешённые имена не трогаются: лучше no-op, чем чужая правка.
+ASSERT_CALL_NAMES = ("assertTrue", "assertFalse")
+_SCOPE_NODES = (
+    ast.FunctionDef,
+    ast.AsyncFunctionDef,
+    ast.Lambda,
+    ast.ClassDef,
+    ast.Module,
 )
+
+
+@dataclass(frozen=True)
+class ChannelAssert:
+    """Найденный top-level assert ``<chan>.enabled`` exact-канала."""
+
+    channel_id: str
+    enabled: bool
+    line: int  # 0-based
+    start: int  # колонки имени assertTrue/assertFalse в строке
+    end: int
+
+
+def _policy_literal_id(expr: ast.AST) -> str | None:
+    """``POLICIES["id"]`` -> id; иначе None (только точный литерал)."""
+    if (
+        isinstance(expr, ast.Subscript)
+        and isinstance(expr.value, ast.Name)
+        and expr.value.id == "POLICIES"
+        and isinstance(expr.slice, ast.Constant)
+        and isinstance(expr.slice.value, str)
+    ):
+        return expr.slice.value
+    return None
+
+
+def _scope_policy_aliases(node: ast.AST) -> dict[str, set[str]]:
+    """Alias -> channel id из присваиваний этой области (без вложенных def)."""
+    aliases: dict[str, set[str]] = {}
+
+    def walk(current: ast.AST) -> None:
+        for child in ast.iter_child_nodes(current):
+            if isinstance(child, _SCOPE_NODES):
+                continue  # вложенная область -- свои alias'ы
+            if isinstance(child, (ast.Assign, ast.AnnAssign)):
+                targets = (
+                    child.targets
+                    if isinstance(child, ast.Assign)
+                    else [child.target]
+                )
+                channel_id = _policy_literal_id(child.value)
+                if channel_id is not None:
+                    for target in targets:
+                        if isinstance(target, ast.Name):
+                            aliases.setdefault(target.id, set()).add(channel_id)
+            walk(child)
+
+    walk(node)
+    return aliases
+
+
+def _resolve_policy_expr(
+    expr: ast.AST, scopes: Sequence[dict[str, set[str]]]
+) -> str | None:
+    """Channel id выражения: прямой литерал или однозначный alias."""
+    direct = _policy_literal_id(expr)
+    if direct is not None:
+        return direct
+    if isinstance(expr, ast.Name):
+        for aliases in reversed(scopes):  # ближайшая область первой
+            if expr.id in aliases:
+                ids = aliases[expr.id]
+                return next(iter(ids)) if len(ids) == 1 else None
+    return None
+
+
+def _enabled_assert_call(node: ast.AST) -> tuple[ast.Call, str, ast.AST] | None:
+    """Top-level ``assertTrue/assertFalse(<chan>.enabled[, msg])`` -> части."""
+    if not (isinstance(node, ast.Expr) and isinstance(node.value, ast.Call)):
+        return None
+    call = node.value
+    func = call.func
+    if isinstance(func, ast.Name) and func.id in ASSERT_CALL_NAMES:
+        name = func.id
+    elif (
+        isinstance(func, ast.Attribute)
+        and func.attr in ASSERT_CALL_NAMES
+        and isinstance(func.value, ast.Name)
+        and func.value.id == "self"
+    ):
+        name = func.attr
+    else:
+        return None
+    if not call.args:
+        return None
+    first = call.args[0]
+    if not (isinstance(first, ast.Attribute) and first.attr == "enabled"):
+        return None
+    return call, name, first.value
+
+
+def channel_asserts(text: str) -> list[ChannelAssert]:
+    """Все exact-channel assert'ы enabled в тексте (AST, scope-aware).
+
+    Невалидный Python -- ChannelGenError (fail-closed): guard-файл обязан
+    парситься, иначе правка была бы догадкой.
+    """
+    try:
+        tree = ast.parse(text)
+    except SyntaxError as exc:
+        raise ChannelGenError(f"guard assert scan: не парсится: {exc}") from exc
+    found: list[ChannelAssert] = []
+
+    def visit(node: ast.AST, scopes: list[dict[str, set[str]]]) -> None:
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, _SCOPE_NODES):
+                visit(child, scopes + [_scope_policy_aliases(child)])
+                continue
+            match = _enabled_assert_call(child)
+            if match is not None:
+                call, name, channel_expr = match
+                channel_id = _resolve_policy_expr(channel_expr, scopes)
+                func = call.func
+                if channel_id is not None:
+                    if (
+                        func.end_lineno != func.lineno
+                        or func.end_col_offset is None
+                    ):
+                        raise ChannelGenError(
+                            f"guard assert scan: имя {name!r} разбито по "
+                            f"строкам (строка {func.lineno}); правка невозможна"
+                        )
+                    start = func.end_col_offset - len(name)
+                    found.append(
+                        ChannelAssert(
+                            channel_id=channel_id,
+                            enabled=name == "assertTrue",
+                            line=func.lineno - 1,
+                            start=start,
+                            end=func.end_col_offset,
+                        )
+                    )
+            visit(child, scopes)
+
+    visit(tree, [_scope_policy_aliases(tree)])
+    return found
+
+
+def guard_set_asserts(text: str, expected: dict[str, bool]) -> str:
+    """Точечные assert'ы каналов -> ``expected``; идемпотентно.
+
+    Меняется только имя ``assertTrue``/``assertFalse`` у assert'ов exact-канала
+    из ``expected``; остальной текст (включая чужие каналы и форматирование)
+    не трогается. Уже совпадающий assert -- no-op, поэтому повторный прогон
+    ничего не меняет.
+    """
+    if not expected:
+        return text
+    lines = text.splitlines(keepends=True)
+    edits: list[tuple[int, int, int, str]] = []
+    for site in channel_asserts(text):
+        want = expected.get(site.channel_id)
+        if want is None or site.enabled == want:
+            continue
+        current = "assertTrue" if site.enabled else "assertFalse"
+        replacement = "assertTrue" if want else "assertFalse"
+        line = lines[site.line]
+        if line[site.start : site.end] != current:
+            raise ChannelGenError(
+                f"guard_set_assert: {site.channel_id!r}: ожидался "
+                f"{current!r} на строке {site.line + 1}, найдено "
+                f"{line[site.start : site.end]!r}; файл не изменён"
+            )
+        edits.append((site.line, site.start, site.end, replacement))
+    for line_no, start, end, replacement in sorted(edits, reverse=True):
+        lines[line_no] = lines[line_no][:start] + replacement + lines[line_no][end:]
+    return "".join(lines)
+
+
+def guard_assert_states(text: str) -> dict[str, set[bool]]:
+    """Channel id -> множество asserted enabled-значений (для validation)."""
+    states: dict[str, set[bool]] = {}
+    for site in channel_asserts(text):
+        states.setdefault(site.channel_id, set()).add(site.enabled)
+    return states
+
 
 # Счётчики рядом с guard-множествами (len(POLICIES) и enabled-sum):
 # при добавлении каналов они обязаны расти вместе с манифестом, иначе
@@ -1358,15 +1543,12 @@ def guard_bump_counts(text: str, total_delta: int, enabled_delta: int) -> str:
 
 
 def guard_set_assert(text: str, channel_id: str, enabled: bool) -> str:
-    """Точечный assert канала: ``assertFalse`` ↔ ``assertTrue`` (§5.4 п.6)."""
-    target = "assertTrue" if enabled else "assertFalse"
+    """Точечный assert канала: ``assertFalse`` ↔ ``assertTrue`` (§5.4 п.6).
 
-    def _sub(match: re.Match[str]) -> str:
-        if match.group(4) != channel_id or match.group(2) == target:
-            return match.group(0)
-        return f"{match.group(1)}{target}{match.group(3)}"
-
-    return ASSERT_LINE_RE.sub(_sub, text)
+    AST-форма ``guard_set_asserts``: ловит и ``POLICIES["id"].enabled``, и
+    alias ``x = POLICIES["id"]`` (``x.enabled``), в т.ч. многострочные вызовы.
+    """
+    return guard_set_asserts(text, {channel_id: enabled})
 
 
 class GuardTest:
@@ -2123,6 +2305,18 @@ class ChannelGen:
                                 "a separate element of guard enabled set "
                                 "(implicit string concatenation?)"
                             )
+                # Точечные assert'ы enabled: после пересчёта они обязаны
+                # совпадать с ожидаемым состоянием канала, иначе native CI
+                # упадёт уже после merge policy-PR.
+                assert_states = guard_assert_states(guard_after.text or "")
+                for channel_id, enabled in expected_enabled.items():
+                    states = assert_states.get(channel_id)
+                    if states is not None and states != {enabled}:
+                        raise ChannelGenError(
+                            f"post-write validation: {channel_id!r} point "
+                            f"assert(s) {sorted(states)} != expected "
+                            f"enabled={enabled}"
+                        )
                 if len(after.blocks) != len(self.manifest.blocks) + blocks_delta:
                     raise ChannelGenError(
                         "post-write validation: unexpected channel block count "
@@ -3014,7 +3208,9 @@ class ChannelGen:
         guard_text = guard.text or ""
         for channel_id, *_rest in targets:
             guard_text = guard_remove_id(guard_text, ENABLED_GUARD_TEST, channel_id)
-            guard_text = guard_set_assert(guard_text, channel_id, False)
+        guard_text = guard_set_asserts(
+            guard_text, {channel_id: False for channel_id, *_rest in targets}
+        )
         guard_text = guard_bump_counts(guard_text, 0, -len(targets))
         manifest_diff = unified_diff_text(
             self.manifest.text, manifest_text, self.manifest.path.name

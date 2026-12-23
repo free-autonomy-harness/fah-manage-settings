@@ -16,6 +16,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import yaml
 
@@ -213,6 +214,7 @@ def guard_text(
     enabled: set[str],
     *,
     asserts: dict[str, bool] | None = None,
+    alias_asserts: dict[str, bool] | None = None,
     total: int | None = None,
     enabled_sum: int | None = None,
 ) -> str:
@@ -223,6 +225,14 @@ def guard_text(
         f'POLICIES["{cid}"].enabled)'
         for cid, value in sorted((asserts or {}).items())
     )
+    alias_lines = "\n".join(
+        f'        alias_{cid.replace("-", "_")} = POLICIES["{cid}"]\n'
+        f'        self.{"assertTrue" if value else "assertFalse"}('
+        f'alias_{cid.replace("-", "_")}.enabled)'
+        for cid, value in sorted((alias_asserts or {}).items())
+    )
+    if alias_lines:
+        alias_lines = "\n" + alias_lines
     counters = ""
     if total is not None:
         counters += f"\n        self.assertEqual(len(POLICIES), {total})"
@@ -249,7 +259,7 @@ class GuardTest(unittest.TestCase):
         )
 
     def test_required_channels_and_frozen_policy_are_exact(self) -> None:
-{assert_lines}{counters}
+{assert_lines}{alias_lines}{counters}
         self.assertEqual(
             set(POLICIES),
             {{
@@ -257,6 +267,154 @@ class GuardTest(unittest.TestCase):
             }},
         )
 '''
+
+
+def wrapped_guard(body: str) -> str:
+    """Тело метода -> минимальный валидный guard-файл для AST-правок."""
+    return "class GuardTest(unittest.TestCase):\n    def test(self) -> None:\n" + body
+
+
+class GuardAssertRewriteTest(unittest.TestCase):
+    """AST-правка точечных assert'ов канала: exact channel, alias, идемпотентно.
+
+    Только top-level ``assertTrue/assertFalse(<chan>.enabled)`` (в т.ч.
+    ``self.`` и многострочные), где ``<chan>`` -- ``POLICIES["id"]`` или
+    однозначный alias этой же области.  Чужие каналы, неоднозначные alias'ы
+    и прочие атрибуты не трогаются; повторный прогон -- no-op.
+    """
+
+    def test_alias_assert_true_flips_to_false_and_back(self) -> None:
+        text = wrapped_guard(
+            '        core1 = POLICIES["core-1"]\n'
+            "        self.assertTrue(core1.enabled)\n"
+        )
+        disabled = cg.guard_set_assert(text, "core-1", False)
+        self.assertEqual(
+            disabled,
+            wrapped_guard(
+                '        core1 = POLICIES["core-1"]\n'
+                "        self.assertFalse(core1.enabled)\n"
+            ),
+        )
+        # Идемпотентность: уже выключенный не меняется.
+        self.assertEqual(cg.guard_set_assert(disabled, "core-1", False), disabled)
+        # Обратный флип возвращает исходный текст.
+        self.assertEqual(cg.guard_set_assert(disabled, "core-1", True), text)
+
+    def test_direct_literal_and_bare_forms(self) -> None:
+        direct = wrapped_guard(
+            '        self.assertTrue(POLICIES["core-2"].enabled)\n'
+        )
+        self.assertEqual(
+            cg.guard_set_assert(direct, "core-2", False),
+            wrapped_guard('        self.assertFalse(POLICIES["core-2"].enabled)\n'),
+        )
+        bare = wrapped_guard(
+            '        assertFalse(POLICIES["core-2"].enabled)\n'
+        )
+        self.assertEqual(
+            cg.guard_set_assert(bare, "core-2", True),
+            wrapped_guard('        assertTrue(POLICIES["core-2"].enabled)\n'),
+        )
+
+    def test_multiline_assert_is_flipped(self) -> None:
+        text = wrapped_guard(
+            '        core3 = POLICIES["core-3"]\n'
+            "        self.assertTrue(\n"
+            "            core3.enabled,\n"
+            '            "message",\n'
+            "        )\n"
+        )
+        result = cg.guard_set_assert(text, "core-3", False)
+        self.assertIn("self.assertFalse(\n            core3.enabled,", result)
+        self.assertEqual(cg.guard_set_assert(result, "core-3", False), result)
+
+    def test_other_channels_and_attributes_are_not_touched(self) -> None:
+        text = wrapped_guard(
+            '        a = POLICIES["core-1"]\n'
+            '        b = POLICIES["core-2"]\n'
+            "        self.assertTrue(a.enabled)\n"
+            "        self.assertTrue(b.enabled)\n"
+            "        self.assertTrue(a.repository)\n"
+            "        self.assertEqual(a.enabled, True)\n"
+            "        self.assertTrue(not a.enabled)\n"
+        )
+        result = cg.guard_set_assert(text, "core-1", False)
+        self.assertIn("self.assertFalse(a.enabled)", result)
+        # Чужой канал и не-enabled атрибуты -- без изменений.
+        self.assertIn("self.assertTrue(b.enabled)", result)
+        self.assertIn("self.assertTrue(a.repository)", result)
+        self.assertIn("self.assertEqual(a.enabled, True)", result)
+        self.assertIn("self.assertTrue(not a.enabled)", result)
+
+    def test_alias_is_scoped_to_its_method(self) -> None:
+        text = (
+            "class T(unittest.TestCase):\n"
+            "    def a(self):\n"
+            '        chan = POLICIES["core-1"]\n'
+            "        self.assertTrue(chan.enabled)\n"
+            "    def b(self):\n"
+            '        chan = POLICIES["core-2"]\n'
+            "        self.assertTrue(chan.enabled)\n"
+        )
+        result = cg.guard_set_assert(text, "core-1", False)
+        self.assertEqual(result.count("self.assertFalse(chan.enabled)"), 1)
+        self.assertEqual(result.count("self.assertTrue(chan.enabled)"), 1)
+        # Второй метод (другой канал) не тронут.
+        self.assertIn(
+            '        chan = POLICIES["core-2"]\n'
+            "        self.assertTrue(chan.enabled)",
+            result,
+        )
+
+    def test_reassigned_alias_is_ambiguous_and_untouched(self) -> None:
+        text = wrapped_guard(
+            '        chan = POLICIES["core-1"]\n'
+            '        chan = POLICIES["core-2"]\n'
+            "        self.assertTrue(chan.enabled)\n"
+        )
+        self.assertEqual(cg.guard_set_assert(text, "core-1", False), text)
+        self.assertEqual(cg.guard_set_assert(text, "core-2", False), text)
+
+    def test_no_match_leaves_text_unchanged(self) -> None:
+        text = wrapped_guard(
+            '        self.assertTrue(POLICIES["core-1"].enabled)\n'
+        )
+        self.assertEqual(cg.guard_set_assert(text, "core-404", False), text)
+        self.assertEqual(cg.guard_set_assert("x = 1\n", "core-1", False), "x = 1\n")
+        self.assertEqual(cg.guard_set_assert("", "core-1", False), "")
+
+    def test_result_keeps_valid_syntax_and_formatting(self) -> None:
+        text = guard_text(
+            {"core-1", "core-2"},
+            {"core-1", "core-2"},
+            asserts={"core-1": True, "core-2": True},
+            alias_asserts={"core-2": True},
+            total=2,
+            enabled_sum=2,
+        )
+        result = cg.guard_set_assert(text, "core-2", False)
+        compile(result, "<guard>", "exec")
+        self.assertIn("self.assertFalse(alias_core_2.enabled)", result)
+        # Форматирование остального файла сохранено: меняются только имена.
+        self.assertEqual(result.count("assertFalse"), 2)
+        self.assertEqual(result.replace("assertFalse", "assertTrue"), text)
+
+    def test_unparsable_text_fails_closed(self) -> None:
+        with self.assertRaises(cg.ChannelGenError):
+            cg.guard_set_assert("def broken(:\n", "core-1", False)
+
+    def test_states_report_exact_channels(self) -> None:
+        text = wrapped_guard(
+            '        a = POLICIES["core-1"]\n'
+            "        self.assertFalse(a.enabled)\n"
+            '        self.assertTrue(POLICIES["core-2"].enabled)\n'
+            "        self.assertTrue(a.repository)\n"
+        )
+        self.assertEqual(
+            cg.guard_assert_states(text),
+            {"core-1": {False}, "core-2": {True}},
+        )
 
 
 class ChannelCleanupCase(unittest.TestCase):
@@ -334,7 +492,7 @@ class ChannelCleanupCase(unittest.TestCase):
             },
         )
 
-    def fixture(self) -> None:
+    def fixture(self, *, alias_asserts: dict[str, bool] | None = None) -> None:
         """5 каналов: open, merged, closed, disabled, merged+backlog."""
         blocks = [
             channel_yaml("core-1", pr=1, head_ref="feat/one"),
@@ -350,6 +508,7 @@ class ChannelCleanupCase(unittest.TestCase):
                 {"core-1", "core-2", "core-3", "core-4", "core-5"},
                 {"core-1", "core-2", "core-3", "core-5"},
                 asserts={"core-1": True, "core-2": True, "core-3": True},
+                alias_asserts=alias_asserts,
                 total=5,
                 enabled_sum=4,
             ),
@@ -552,6 +711,37 @@ class WriteFlowTest(ChannelCleanupCase):
         # Счётчики: 5 каналов - 2 disable + 1 self = 6 блоков, 3 enabled.
         self.assertIn("len(POLICIES), 6)", text)
         self.assertIn("if policy.enabled),\n            3,", text)
+
+    def test_alias_asserts_are_flipped_in_the_same_cleanup(self) -> None:
+        """Точечные assert'ы alias-формы правятся тем же прогоном, что и агрегаты."""
+        self.fixture(
+            alias_asserts={"core-1": True, "core-2": True, "core-3": True}
+        )
+        self.run_cleanup()
+        text = self.guard_path().read_text(encoding="utf-8")
+        # Выключаемые каналы: assertTrue(alias.enabled) -> assertFalse.
+        self.assertIn("self.assertFalse(alias_core_2.enabled)", text)
+        self.assertIn("self.assertFalse(alias_core_3.enabled)", text)
+        # Живой канал (open PR) не тронут.
+        self.assertIn("self.assertTrue(alias_core_1.enabled)", text)
+        compile(text, "<guard>", "exec")
+        # Идемпотентность: повторная правка ничего не меняет.
+        self.assertEqual(cg.guard_set_assert(text, "core-2", False), text)
+
+    def test_stale_point_assert_blocks_write_and_reverts(self) -> None:
+        """Не переписанный assert = отказ до PR и откат файлов (fail-closed)."""
+        self.fixture(alias_asserts={"core-2": True})
+        before = (self.manifest_path().read_bytes(), self.guard_path().read_bytes())
+        with mock.patch.object(
+            cg, "guard_set_asserts", side_effect=lambda text, expected: text
+        ):
+            with self.assertRaises(cg.ChannelGenError):
+                self.run_cleanup()
+        self.assertEqual(
+            (self.manifest_path().read_bytes(), self.guard_path().read_bytes()),
+            before,
+        )
+        self.assertEqual(self.runner.prs, [])
 
     def test_self_channel_matches_merger_shape(self) -> None:
         self.fixture()
