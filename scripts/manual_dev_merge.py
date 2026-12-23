@@ -29,8 +29,12 @@
 5. merger сам отправляет repository_dispatch ``meta-review`` в fah-verify с
    mode=manual-channel, channel_id и issue-контекстом.  Вердиком считается
    только НОВЫЙ check run reviewer App на exact SHA, success, с details_url,
-   указывающим на workflow run в fah-verify; старый success не переносится.
-   Failure с ``verdict=unavailable`` в output title/summary отличается от
+   указывающим на workflow run в fah-verify; старый success не переносится,
+   кроме явного reuse: самый свежий success на exact SHA, в summary которого
+   опубликован ``Base: <sha>``, ровно равный текущему base SHA (контракт
+   T133 PR-M2); при другом/отсутствующем Base старый success не evidence и
+   поток ревью расходуется как раньше.  Failure с ``verdict=unavailable`` в
+   output title/summary отличается от
    reject: unavailable допускает ровно один повторный dispatch в этом же
    merge-запуске, reject не повторяется.  Существующий reject на exact SHA
    (cached reject по check run в GitHub) блокирует повторный запуск без
@@ -1993,6 +1997,30 @@ def _review_output_texts(run: dict[str, Any]) -> tuple[str, str]:
     return str(output.get("title") or ""), str(output.get("summary") or "")
 
 
+_BASE_LINE_RE = re.compile(r"^Base: ([0-9a-f]{40})$", re.MULTILINE)
+_METADATA_END_MARKER = "diff_truncated:"
+
+
+def _review_base_sha(run: dict[str, Any]) -> str | None:
+    """Base SHA из metadata-блока summary fah-verify; ``None`` при отклонении.
+
+    Контракт публикации (fah-verify ``_publish``): ровно одна строка
+    ``Base: <40 lowercase hex>`` ДО ``diff_truncated:``.  Причины вердикта
+    печатаются после metadata-блока и недоверенны -- Base-строка оттуда не
+    читается, поэтому prompt-injection в reason не может подделать привязку
+    reuse к другому base.  Нет маркера/строки, несколько строк, битый SHA --
+    всё это ``None``: reuse запрещён, fresh dispatch продолжает работать.
+    """
+    _, summary = _review_output_texts(run)
+    marker = summary.find(_METADATA_END_MARKER)
+    if marker < 0:
+        return None
+    matches = _BASE_LINE_RE.findall(summary[:marker])
+    if len(matches) != 1:
+        return None
+    return matches[0]
+
+
 def _review_is_unavailable(run: dict[str, Any]) -> bool:
     """Completed ``failure`` именно с verdict unavailable, а не reject.
 
@@ -2163,6 +2191,46 @@ def review_verdict(
         f"новый meta-review=success (App {reviewer_app_id}, exact SHA, "
         f"details_url={details_url})"
     ), latest
+
+
+def _review_reuse_candidate(
+    runs: list[dict[str, Any]],
+    head_sha: str,
+    reviewer_app_id: int,
+    base_sha: str,
+) -> tuple[dict[str, Any] | None, str]:
+    """Latest meta-review success на exact head с тем же base SHA.
+
+    Reuse -- единственное исключение из baseline-правила «старый success не
+    evidence», и только для ТОГО ЖЕ base SHA: approve относится к diff'у
+    head..base, при сдвиге base он недействителен.  Кандидат -- только самый
+    свежий reviewer run на exact head: более поздний reject/unavailable/stale
+    не прячется за старым success'ом.  Требования те же, что у fresh-вердикта
+    (completed success, reviewer App, exact head, fah-verify details_url),
+    плюс опубликованный ``Base``, равный текущему base SHA.  Отсутствие Base
+    (ревьюер до контракта PR-M2) = нет reuse.
+
+    Возвращает ``(run, reason)``; ``reason`` -- наблюдаемая причина решения
+    (``reused`` или почему reuse запрещён) для JSON-отчёта.
+    """
+    if not SHA_RE.fullmatch(str(base_sha or "")):
+        return None, "base-sha-missing"
+    existing = review_runs_for_sha(runs, head_sha, reviewer_app_id, set())
+    if not existing:
+        return None, "no-review-run"
+    latest = max(existing, key=_run_id)
+    if str(latest.get("status") or "") != "completed":
+        return None, "latest-not-completed"
+    if str(latest.get("conclusion") or "") != "success":
+        return None, "latest-not-success"
+    if not _review_details_url_ok(str(latest.get("details_url") or "")):
+        return None, "latest-details-url-invalid"
+    published_base = _review_base_sha(latest)
+    if published_base is None:
+        return None, "latest-base-missing"
+    if published_base != base_sha:
+        return None, "latest-base-mismatch"
+    return latest, "reused"
 
 
 # --------------------------------------------------------------- review-fix
@@ -3247,83 +3315,52 @@ def merge_manual_dev_pr(
             )
             raise _reject_error(cached_reason, result.get("review_fix_spec"))
 
-    # Выбор потока ревью (схема владельца 2026-12-17): свободный поток с
-    # наименьшим номером по live active meta-review runs. Сбой API —
-    # dispatch без stream-полей (ревьюер выберет поток сам); на cached
-    # reject/unavailable семантику и последовательность dispatch'es это
-    # не влияет.
-    stream, busy_streams, fallback_streams = select_review_stream(
-        gh, VERIFY_REPO
+    # PR-M2 reuse: meta-review success на exact head, привязанный к тому же
+    # base SHA, переиспользуется без нового dispatch -- поток ревью не
+    # расходуется (в том числе когда все потоки заняты).  Baseline-правило
+    # ниже сохраняется: старый success без Base/с другим base не evidence.
+    reused_review, reuse_reason = _review_reuse_candidate(
+        baseline_runs, head_sha, reviewer_app_id, base_sha
     )
-    _record_review_stream(result, stream, busy_streams, fallback_streams)
-    dispatch_meta_review(
-        gh,
-        policy,
-        head_sha,
-        stream=stream,
-        assumed_busy=busy_streams,
-        fallback_streams=fallback_streams,
-    )
-    result["meta_review_dispatched"] = True
-    result["meta_review_dispatch_count"] = 1
-
-    ok, reason, review_run = wait_for_fresh_review(
-        gh,
-        policy,
-        head_sha,
-        reviewer_app_id=reviewer_app_id,
-        baseline_ids=baseline_ids,
-        timeout=review_wait_seconds,
-        poll=poll_interval,
-    )
-    result["review"] = reason
-    _record_review_class(result, review_run, ok=ok)
-    retry_class = None if ok else _review_retry_class(review_run)
-    if retry_class is not None:
-        # Ровно один повтор на merge-запуск: stale (вердикт относится к
-        # другому head) и unavailable.  Первый run уходит в baseline, иначе
-        # ожидание ниже снова увидело бы именно его как latest candidate.
-        first_run = review_run
-        result[f"review_{retry_class}_run_id"] = _run_id(first_run)
-        result["review_retry_count"] = 1
-        if retry_class == "stale":
-            # Если PR уже на другом head, повтор на этом SHA бессмысленен:
-            # нужен новый merge-запуск на новом head, а не второй dispatch.
-            current_pr = _get_pr_settled(
-                gh, policy, result, context="stale review retry"
-            )
-            current_head = str((current_pr.get("head") or {}).get("sha") or "")
-            if current_head != head_sha:
-                result["review_head_changed"] = {
-                    "expected": head_sha,
-                    "actual": current_head,
-                }
-                raise ManualDevMergeError(
-                    f"meta-review stale: head изменился во время review "
-                    f"({head_sha} -> {current_head or 'missing'}); вердикт не "
-                    "относится к текущему head -- нужен новый merge-запуск на "
-                    "новом head (retryable)"
-                )
-        baseline_ids = set(baseline_ids)
-        baseline_ids.add(_run_id(first_run))
-        # Повторный dispatch — с тем же правилом выбора потока: свободный
-        # с наименьшим номером по свежему списку (к моменту stale/unavailable
-        # занятость потоков могла измениться).
-        retry_stream, retry_busy, retry_fallbacks = select_review_stream(
+    result["review_reuse_reason"] = reuse_reason
+    if reused_review is not None:
+        result["review_reused"] = True
+        result["review_reused_run_id"] = _run_id(reused_review)
+        result["review_reused_base_sha"] = base_sha
+        result["meta_review_dispatched"] = False
+        result["meta_review_dispatch_count"] = 0
+        result["review"] = (
+            "reuse meta-review success на exact SHA с тем же base SHA: "
+            + _review_run_ref(reused_review)
+            + " (новый dispatch/поток не нужен)"
+        )
+        _record_review_class(result, reused_review, ok=True)
+        _record_review_run(result, reused_review)
+        # Reused run больше не baseline: финальный TOCTOU-pass обязан
+        # перепроверить его тем же контрактом review_verdict.
+        baseline_ids.discard(_run_id(reused_review))
+        ok, review_run = True, reused_review
+    else:
+        # Выбор потока ревью (схема владельца 2026-12-17): свободный поток с
+        # наименьшим номером по live active meta-review runs. Сбой API —
+        # dispatch без stream-полей (ревьюер выберет поток сам); на cached
+        # reject/unavailable семантику и последовательность dispatch'es это
+        # не влияет.
+        stream, busy_streams, fallback_streams = select_review_stream(
             gh, VERIFY_REPO
         )
-        _record_review_stream(
-            result, retry_stream, retry_busy, retry_fallbacks
-        )
+        _record_review_stream(result, stream, busy_streams, fallback_streams)
         dispatch_meta_review(
             gh,
             policy,
             head_sha,
-            stream=retry_stream,
-            assumed_busy=retry_busy,
-            fallback_streams=retry_fallbacks,
+            stream=stream,
+            assumed_busy=busy_streams,
+            fallback_streams=fallback_streams,
         )
-        result["meta_review_dispatch_count"] = 2
+        result["meta_review_dispatched"] = True
+        result["meta_review_dispatch_count"] = 1
+
         ok, reason, review_run = wait_for_fresh_review(
             gh,
             policy,
@@ -3334,16 +3371,73 @@ def merge_manual_dev_pr(
             poll=poll_interval,
         )
         result["review"] = reason
-        final_retry_class = None if ok else _review_retry_class(review_run)
         _record_review_class(result, review_run, ok=ok)
-        if final_retry_class is not None:
-            _record_review_run(result, review_run)
-            raise ManualDevMergeError(
-                reason
-                + f"; meta-review {final_retry_class} после единственного повтора "
-                f"(первый {_review_run_ref(first_run)}; "
-                f"повтор {_review_run_ref(review_run)}); merge запрещён"
+        retry_class = None if ok else _review_retry_class(review_run)
+        if retry_class is not None:
+            # Ровно один повтор на merge-запуск: stale (вердикт относится к
+            # другому head) и unavailable.  Первый run уходит в baseline, иначе
+            # ожидание ниже снова увидело бы именно его как latest candidate.
+            first_run = review_run
+            result[f"review_{retry_class}_run_id"] = _run_id(first_run)
+            result["review_retry_count"] = 1
+            if retry_class == "stale":
+                # Если PR уже на другом head, повтор на этом SHA бессмысленен:
+                # нужен новый merge-запуск на новом head, а не второй dispatch.
+                current_pr = _get_pr_settled(
+                    gh, policy, result, context="stale review retry"
+                )
+                current_head = str((current_pr.get("head") or {}).get("sha") or "")
+                if current_head != head_sha:
+                    result["review_head_changed"] = {
+                        "expected": head_sha,
+                        "actual": current_head,
+                    }
+                    raise ManualDevMergeError(
+                        f"meta-review stale: head изменился во время review "
+                        f"({head_sha} -> {current_head or 'missing'}); вердикт не "
+                        "относится к текущему head -- нужен новый merge-запуск на "
+                        "новом head (retryable)"
+                    )
+            baseline_ids = set(baseline_ids)
+            baseline_ids.add(_run_id(first_run))
+            # Повторный dispatch — с тем же правилом выбора потока: свободный
+            # с наименьшим номером по свежему списку (к моменту stale/unavailable
+            # занятость потоков могла измениться).
+            retry_stream, retry_busy, retry_fallbacks = select_review_stream(
+                gh, VERIFY_REPO
             )
+            _record_review_stream(
+                result, retry_stream, retry_busy, retry_fallbacks
+            )
+            dispatch_meta_review(
+                gh,
+                policy,
+                head_sha,
+                stream=retry_stream,
+                assumed_busy=retry_busy,
+                fallback_streams=retry_fallbacks,
+            )
+            result["meta_review_dispatch_count"] = 2
+            ok, reason, review_run = wait_for_fresh_review(
+                gh,
+                policy,
+                head_sha,
+                reviewer_app_id=reviewer_app_id,
+                baseline_ids=baseline_ids,
+                timeout=review_wait_seconds,
+                poll=poll_interval,
+            )
+            result["review"] = reason
+            final_retry_class = None if ok else _review_retry_class(review_run)
+            _record_review_class(result, review_run, ok=ok)
+            if final_retry_class is not None:
+                _record_review_run(result, review_run)
+                raise ManualDevMergeError(
+                    reason
+                    + f"; meta-review {final_retry_class} после единственного повтора "
+                    f"(первый {_review_run_ref(first_run)}; "
+                    f"повтор {_review_run_ref(review_run)}); merge запрещён"
+                )
     if not ok:
         _record_review_run(result, review_run)
         maybe_emit_review_fix_spec(
