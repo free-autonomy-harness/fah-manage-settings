@@ -10182,3 +10182,18 @@ channels:
     allowed_paths:
       - manual-dev-channels.yml
       - tests/test_manual_dev_merge.py
+
+  fah-docs-52:
+    # Verified head 90e0bde631ddd823c6875538d5582a400e944a5d; native docs=success
+    # mergeable_state=clean; added 2026-12-23 for free-autonomy-harness/fah-docs#52
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-docs
+    base_ref: main
+    head_ref: docs/runbook-live-part1
+    pr: 52
+    native_checks: [docs]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - runbooks/operator-runbook.md
