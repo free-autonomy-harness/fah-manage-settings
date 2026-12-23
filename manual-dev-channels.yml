@@ -9512,3 +9512,19 @@ channels:
       - guides/freellmapi-runbook.md
       - guides/security.md
       - guides/spec-flow.md
+
+  fah-manage-settings-202:
+    # Verified head dbb743416dfb54ea04bd5aff2ce501d6d6adce74; native test=missing
+    # mergeable_state=unknown; added 2026-12-23 for free-autonomy-harness/fah-manage-settings#202
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-manage-settings
+    base_ref: main
+    head_ref: auto/channel/fah-docs-44-1a88dcd6b5c3
+    pr: 202
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - manual-dev-channels.yml
+      - tests/test_manual_dev_merge.py
