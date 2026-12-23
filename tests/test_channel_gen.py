@@ -1798,6 +1798,49 @@ class SelfTest(ChannelGenCase):
             cg.self_audit_comment_lines(pr=74, branch="feat/channel-gen-pr2"),
         )
 
+    def test_self_write_upgrades_real_three_line_audit(self) -> None:
+        # Регресс: старый аудит реального формата занимает 3 строки, новый —
+        # 2; post-write guard не должен считать это потерей комментариев.
+        old = cg.audit_comment_lines(
+            head_sha="a" * 40,
+            native_checks=("test",),
+            native={"test": "success"},
+            mergeable_state="unstable",
+            repo=SELF,
+            pr=74,
+        )
+        self.assertEqual(len(old), 3)
+        manifest = manifest_text(
+            channel_yaml(
+                "fah-manage-settings-74",
+                repo=SELF,
+                pr=74,
+                head_ref="feat/channel-gen-pr2",
+                comments=tuple(line[len("    # ") :] for line in old),
+                paths=POLICY_FILES,
+            )
+        )
+        ids = {"fah-manage-settings-74"}
+        gh = FakeGH()
+        gen, manifest_path, _ = self.setup_gen(
+            gh, manifest=manifest, guard=guard_text(ids, ids)
+        )
+        route_pr(
+            gh,
+            SELF,
+            pull(74, head_ref="feat/channel-gen-pr2", head_sha="b" * 40),
+            files=POLICY_FILES,
+        )
+        outcome = gen.self_channel(74, write=True)
+        self.assertFalse(outcome.refused)
+        self.assertEqual(outcome.actions[0].action, "update-comment")
+        text = manifest_path.read_text(encoding="utf-8")
+        self.assertNotIn("Verified head", text)
+        for line in cg.self_audit_comment_lines(
+            pr=74, branch="feat/channel-gen-pr2"
+        ):
+            self.assertIn(line, text)
+
     def test_self_refuses_closed_stacked_and_head_drift(self) -> None:
         manifest = manifest_text(channel_yaml("core-1", pr=1, enabled=False))
         guard = guard_text({"core-1"}, set())

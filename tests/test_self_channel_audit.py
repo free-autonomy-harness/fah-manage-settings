@@ -12,6 +12,7 @@ live exact head всё равно перепроверяет trusted merger.  Н
 from __future__ import annotations
 
 import datetime
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -27,6 +28,27 @@ import manual_dev_merge as mdm  # noqa: E402
 SELF = "free-autonomy-harness/fah-manage-settings"
 BRANCH = "fix/self-channel-audit-nonauthoritative"
 CHANNEL_ID = "fah-manage-settings-222"
+GUARD = '''"""Guard fixture."""
+import unittest
+
+
+class GuardTest(unittest.TestCase):
+    def test_enabled_channels_are_exactly_the_current_open_wave(self) -> None:
+        self.assertEqual(
+            {cid for cid, p in POLICIES.items() if p.enabled},
+            {
+                "fah-manage-settings-222",
+            },
+        )
+
+    def test_required_channels_and_frozen_policy_are_exact(self) -> None:
+        self.assertEqual(
+            set(POLICIES),
+            {
+                "fah-manage-settings-222",
+            },
+        )
+'''
 
 
 def self_block(
@@ -179,6 +201,150 @@ class SelfAuditCommentTest(unittest.TestCase):
         self.assertIn("Self-channel for #222", block_text)
         # Исторические записи соседних каналов не переписываются.
         self.assertIn(neighbor, updated)
+
+    def test_audit_run_lines_matches_known_formats(self) -> None:
+        old = cg.audit_comment_lines(
+            head_sha="a" * 40,
+            native_checks=("test",),
+            native={"test": "success"},
+            mergeable_state="unstable",
+            repo=SELF,
+            pr=222,
+        )
+        new = cg.self_audit_comment_lines(pr=222, branch=BRANCH)
+        path = self.write(
+            "manual-dev-channels.yml",
+            manifest_text(
+                self_block(comment_lines=old),
+                self_block(pr=74, branch="fix/neighbor", comment_lines=new),
+                self_block(pr=75, branch="fix/plain", comment_lines=[]),
+            ),
+        )
+        manifest = cg.PolicyManifest(path)
+        self.assertEqual(len(old), 3)
+        self.assertEqual(manifest.audit_run_lines(CHANNEL_ID), old)
+        self.assertEqual(manifest.audit_run_lines("fah-manage-settings-74"), new)
+        self.assertIsNone(manifest.audit_run_lines("fah-manage-settings-75"))
+
+
+class SelfAuditWritePathTest(unittest.TestCase):
+    """Write-path: ``_apply_mutation`` принимает осознанное сокращение аудита.
+
+    Self-запись генерится до коммита: старый 3-строчный аудит
+    (``Verified head``/``native``/``mergeable_state``) заменяется 2-строчным
+    неавторитетным.  Guard не должен считать это потерей данных, но любая
+    другая потеря комментариев по-прежнему откатывается.
+    """
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.dir = Path(self._tmp.name)
+        self.git("init", "-q")
+
+    def git(self, *args: str) -> None:
+        subprocess.run(
+            [
+                "git",
+                "-c",
+                "user.name=self-audit-test",
+                "-c",
+                "user.email=self-audit@example.invalid",
+                *args,
+            ],
+            cwd=self.dir,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+
+    def write(self, name: str, text: str) -> Path:
+        path = self.dir / name
+        path.write_text(text, encoding="utf-8")
+        self.git("add", "--", name)
+        self.git("commit", "-q", "--allow-empty", "-m", f"fixture: {name}")
+        return path
+
+    @staticmethod
+    def old_audit(pr: int) -> list[str]:
+        return cg.audit_comment_lines(
+            head_sha="a" * 40,
+            native_checks=("test",),
+            native={"test": "success"},
+            mergeable_state="unstable",
+            repo=SELF,
+            pr=pr,
+        )
+
+    def generator(self) -> tuple[cg.ChannelGen, Path]:
+        neighbor = self_block(
+            pr=74, branch="fix/neighbor", comment_lines=self.old_audit(74)
+        )
+        manifest_path = self.write(
+            "manual-dev-channels.yml",
+            manifest_text(
+                self_block(comment_lines=self.old_audit(222)), neighbor
+            ),
+        )
+        guard_path = self.write("test_guard.py", GUARD)
+        return (
+            cg.ChannelGen(
+                None, cg.PolicyManifest(manifest_path), cg.GuardTest(guard_path)
+            ),
+            manifest_path,
+        )
+
+    def test_apply_mutation_upgrades_three_line_audit(self) -> None:
+        gen, manifest_path = self.generator()
+        old = gen.manifest.audit_run_lines(CHANNEL_ID)
+        self.assertEqual(len(old), 3)
+        new = cg.self_audit_comment_lines(pr=222, branch=BRANCH)
+        self.assertEqual(len(new), 2)
+        updated = gen.manifest.with_verified_comment(CHANNEL_ID, new)
+        gen._apply_mutation(
+            manifest_text=updated,
+            guard_text=gen.guard.text or "",
+            expected_enabled={CHANNEL_ID: True},
+            blocks_delta=0,
+            label="self",
+            replaced_comments=old,
+            inserted_comments=new,
+        )
+        # Без отката: на диске ровно намеренный текст.
+        self.assertEqual(manifest_path.read_text(encoding="utf-8"), updated)
+        after = cg.PolicyManifest(manifest_path)
+        block = after.block(CHANNEL_ID)
+        block_text = "\n".join(after.lines[block.start : block.end])
+        self.assertIn("Self-channel for #222", block_text)
+        self.assertNotIn("Verified head", block_text)
+        # Соседняя запись старого формата не переписана.
+        neighbor = after.block("fah-manage-settings-74")
+        neighbor_text = "\n".join(after.lines[neighbor.start : neighbor.end])
+        self.assertIn("Verified head", neighbor_text)
+
+    def test_apply_mutation_rejects_other_comment_loss(self) -> None:
+        gen, manifest_path = self.generator()
+        before = manifest_path.read_text(encoding="utf-8")
+        old = gen.manifest.audit_run_lines(CHANNEL_ID)
+        new = cg.self_audit_comment_lines(pr=222, branch=BRANCH)
+        updated = gen.manifest.with_verified_comment(CHANNEL_ID, new)
+        # Симулируем потерю данных: пропала строка аудита соседнего канала.
+        neighbor_line = next(line for line in self.old_audit(74) if "#74" in line)
+        corrupted = updated.replace(neighbor_line + "\n", "", 1)
+        self.assertNotEqual(corrupted, updated)
+        with self.assertRaises(cg.ChannelGenError) as ctx:
+            gen._apply_mutation(
+                manifest_text=corrupted,
+                guard_text=gen.guard.text or "",
+                expected_enabled={CHANNEL_ID: True},
+                blocks_delta=0,
+                label="self",
+                replaced_comments=old,
+                inserted_comments=new,
+            )
+        self.assertIn("beyond the replaced audit run", str(ctx.exception))
+        # Авто-revert: файл байт-в-байт прежний.
+        self.assertEqual(manifest_path.read_text(encoding="utf-8"), before)
 
 
 if __name__ == "__main__":
