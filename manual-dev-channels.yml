@@ -10522,3 +10522,19 @@ channels:
     issue_repo: null
     allowed_paths:
       - src/githubDashboard.test.ts
+
+  fah-manage-settings-251:
+    # Verified head 564ae4c7f93d65260b74ea96fab7cad687721040; native test=missing
+    # mergeable_state=unknown; added 2026-12-23 for free-autonomy-harness/fah-manage-settings#251
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-manage-settings
+    base_ref: main
+    head_ref: auto/channel/fah-console-54-98b5317c2868
+    pr: 251
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - manual-dev-channels.yml
+      - tests/test_manual_dev_merge.py
