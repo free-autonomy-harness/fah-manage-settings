@@ -663,6 +663,9 @@ class ManifestTest(unittest.TestCase):
         # policy wave 2026-12-22b: добавляет fah-verify-50,
         # fah-manage-settings-157/158, fah-work-99, core-386 (verified head
         # audit only; merger перепроверяет live) + self-159 → ровно 243 enabled.
+        # policy wave 2026-12-23a: добавляет 9 живых открытых PR без канала
+        # (core-412/401/399/398/397, fah-work-100, fah-docs-46/45,
+        # fah-shell-54) + self этого policy-PR → ровно 266 enabled.
         self.assertEqual(
             {cid for cid, p in POLICIES.items() if p.enabled},
             {
@@ -991,12 +994,22 @@ class ManifestTest(unittest.TestCase):
                 "fah-shell-53",
                 "fah-manage-settings-160",
                 "fah-manage-settings-190",
+                "core-412",
+                "core-401",
+                "core-399",
+                "core-398",
+                "core-397",
+                "fah-work-100",
+                "fah-docs-46",
+                "fah-docs-45",
+                "fah-shell-54",
+                "fah-manage-settings-204",
             },
         )
 
     def test_required_channels_and_frozen_policy_are_exact(self) -> None:
-        self.assertEqual(len(POLICIES), 530)
-        self.assertEqual(sum(1 for policy in POLICIES.values() if policy.enabled), 256)
+        self.assertEqual(len(POLICIES), 540)
+        self.assertEqual(sum(1 for policy in POLICIES.values() if policy.enabled), 266)
         self.assertEqual(
             set(POLICIES),
             {
@@ -1588,6 +1601,16 @@ class ManifestTest(unittest.TestCase):
                 "fah-shell-53",
                 "fah-manage-settings-160",
                 "fah-manage-settings-190",
+                "core-412",
+                "core-401",
+                "core-399",
+                "core-398",
+                "core-397",
+                "fah-work-100",
+                "fah-docs-46",
+                "fah-docs-45",
+                "fah-shell-54",
+                "fah-manage-settings-204",
             },
         )
         # P4 cleanup: merged-enabled channels are audit records now.
