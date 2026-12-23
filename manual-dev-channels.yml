@@ -10507,3 +10507,21 @@ channels:
     allowed_paths:
       - manual-dev-channels.yml
       - tests/test_manual_dev_merge.py
+
+  fah-console-53:
+    # Verified head aad08f4186702c8e83165ec4e3f1730d8d59f150; native test=success
+    # mergeable_state=clean; added 2026-12-23 for free-autonomy-harness/fah-console#53
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-console
+    base_ref: main
+    head_ref: feat/c4-issue-form
+    pr: 53
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - src/components/CreateIssueForm.test.tsx
+      - src/components/CreateIssueForm.tsx
+      - src/issueTasks.test.ts
+      - src/issueTasks.ts
