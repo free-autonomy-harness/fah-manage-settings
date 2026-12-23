@@ -159,6 +159,28 @@ CORE_REVIEW_FIX_SHA_RE = re.compile(r"[0-9a-f]{40}")
 # отклонил бы событие целиком и сигнал бы потерялся -- такие символы
 # заменяются пробелом до отправки.
 CORE_REVIEW_FIX_CONTROL_RE = re.compile(r"[\x00-\x08\x0b-\x1f]")
+CORE_REVIEW_FIX_URL_LIMIT = 2000
+# Canonical-форма review-fix, которую принимает fah-core
+# (core scripts/dispatch.py: REVIEW_FIX_PAYLOAD_KEYS / REVIEW_FIX_SPEC_KEYS).
+# Это единственная форма, влезающая в лимит GitHub: repository_dispatch
+# допускает не больше 10 top-level свойств client_payload, а merger-shape
+# ядра (REVIEW_FIX_MERGER_KEYS) требует 17 обязательных ключей + base_sha.
+CORE_REVIEW_FIX_PAYLOAD_KEYS = frozenset(
+    {"repo", "pr", "head_sha", "head_ref", "base_sha", "spec"}
+)
+CORE_REVIEW_FIX_SPEC_KEYS = frozenset(
+    {
+        "title",
+        "summary",
+        "points",
+        "instruction",
+        "capped",
+        "review_run_id",
+        "details_url",
+    }
+)
+# GitHub repository_dispatch: client_payload -- не больше 10 top-level свойств.
+GITHUB_DISPATCH_MAX_PAYLOAD_PROPERTIES = 10
 # Замена не должна сама матчиться core-регексами (проверено на них).
 CORE_REDACTED = "REDACTED"
 # Новый self-канал (channel_id отсутствует в main) допускается только в
@@ -2677,35 +2699,87 @@ def _core_safe_text(value: Any, limit: int) -> Any:
     return text[:limit]
 
 
-def _review_fix_dispatch_payload(spec: dict[str, Any]) -> dict[str, Any]:
-    """Merger-форма review-fix для fah-core.
+def _review_fix_first_line(text: str) -> str:
+    """Первая непустая строка -- как core для title/summary merger-спеки."""
+    for line in text.splitlines():
+        line = line.strip()
+        if line:
+            return line
+    return ""
 
-    Спека merger'а хранит ``details_url``; контракт core
-    (``REVIEW_FIX_MERGER_KEYS``) ожидает ``review_details_url``. Ключи spec
-    переименовываются 1:1; текстовые поля нормализуются под лимиты и
+
+def _core_text(value: Any, limit: int) -> str:
+    """Текст спеки в форме core: строка, лимит, без secret-name/bearer форм."""
+    text = _core_safe_text(value, limit)
+    return text if isinstance(text, str) else ""
+
+
+def _core_details_url(value: Any) -> str | None:
+    """details_url в форме core: null или http(s) URL без пробелов/контроля."""
+    if not isinstance(value, str):
+        return None
+    url = value.strip()
+    if (
+        not url
+        or len(url) > CORE_REVIEW_FIX_URL_LIMIT
+        or not url.startswith(("https://", "http://"))
+        or any(ch.isspace() or ord(ch) < 32 for ch in url)
+    ):
+        return None
+    return url
+
+
+def _review_fix_dispatch_payload(spec: dict[str, Any]) -> dict[str, Any]:
+    """Canonical review-fix payload для fah-core: 6 top-level свойств.
+
+    GitHub отклоняет repository_dispatch с 422 «No more than 10 properties
+    are allowed», если в client_payload больше десяти top-level ключей.
+    Плоская merger-форма ядра (``REVIEW_FIX_MERGER_KEYS``) требует 17
+    обязательных ключей (+ необязательный base_sha) и в лимит не влезает
+    никогда. Core принимает и canonical-форму (``REVIEW_FIX_PAYLOAD_KEYS``):
+    {repo, pr, head_sha, head_ref, base_sha, spec}, где spec --
+    {title, summary, points, instruction, capped, review_run_id, details_url}.
+    Все обязательные значения merger-спеки сохраняются: details_url ->
+    spec.details_url, остальные поля 1:1. Тексты нормализуются под лимиты и
     secret-формы валидатора ядра (иначе событие отклоняется целиком).
     """
-    payload = {key: value for key, value in spec.items() if key != "details_url"}
-    payload["review_details_url"] = spec.get("details_url")
-    payload["title"] = _core_safe_text(
-        payload.get("title"), CORE_REVIEW_FIX_TITLE_LIMIT
-    )
-    payload["summary"] = _core_safe_text(
-        payload.get("summary"), CORE_REVIEW_FIX_SUMMARY_LIMIT
-    )
-    points = payload.get("points")
-    if isinstance(points, list):
-        payload["points"] = [
-            _core_safe_text(point, CORE_REVIEW_FIX_POINT_LIMIT) for point in points
-        ]
-    payload["instruction"] = _core_safe_text(
-        payload.get("instruction"), CORE_REVIEW_FIX_INSTRUCTION_LIMIT
-    )
-    run_id = payload.get("review_run_id")
-    if isinstance(run_id, int) and not isinstance(run_id, bool) and run_id <= 0:
+    title = _core_text(spec.get("title"), CORE_REVIEW_FIX_TITLE_LIMIT)
+    summary = _core_text(spec.get("summary"), CORE_REVIEW_FIX_SUMMARY_LIMIT)
+    if not title.strip():
+        # Core merger-shape: title -- первая непустая строка title, иначе summary.
+        title = _core_text(
+            _review_fix_first_line(summary), CORE_REVIEW_FIX_TITLE_LIMIT
+        )
+    raw_points = spec.get("points")
+    points: list[str] = []
+    if isinstance(raw_points, list):
+        for point in raw_points:
+            text = _core_text(point, CORE_REVIEW_FIX_POINT_LIMIT)
+            if text.strip():
+                points.append(text)
+    run_id = spec.get("review_run_id")
+    if isinstance(run_id, bool) or not isinstance(run_id, int) or run_id <= 0:
         # Ядро принимает только null или положительный id.
-        payload["review_run_id"] = None
-    return payload
+        run_id = None
+    capped = spec.get("capped")
+    return {
+        "repo": spec.get("repo"),
+        "pr": spec.get("pr"),
+        "head_sha": spec.get("head_sha"),
+        "head_ref": spec.get("head_ref"),
+        "base_sha": spec.get("base_sha"),
+        "spec": {
+            "title": title,
+            "summary": summary,
+            "points": points,
+            "instruction": _core_text(
+                spec.get("instruction"), CORE_REVIEW_FIX_INSTRUCTION_LIMIT
+            ),
+            "capped": capped if isinstance(capped, bool) else False,
+            "review_run_id": run_id,
+            "details_url": _core_details_url(spec.get("details_url")),
+        },
+    }
 
 
 def _core_repo_valid(repo: Any) -> bool:
@@ -2797,6 +2871,13 @@ def _review_fix_coords_valid(spec: dict[str, Any]) -> bool:
     )
 
 
+def _dispatch_error_text(gh: Any, exc: Exception) -> str:
+    """Текст сбоя dispatch для лога: маскируем секреты, payload не эхуем."""
+    return _truncate_review_text(
+        _mask_review_text(str(exc), _secret_values(gh)), limit=200
+    )
+
+
 def forward_failure_events(gh: Any, result: dict[str, Any]) -> list[str]:
     """Best-effort отправка сигналов сбоя в fah-core (repository_dispatch).
 
@@ -2833,7 +2914,8 @@ def forward_failure_events(gh: Any, result: dict[str, Any]) -> list[str]:
         except Exception as exc:  # noqa: BLE001 - исход reject важнее форварда
             print(
                 f"manual_dev_merge: dispatch {REVIEW_FIX_DISPATCH_EVENT} "
-                f"в {CORE_REPO} не удался: {type(exc).__name__}: {str(exc)[:200]}",
+                f"в {CORE_REPO} не удался: {type(exc).__name__}: "
+                f"{_dispatch_error_text(gh, exc)}",
                 file=sys.stderr,
             )
         else:
@@ -2858,7 +2940,8 @@ def forward_failure_events(gh: Any, result: dict[str, Any]) -> list[str]:
         except Exception as exc:  # noqa: BLE001 - исход сбоя важнее форварда
             print(
                 f"manual_dev_merge: dispatch {MERGE_FAILURE_DISPATCH_EVENT} "
-                f"в {CORE_REPO} не удался: {type(exc).__name__}: {str(exc)[:200]}",
+                f"в {CORE_REPO} не удался: {type(exc).__name__}: "
+                f"{_dispatch_error_text(gh, exc)}",
                 file=sys.stderr,
             )
         else:
