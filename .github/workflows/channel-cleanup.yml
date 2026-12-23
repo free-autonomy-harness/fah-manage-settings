@@ -1,0 +1,99 @@
+name: manage / channel-cleanup
+
+# Владелец 2026-12-23: «дай возможность харнесу самому их отключать и чистить».
+# Enabled-каналы на merged/closed PR выключаются автоматически, без ручного PR:
+#   * schedule -- ежедневный прогон: dry-run -> cleanup --write -> policy-PR
+#     (self-канал добавляется последним блоком) -> обычный гейт merge;
+#   * workflow_dispatch -- ручной запуск: по умолчанию ТОЛЬКО dry-run,
+#     реальный PR -- при явном dry_run=false.
+#
+# Этот workflow НЕ мержит и НЕ диспатчит merger: PR проходит обычный путь
+# (native CI + meta-review + merge-train/trusted merger по exact SHA).
+on:
+  schedule:
+    - cron: "43 3 * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "true = только аудит; false = создать/обновить policy-PR"
+        required: true
+        default: "true"
+        type: choice
+        options: ["true", "false"]
+
+# GITHUB_TOKEN (workflow token) -- read-клиент channel_gen: pull-requests/checks.
+# Запись (ветка/PR/self-канал) делает App-токен отдельным шагом.
+permissions:
+  contents: read
+  pull-requests: read
+  checks: read
+
+concurrency:
+  group: manage-channel-cleanup
+  cancel-in-progress: false
+
+jobs:
+  cleanup:
+    # Dispatch с не-main ветки исполнял бы её код с App-токеном: job с
+    # секретами стартует только с default branch (schedule и так всегда main).
+    if: github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main'
+    environment: merge-train
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      # App-токен -- единственная запись этого workflow: ветка, commit, PR,
+      # self-канал.  Никаких actions/variables: скачивать нечего.
+      - name: Admin App token
+        id: app
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ secrets.MANAGE_APP_ID }}
+          private-key: ${{ secrets.MANAGE_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: fah-manage-settings
+          permission-contents: write
+          permission-pull-requests: write
+
+      # Checkout с App-токеном: git push ветки идёт его credentials'ами
+      # (токен не попадает в argv и не печатается).
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          token: ${{ steps.app.outputs.token }}
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: python3 -m pip install -r requirements.txt
+
+      - name: Run channel cleanup
+        env:
+          # GH_TOKEN -- read-клиент channel_gen (workflow token); APP_TOKEN --
+          # gh-команды (pr list/create/view/edit) и credentials checkout'а
+          # для push.  Токены не печатаются.
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          APP_TOKEN: ${{ steps.app.outputs.token }}
+          HARNESS_PAUSED: ${{ vars.HARNESS_PAUSED }}
+          DRY_RUN_INPUT: ${{ inputs.dry_run }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          args=(run)
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "${DRY_RUN_INPUT:-true}" != "false" ]; then
+            args+=(--dry-run)
+          fi
+          python3 scripts/channel_cleanup.py "${args[@]}" | tee channel-cleanup.log
+
+      - name: Append result to step summary
+        if: always()
+        run: |
+          {
+            echo "## manage / channel-cleanup"
+            if [ -f channel-cleanup.log ]; then
+              sed -n '1,120p' channel-cleanup.log
+            else
+              echo "- no output"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
