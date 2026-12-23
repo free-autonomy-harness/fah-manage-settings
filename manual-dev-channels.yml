@@ -10578,3 +10578,26 @@ channels:
     allowed_paths:
       - manual-dev-channels.yml
       - tests/test_manual_dev_merge.py
+
+  fah-manage-settings-239:
+    # Verified head 689699cbb0766c3c4039f51a06371ce197becb42; native test=success
+    # mergeable_state=clean; added 2026-12-23 for free-autonomy-harness/fah-manage-settings#239
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-manage-settings
+    base_ref: main
+    head_ref: chore/nemotron-everywhere
+    pr: 239
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - fah.config.yml
+      - scripts/decision_model.py
+      - scripts/key_inventory.py
+      - scripts/merge_train.py
+      - scripts/review_stream_dispatch.py
+      - scripts/snap_priority.py
+      - tests/test_decision_model.py
+      - tests/test_harness_key_inventory.py
+      - tests/test_snap_priority.py
