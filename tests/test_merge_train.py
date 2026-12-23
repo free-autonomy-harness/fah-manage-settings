@@ -4653,11 +4653,28 @@ class AutoChannelsTest(MergeTrainTestCase):
         self.route_manage_open_pulls([])
         code, stdout, _ = self.run_auto(manifest, guard, "--apply")
         self.assertEqual(code, 0)
-        auto = json.loads(stdout)["auto_channels"]
+        plan = json.loads(stdout)
+        auto = plan["auto_channels"]
         self.assertEqual(auto["proposed"], [])
-        self.assertTrue(
-            any("meta-review" in item["reason"] for item in auto["skipped"])
-        )
+        self.assertEqual(len(auto["meta_review_dispatches"]), 1, auto)
+        entry = auto["meta_review_dispatches"][0]
+        self.assertEqual(entry["channel_id"], "fah-shell-5")
+        self.assertEqual(entry["pr"], 5)
+        self.assertEqual(entry["head_sha"], OTHER_SHA)
+        # apply-фаза сама запустила review (харнес, не оператор):
+        self.assertEqual(len(self.app.posts), 1, self.app.posts)
+        path, payload = self.app.posts[0]
+        self.assertEqual(path, "/repos/free-autonomy-harness/fah-verify/dispatches")
+        self.assertEqual(payload["event_type"], "meta-review")
+        client = payload["client_payload"]
+        self.assertEqual(client["mode"], "manual-channel")
+        self.assertEqual(client["channel_id"], "fah-shell-5")
+        self.assertEqual(client["head_sha"], OTHER_SHA)
+        dispatched = [
+            item for item in plan["dispatched"] if item.get("kind") == "meta_review"
+        ]
+        self.assertEqual(len(dispatched), 1)
+        self.assertTrue(dispatched[0]["dispatched"])
 
     def test_meta_review_api_error_skips_candidate(self) -> None:
         # 5xx на чтении meta-review -- сбой одного кандидата: train скипает

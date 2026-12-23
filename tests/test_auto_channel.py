@@ -105,6 +105,8 @@ class SplitRunner:
             return ac.CommandResult(
                 0, json.dumps({"number": SELF_PR, "url": "https://example.test/pull/42"})
             )
+        if argv[1:3] == ["pr", "edit"]:
+            return ac.CommandResult(0, "https://example.test/pull/42\n")
         raise AssertionError(f"unexpected gh call: {argv}")
 
 
@@ -448,6 +450,14 @@ class ApplyTest(unittest.TestCase):
             if call[:2] == ["git", "commit"] and "self-channel" in " ".join(call)
         )
         self.assertLess(create_index, self_commit_index)
+        # Тело PR обновлено ПОСЛЕ self-коммита и описывает оба канала.
+        edit_index = next(
+            i for i, call in enumerate(runner.calls) if call[:3] == ["gh", "pr", "edit"]
+        )
+        self.assertGreater(edit_index, self_commit_index)
+        edit_body = " ".join(runner.calls[edit_index])
+        self.assertIn("Self-канал этого policy-PR", edit_body)
+        self.assertIn(f"fah-manage-settings-{SELF_PR}", edit_body)
 
     def test_live_head_mismatch_skips_without_git_writes(self) -> None:
         self.route_source_pull(head_sha=OTHER_SHA)
