@@ -15,6 +15,7 @@ verify до шага с тестами — тот же паттерн, что в
 """
 from __future__ import annotations
 
+import base64
 import os
 import re
 import shlex
@@ -22,7 +23,9 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import yaml
@@ -49,6 +52,56 @@ _TOKEN_LIKE = (
 # the two parts separate means this test file itself has no token-like literal
 # for the very gitleaks guard it exercises.
 _FAKE_SECRET = "AKIA" + "ABCDEFGHIJKLMNOP"
+# Username, который ci.yml выставляет в credential helper'е для fetch'а базы.
+_FETCH_USER = "x-access-token"
+
+
+def _basic_auth_matches(header: str | None, token: str) -> bool:
+    if not header or not header.startswith("Basic "):
+        return False
+    try:
+        decoded = base64.b64decode(header[len("Basic ") :]).decode("utf-8")
+    except (ValueError, UnicodeDecodeError):
+        return False
+    return decoded == f"{_FETCH_USER}:{token}"
+
+
+def _make_auth_handler(
+    serve_root: Path, token: str, events: list[tuple[str, bool]]
+):
+    """Static git server под Basic auth: dumb HTTP отдаёт bare-репо из файлов.
+
+    Каждый запрос пишется в ``events`` как (path, прошёл ли auth): тест видит,
+    что клиент сначала получил 401 и только потом прислал credential helper.
+    """
+
+    class _Handler(SimpleHTTPRequestHandler):
+        def __init__(self, *args, **kwargs) -> None:
+            super().__init__(*args, directory=str(serve_root), **kwargs)
+
+        def _guard(self) -> bool:
+            ok = _basic_auth_matches(self.headers.get("Authorization"), token)
+            events.append((self.path, ok))
+            if ok:
+                return True
+            self.send_response(401)
+            self.send_header("WWW-Authenticate", 'Basic realm="git"')
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return False
+
+        def do_GET(self) -> None:  # noqa: N802 - stdlib naming
+            if self._guard():
+                super().do_GET()
+
+        def do_HEAD(self) -> None:  # noqa: N802 - stdlib naming
+            if self._guard():
+                super().do_HEAD()
+
+        def log_message(self, *args) -> None:
+            pass
+
+    return _Handler
 
 
 class _StrictLoader(yaml.SafeLoader):
@@ -369,6 +422,44 @@ class ManageSettingsGitleaksCiTest(unittest.TestCase):
         self.assertIn("github.event.before", base_expr)
         self.assertIn("HEAD^", run, "ci.yml: нет fallback при пустом/нулевом before")
 
+    def test_gitleaks_base_resolution_and_fetch_before_scan(self) -> None:
+        _, step = _find_step(self.steps, "gitleaks detect")
+        self.assertIsNotNone(step, "ci.yml: нет шага gitleaks detect")
+        run = _step_run(step)
+        env = step.get("env") or {}
+        self.assertIn(
+            "github.event_name",
+            str(env.get("EVENT_NAME") or ""),
+            "ci.yml: шаг должен знать event, чтобы выбрать базу",
+        )
+        self.assertIn("HEAD^1", run, "ci.yml: merge-ref PR должен брать первого родителя")
+        self.assertIn("--unshallow", run, "ci.yml: shallow-история должна добираться")
+        self.assertIn("refs/heads/*:refs/remotes/origin/*", run)
+        self.assertLess(
+            run.find("refs/heads/*:refs/remotes/origin/*"),
+            run.find("gitleaks detect"),
+            "ci.yml: fetch базы должен быть ДО скана",
+        )
+        self.assertIn(
+            "is not available locally or from origin",
+            run,
+            "ci.yml: после fetch база обязана падать явно, а не скипаться",
+        )
+
+    def test_fetch_resets_credential_helpers_before_custom_one(self) -> None:
+        _, step = _find_step(self.steps, "gitleaks detect")
+        self.assertIsNotNone(step, "ci.yml: нет шага gitleaks detect")
+        run = _step_run(step)
+        reset = run.find("-c credential.helper= ")
+        custom = run.find("-c credential.helper='!f()")
+        self.assertGreaterEqual(reset, 0, "ci.yml: нет сброса списка credential helper'ов")
+        self.assertGreaterEqual(custom, 0, "ci.yml: нет inline credential helper'а для fetch")
+        self.assertLess(
+            reset,
+            custom,
+            "ci.yml: пустой helper должен идти ДО своего, иначе наследуются системные",
+        )
+
     def test_gitleaks_steps_order_install_scan_tests(self) -> None:
         install_idx, _ = _find_step(self.steps, "gitleaks_${version}_linux_x64.tar.gz")
         scan_idx, _ = _find_step(self.steps, "gitleaks detect")
@@ -493,10 +584,16 @@ class ManageSettingsGitleaksBehaviorTest(unittest.TestCase):
         base: str,
         bindir: Path | None = None,
         path_override: str | None = None,
+        event_name: str = "push",
+        gh_token: str = "test-token-not-real",
+        env_extra: dict[str, str] | None = None,
     ) -> subprocess.CompletedProcess[str]:
         env = os.environ.copy()
         env["BASE_SHA"] = base
+        env["EVENT_NAME"] = event_name
+        env["GH_TOKEN"] = gh_token
         env["RUNNER_TEMP"] = str(runner_temp)
+        env.update(env_extra or {})
         if path_override is not None:
             env["PATH"] = path_override
         elif bindir is not None:
@@ -574,7 +671,24 @@ class ManageSettingsGitleaksBehaviorTest(unittest.TestCase):
             self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
             self.assertIn("gitleaks binary missing", proc.stdout + proc.stderr)
 
-    def test_unavailable_base_fails_closed(self) -> None:
+    def test_unavailable_base_after_fetch_fails_closed(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="manage-gitleaks-") as tmp:
+            root = Path(tmp)
+            repo = self._make_repo(root)
+            runner_temp = root / "runner"
+            runner_temp.mkdir()
+            bindir = self._install_fake_gitleaks(root)
+            self._commit(repo, "safe = true\n", "base fixture")
+
+            proc = self._run_scan(repo, runner_temp, "deadbeef" * 5, bindir)
+            output = proc.stdout + proc.stderr
+            self.assertEqual(proc.returncode, 1, output)
+            self.assertIn("fetching/deepening from origin", output)
+            self.assertIn("is not available locally or from origin", output)
+
+    def test_zero_base_on_single_commit_repo_falls_back_to_root(self) -> None:
+        # `git rev-parse HEAD^` без --verify печатает "HEAD^" и не падает,
+        # поэтому раньше fallback на корневой коммит не срабатывал.
         with tempfile.TemporaryDirectory(prefix="manage-gitleaks-") as tmp:
             root = Path(tmp)
             repo = self._make_repo(root)
@@ -584,8 +698,227 @@ class ManageSettingsGitleaksBehaviorTest(unittest.TestCase):
             self._commit(repo, "safe = true\n", "base fixture")
 
             proc = self._run_scan(repo, runner_temp, "0" * 40, bindir)
-            self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
-            self.assertIn("is not available", proc.stdout + proc.stderr)
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            added = (runner_temp / "added-lines.txt").read_text(encoding="utf-8")
+            self.assertEqual(added, "")
+
+    def test_missing_base_is_fetched_from_origin_before_scan(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="manage-gitleaks-") as tmp:
+            root = Path(tmp)
+            origin = root / "origin"
+            origin.mkdir()
+            self._git(origin, "init", "-q")
+            self._git(origin, "config", "user.name", "CI test")
+            self._git(origin, "config", "user.email", "ci-test@example.invalid")
+            (origin / "fixture.txt").write_text("safe = true\n", encoding="utf-8")
+            self._git(origin, "add", "fixture.txt")
+            self._git(origin, "commit", "-q", "-m", "base")
+            base = self._git(origin, "rev-parse", "HEAD")
+            (origin / "fixture.txt").write_text(
+                "safe = true\nfetched = true\n", encoding="utf-8"
+            )
+            self._git(origin, "commit", "-qam", "head")
+
+            repo = root / "repo"
+            subprocess.run(
+                ["git", "clone", "-q", "--depth", "1", f"file://{origin}", str(repo)],
+                text=True,
+                capture_output=True,
+                check=True,
+            )
+            missing = subprocess.run(
+                ["git", "cat-file", "-e", base], cwd=repo, capture_output=True
+            )
+            self.assertNotEqual(missing.returncode, 0, "base не должен быть в shallow-клоне")
+
+            runner_temp = root / "runner"
+            runner_temp.mkdir()
+            bindir = self._install_fake_gitleaks(root)
+            proc = self._run_scan(repo, runner_temp, base, bindir)
+            output = proc.stdout + proc.stderr
+            self.assertEqual(proc.returncode, 0, output)
+            self.assertIn("fetching/deepening from origin", output)
+            added = (runner_temp / "added-lines.txt").read_text(encoding="utf-8")
+            self.assertIn("fetched = true", added)
+
+    def _make_origin_with_side_branch(self, root: Path) -> tuple[Path, str, str]:
+        """origin с ветками main/side; возвращает (origin, main_head, side_commit)."""
+        origin = root / "origin"
+        origin.mkdir()
+        self._git(origin, "init", "-q", "-b", "main")
+        self._git(origin, "config", "user.name", "CI test")
+        self._git(origin, "config", "user.email", "ci-test@example.invalid")
+        self._git(origin, "config", "commit.gpgsign", "false")
+        (origin / "fixture.txt").write_text("safe = true\n", encoding="utf-8")
+        self._git(origin, "add", "fixture.txt")
+        self._git(origin, "commit", "-q", "-m", "base")
+        self._git(origin, "checkout", "-q", "-b", "side")
+        (origin / "fixture.txt").write_text("safe = true\nside = true\n", encoding="utf-8")
+        self._git(origin, "commit", "-qam", "side change")
+        side = self._git(origin, "rev-parse", "HEAD")
+        self._git(origin, "checkout", "-q", "main")
+        (origin / "fixture.txt").write_text("safe = true\nhead = true\n", encoding="utf-8")
+        self._git(origin, "commit", "-qam", "main change")
+        return origin, self._git(origin, "rev-parse", "HEAD"), side
+
+    def _clone_main_only(self, origin: Path, repo: Path) -> None:
+        # Полный клон одной ветки: есть история main, нет shallow-файла,
+        # а коммит side-ветки отсутствует локально.
+        subprocess.run(
+            [
+                "git",
+                "clone",
+                "-q",
+                "--single-branch",
+                "--branch",
+                "main",
+                f"file://{origin}",
+                str(repo),
+            ],
+            text=True,
+            capture_output=True,
+            check=True,
+        )
+
+    def test_missing_base_is_fetched_in_non_shallow_repo(self) -> None:
+        # Не-shallow путь: fetch не должен получать --unshallow (на полном репо
+        # git падает с "does not make sense", и база осталась бы недоступной).
+        with tempfile.TemporaryDirectory(prefix="manage-gitleaks-") as tmp:
+            root = Path(tmp)
+            origin, _, side = self._make_origin_with_side_branch(root)
+            repo = root / "repo"
+            self._clone_main_only(origin, repo)
+            self.assertFalse(
+                (repo / ".git" / "shallow").exists(),
+                "клон не shallow -- нужен именно не-unshallow путь",
+            )
+            missing = subprocess.run(
+                ["git", "cat-file", "-e", side], cwd=repo, capture_output=True
+            )
+            self.assertNotEqual(missing.returncode, 0, "side-коммит не должен быть локально")
+
+            runner_temp = root / "runner"
+            runner_temp.mkdir()
+            bindir = self._install_fake_gitleaks(root)
+            proc = self._run_scan(repo, runner_temp, side, bindir)
+            output = proc.stdout + proc.stderr
+            self.assertEqual(proc.returncode, 0, output)
+            self.assertIn("fetching/deepening from origin", output)
+            added = (runner_temp / "added-lines.txt").read_text(encoding="utf-8")
+            self.assertIn("head = true", added)
+
+    def test_fetch_uses_credential_helper_for_authenticated_origin(self) -> None:
+        # Bare-origin отдаётся по dumb HTTP под Basic auth: без рабочего
+        # credential helper'а fetch не пройдёт и база останется недоступной.
+        with tempfile.TemporaryDirectory(prefix="manage-gitleaks-") as tmp:
+            root = Path(tmp)
+            origin, _, side = self._make_origin_with_side_branch(root)
+            served = root / "served"
+            served.mkdir()
+            bare = served / "origin.git"
+            subprocess.run(
+                ["git", "clone", "-q", "--bare", str(origin), str(bare)],
+                text=True,
+                capture_output=True,
+                check=True,
+            )
+            self._git(bare, "update-server-info")
+            repo = root / "repo"
+            self._clone_main_only(origin, repo)
+
+            token = "test-token-not-real"
+            # Враждебный глобальный helper: без `credential.helper=` сброса он
+            # остаётся в списке и получает токен на approve (утечка в store).
+            # Маркер фиксирует сам факт его вызова.
+            marker = root / "global-helper-called"
+            hostile = root / "hostile-helper.sh"
+            hostile.write_text(
+                "#!/bin/sh\n"
+                f"touch {marker}\n"
+                "echo username=x-access-token\n"
+                "echo password=wrong\n",
+                encoding="utf-8",
+            )
+            hostile.chmod(0o755)
+            global_cfg = root / "global.cfg"
+            global_cfg.write_text(
+                f"[credential]\n\thelper = !{hostile}\n", encoding="utf-8"
+            )
+            events: list[tuple[str, bool]] = []
+            server = ThreadingHTTPServer(
+                ("127.0.0.1", 0), _make_auth_handler(served, token, events)
+            )
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                port = server.server_address[1]
+                self._git(
+                    repo, "remote", "set-url", "origin", f"http://127.0.0.1:{port}/origin.git"
+                )
+                runner_temp = root / "runner"
+                runner_temp.mkdir()
+                bindir = self._install_fake_gitleaks(root)
+                proc = self._run_scan(
+                    repo,
+                    runner_temp,
+                    side,
+                    bindir,
+                    gh_token=token,
+                    env_extra={
+                        "GIT_CONFIG_GLOBAL": str(global_cfg),
+                        "GIT_CONFIG_NOSYSTEM": "1",
+                    },
+                )
+            finally:
+                server.shutdown()
+                server.server_close()
+                thread.join(timeout=5)
+            output = proc.stdout + proc.stderr
+            self.assertEqual(proc.returncode, 0, output)
+            self.assertIn("fetching/deepening from origin", output)
+            self.assertTrue(
+                any(not ok for _, ok in events), "ожидался 401 до запроса credentials"
+            )
+            self.assertTrue(
+                any(ok for _, ok in events), "credential helper не дошёл до origin'а"
+            )
+            self.assertFalse(
+                marker.exists(),
+                "глобальный credential helper не должен наследоваться: "
+                "пустой credential.helper= обязан идти перед своим",
+            )
+
+    def test_pull_request_merge_ref_ignores_stale_event_base(self) -> None:
+        # event base.sha может отставать от merge-ref: чужие строки из main
+        # не должны попадать в added-lines скан этого PR.
+        with tempfile.TemporaryDirectory(prefix="manage-gitleaks-") as tmp:
+            root = Path(tmp)
+            repo = self._make_repo(root)
+            runner_temp = root / "runner"
+            runner_temp.mkdir()
+            bindir = self._install_fake_gitleaks(root)
+
+            stale_base = self._commit(repo, "safe = true\n", "fork point")
+            main_branch = self._git(repo, "rev-parse", "--abbrev-ref", "HEAD")
+            (repo / "other.txt").write_text(
+                f'other = "{_FAKE_SECRET}"\n', encoding="utf-8"
+            )
+            self._git(repo, "add", "other.txt")
+            self._git(repo, "commit", "-q", "-m", "main moved after fork")
+
+            self._git(repo, "checkout", "-q", "-b", "pr", stale_base)
+            self._commit(repo, "safe = true\npr = true\n", "pr change")
+            self._git(repo, "checkout", "-q", main_branch)
+            self._git(repo, "merge", "--no-ff", "-q", "-m", "merge pr", "pr")
+
+            proc = self._run_scan(
+                repo, runner_temp, stale_base, bindir, event_name="pull_request"
+            )
+            output = proc.stdout + proc.stderr
+            self.assertEqual(proc.returncode, 0, output)
+            added = (runner_temp / "added-lines.txt").read_text(encoding="utf-8")
+            self.assertNotIn(_FAKE_SECRET, added)
+            self.assertIn("pr = true", added)
 
     def test_false_positive_handling_is_documented(self) -> None:
         text = CI_YML.read_text(encoding="utf-8")
