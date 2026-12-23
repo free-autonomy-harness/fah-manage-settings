@@ -132,11 +132,14 @@ jobs:
           owner: ${{ github.repository_owner }}
           permission-administration: read
 
-      # App-токен -- ТОЛЬКО запись: workflow_dispatch producer/merger. Никаких
-      # permission-* на чтение: их обслуживает GITHUB_TOKEN, а checks/statuses
-      # установке App вообще не выданы (live permission-зонд), поэтому запрос
-      # их здесь валил бы создание токена. Без permission-* токен получал ВСЕ
-      # права установки на 9 репозиториев.
+      # App-токен -- ТОЛЬКО запись (script: GET'ы только read-токеном,
+      # POST'ы только этим). permission-* НЕ сужаем, как у merger'а:
+      # суженный permission-actions токен получил 403 на всех
+      # repository_dispatch meta-review в fah-verify (run 51265634396),
+      # а полный installation token merger'а тот же endpoint проходит.
+      # Сужение остаётся только repositories-списком; checks/statuses
+      # установке не выданы, поэтому читать всё равно нечем -- чтения
+      # обслуживает GITHUB_TOKEN.
       - name: Admin App token
         id: app
         uses: actions/create-github-app-token@v2
@@ -144,8 +147,7 @@ jobs:
           app-id: ${{ secrets.MANAGE_APP_ID }}
           private-key: ${{ secrets.MANAGE_APP_PRIVATE_KEY }}
           owner: ${{ github.repository_owner }}
-          repositories: fah-core,fah-work,fah-console,fah-connection,fah-shell,fah-docs,fah-verify,dev-oauth,fah-manage-settings
-          permission-actions: write
+          repositories: fah-core,fah-work,fah-console,fah-connection,fah-shell,fah-docs,fah-verify,dev-oauth,fah-manage-settings,fah-proxy
 
       - name: Run merge train
         env:
