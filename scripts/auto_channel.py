@@ -46,6 +46,10 @@ SELF_REPO = cg.SELF_REPO
 POLICY_FILES = ("manual-dev-channels.yml", "tests/test_manual_dev_merge.py")
 AUTO_CHANNEL_MARKER = "[auto-channel]"
 AUTO_BRANCH_PREFIX = "auto/channel/"
+# Git identity для policy-коммитов: в CI runner'е global config нет,
+# без неё первый же `git commit` падает (128 Author identity unknown).
+GIT_IDENTITY_NAME = "free-autonomy-harness-settings[bot]"
+GIT_IDENTITY_EMAIL = "free-autonomy-harness-settings[bot]@users.noreply.github.com"
 CHANNEL_ID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 # gh pr list по умолчанию отдаёт 30 записей: для дедупа нужен ПОЛНЫЙ список
 # открытых policy-PR, поэтому лимит задаётся явно (потолок search API -- 1000).
@@ -256,6 +260,20 @@ class Runner:
         return result
 
 
+def _ensure_git_identity(env: dict[str, str] | None = None) -> None:
+    """Задать author/committer identity, если окружение её не задаёт.
+
+    Runner копирует ``os.environ`` на каждый вызов, поэтому setdefault
+    здесь до apply-цикла покрывает все commit'ы apply и self-шага.
+    Явные значения вызывающего не перезаписываются.
+    """
+    target = os.environ if env is None else env
+    target.setdefault("GIT_AUTHOR_NAME", GIT_IDENTITY_NAME)
+    target.setdefault("GIT_AUTHOR_EMAIL", GIT_IDENTITY_EMAIL)
+    target.setdefault("GIT_COMMITTER_NAME", GIT_IDENTITY_NAME)
+    target.setdefault("GIT_COMMITTER_EMAIL", GIT_IDENTITY_EMAIL)
+
+
 # ----------------------------------------------------------------------- apply
 def _generator(read_client: Any, root: Path) -> cg.ChannelGen:
     return cg.ChannelGen(
@@ -454,6 +472,34 @@ def apply_proposal(
             check=True,
         )
         runner.run(["git", "push"], cwd=root, check=True)
+        # Тело PR обязано описывать финальный diff: целевой канал + self-канал
+        # одним PR (счётчики guard-теста +2). Без этого независимый reviewer
+        # отклоняет PR как scope mismatch (тело обещает один канал, diff -- два).
+        updated_body = (
+            proposal.pr_body.rstrip()
+            + "\n\n## Self-канал этого policy-PR\n\n"
+            + f"- self-канал: `{expected_last}` — последний блок манифеста "
+            + "(добавлен `channel_gen self` вторым коммитом, форма записи "
+            + "ровно по `_validate_new_self_channel`).\n"
+            + "- целевой канал и self-канал приходят одним PR осознанно: "
+            + "guard-счётчики увеличены на 2 записи.\n"
+            + "- Verified head в комментариях манифеста — audit only: "
+            + "merger перепроверяет live exact head перед merge.\n"
+        )
+        runner.run(
+            [
+                "gh",
+                "pr",
+                "edit",
+                str(number),
+                "--repo",
+                SELF_REPO,
+                "--body",
+                updated_body,
+            ],
+            cwd=root,
+            check=True,
+        )
         url = created.get("url") if isinstance(created, dict) else None
         out(
             f"opened {url or '#' + str(number)}: {proposal.channel_id} "
@@ -525,6 +571,7 @@ def main(
                 file=sys.stderr,
             )
             return 2
+    _ensure_git_identity()
     if runner is None:
         write_token = os.environ.get("APP_TOKEN") or os.environ.get("GH_TOKEN") or ""
         runner = Runner({"GH_TOKEN": write_token} if write_token else {})

@@ -4277,7 +4277,9 @@ class RetryMatrixTest(MergeTrainTestCase):
                         review_run(status="in_progress", conclusion="")
                     ]
                 }
-            if calls["n"] == 2:
+            if calls["n"] in (2, 3):
+                # call 2 + внутренний retry _api_get (call 3) оба 403:
+                # исчерпав внутренний повтор, ошибка доходит до train.
                 raise GitHubError(403, "API rate limit exceeded", path)
             return {"check_runs": [success_run()]}
 
@@ -4292,6 +4294,8 @@ class RetryMatrixTest(MergeTrainTestCase):
                 mt.RETRY_BUDGET_ENV: "600",
                 mt.RETRY_INTERVAL_ENV: "10",
                 mt.RETRY_BACKOFF_ENV: "60",
+                # Внутренний retry _api_get -- без реального sleep в тесте.
+                mdm.RETRY_BACKOFF_ENV: "0",
             },
         ):
             code, stdout, stderr = self.run_cli(
@@ -4343,7 +4347,9 @@ class RetryMatrixTest(MergeTrainTestCase):
                         review_run(status="in_progress", conclusion="")
                     ]
                 }
-            if calls["n"] == 2:
+            if calls["n"] in (2, 3):
+                # call 2 + внутренний retry _api_get (call 3) оба 429:
+                # исчерпав внутренний повтор, ошибка доходит до train.
                 raise GitHubError(429, "rate limited", path)
             return {"check_runs": [success_run()]}
 
@@ -4358,6 +4364,8 @@ class RetryMatrixTest(MergeTrainTestCase):
                 mt.RETRY_BUDGET_ENV: "600",
                 mt.RETRY_INTERVAL_ENV: "10",
                 mt.RETRY_BACKOFF_ENV: "60",
+                # Внутренний retry _api_get -- без реального sleep в тесте.
+                mdm.RETRY_BACKOFF_ENV: "0",
             },
         ):
             code, stdout, stderr = self.run_cli(
@@ -4371,7 +4379,7 @@ class RetryMatrixTest(MergeTrainTestCase):
         self.assertEqual(len(self.app.posts), 1)
         self.assertIn("class=http_429", stderr)
         self.assertIn("backoff 60s", stderr)
-        self.assertEqual(calls["n"], 3)
+        self.assertEqual(calls["n"], 4)
 
 
 class NativeRerunTest(MergeTrainTestCase):
@@ -4734,11 +4742,28 @@ class AutoChannelsTest(MergeTrainTestCase):
         self.route_manage_open_pulls([])
         code, stdout, _ = self.run_auto(manifest, guard, "--apply")
         self.assertEqual(code, 0)
-        auto = json.loads(stdout)["auto_channels"]
+        plan = json.loads(stdout)
+        auto = plan["auto_channels"]
         self.assertEqual(auto["proposed"], [])
-        self.assertTrue(
-            any("meta-review" in item["reason"] for item in auto["skipped"])
-        )
+        self.assertEqual(len(auto["meta_review_dispatches"]), 1, auto)
+        entry = auto["meta_review_dispatches"][0]
+        self.assertEqual(entry["channel_id"], "fah-shell-5")
+        self.assertEqual(entry["pr"], 5)
+        self.assertEqual(entry["head_sha"], OTHER_SHA)
+        # apply-фаза сама запустила review (харнес, не оператор):
+        self.assertEqual(len(self.app.posts), 1, self.app.posts)
+        path, payload = self.app.posts[0]
+        self.assertEqual(path, "/repos/free-autonomy-harness/fah-verify/dispatches")
+        self.assertEqual(payload["event_type"], "meta-review")
+        client = payload["client_payload"]
+        self.assertEqual(client["mode"], "manual-channel")
+        self.assertEqual(client["channel_id"], "fah-shell-5")
+        self.assertEqual(client["head_sha"], OTHER_SHA)
+        dispatched = [
+            item for item in plan["dispatched"] if item.get("kind") == "meta_review"
+        ]
+        self.assertEqual(len(dispatched), 1)
+        self.assertTrue(dispatched[0]["dispatched"])
 
     def test_meta_review_api_error_skips_candidate(self) -> None:
         # 5xx на чтении meta-review -- сбой одного кандидата: train скипает
@@ -5023,10 +5048,11 @@ class WorkflowTest(unittest.TestCase):
         self.assertLess(steps.index("Admin App token"), steps.index("Run merge train"))
 
     def test_app_token_is_write_only(self) -> None:
-        # App-токен -- только POST dispatch'ей. Без permission-* он получал
-        # ВСЕ права установки; permission-* на чтение не запрашиваются, потому
-        # что checks/statuses установке не выданы (live permission-зонд), а
-        # чтения обслуживает GITHUB_TOKEN.
+        # App-токен -- только POST dispatch'ей (script GET'ы не делает этим
+        # клиентом). permission-* НЕ сужаем, как у merger'а: суженный
+        # permission-actions токен получил 403 на всех repository_dispatch
+        # meta-review в fah-verify (run 51265634396). Сужение -- только
+        # repositories-список; чтения обслуживает GITHUB_TOKEN.
         steps = {
             str(step.get("name") or ""): step
             for step in self.doc["jobs"]["train"]["steps"]
@@ -5034,12 +5060,14 @@ class WorkflowTest(unittest.TestCase):
         with_ = steps["Admin App token"]["with"]
         self.assertEqual(
             set(with_),
-            {
-                "app-id", "private-key", "owner", "repositories",
-                "permission-actions",
-            },
+            {"app-id", "private-key", "owner", "repositories"},
         )
-        self.assertEqual(with_["permission-actions"], "write")
+        self.assertFalse(
+            [key for key in with_ if str(key).startswith("permission-")]
+        )
+        repos = str(with_["repositories"]).split(",")
+        self.assertIn("fah-verify", repos)
+        self.assertIn("fah-proxy", repos)
 
     def test_run_step_gets_read_and_write_tokens_separately(self) -> None:
         # GH_TOKEN -- read-клиент (workflow token), APP_TOKEN -- write-клиент

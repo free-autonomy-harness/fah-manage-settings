@@ -105,6 +105,8 @@ class SplitRunner:
             return ac.CommandResult(
                 0, json.dumps({"number": SELF_PR, "url": "https://example.test/pull/42"})
             )
+        if argv[1:3] == ["pr", "edit"]:
+            return ac.CommandResult(0, "https://example.test/pull/42\n")
         raise AssertionError(f"unexpected gh call: {argv}")
 
 
@@ -448,6 +450,14 @@ class ApplyTest(unittest.TestCase):
             if call[:2] == ["git", "commit"] and "self-channel" in " ".join(call)
         )
         self.assertLess(create_index, self_commit_index)
+        # Тело PR обновлено ПОСЛЕ self-коммита и описывает оба канала.
+        edit_index = next(
+            i for i, call in enumerate(runner.calls) if call[:3] == ["gh", "pr", "edit"]
+        )
+        self.assertGreater(edit_index, self_commit_index)
+        edit_body = " ".join(runner.calls[edit_index])
+        self.assertIn("Self-канал этого policy-PR", edit_body)
+        self.assertIn(f"fah-manage-settings-{SELF_PR}", edit_body)
 
     def test_live_head_mismatch_skips_without_git_writes(self) -> None:
         self.route_source_pull(head_sha=OTHER_SHA)
@@ -539,6 +549,22 @@ class ApplyTest(unittest.TestCase):
         github_cls.assert_called_once_with(token=read_token)
         apply_mock.assert_called_once()
         self.assertNotIn(secret, stdout.getvalue())
+
+    def test_git_identity_defaults_set_and_explicit_kept(self) -> None:
+        env: dict[str, str] = {}
+        ac._ensure_git_identity(env)
+        self.assertEqual(env["GIT_AUTHOR_NAME"], ac.GIT_IDENTITY_NAME)
+        self.assertEqual(env["GIT_AUTHOR_EMAIL"], ac.GIT_IDENTITY_EMAIL)
+        self.assertEqual(env["GIT_COMMITTER_NAME"], ac.GIT_IDENTITY_NAME)
+        self.assertEqual(env["GIT_COMMITTER_EMAIL"], ac.GIT_IDENTITY_EMAIL)
+        explicit = {
+            "GIT_AUTHOR_NAME": "custom",
+            "GIT_AUTHOR_EMAIL": "custom@example.invalid",
+        }
+        ac._ensure_git_identity(explicit)
+        self.assertEqual(explicit["GIT_AUTHOR_NAME"], "custom")
+        self.assertEqual(explicit["GIT_AUTHOR_EMAIL"], "custom@example.invalid")
+        self.assertEqual(explicit["GIT_COMMITTER_NAME"], ac.GIT_IDENTITY_NAME)
 
     def test_tokens_are_never_printed_or_passed_in_argv(self) -> None:
         secret = "ghp_" + "x" * 24

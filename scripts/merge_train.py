@@ -114,8 +114,11 @@ mergeable, native checks success на exact head, независимый meta-re
 approve на exact head, запись отсутствует в live main и открытых policy-PR)
 формирует policy-драфт через ``channel_gen add`` + offline strict gate.
 Предложения кладутся в plan artifact (``auto_channels.proposed``), а PR
-открывает отдельный workflow ``auto-channel.yml``; сам train для них ничего
-не пишет и не диспатчит.
+открывает отдельный workflow ``auto-channel.yml``; train для них PR не
+пишет. Если meta-review на exact SHA ещё нет (kind=none; cached reject
+сюда не относится), train в apply-фазе сам диспатчит его (manual-channel,
+лимит ``AUTO_REVIEW_DISPATCH_LIMIT`` за цикл) — оператор для этого не
+нужен; proposal канала появится следующим циклом при approve.
 
 Никаких direct merge/force/самодельных check-run'ов: мутирующие операции --
 ``POST .../manual-dev-merge.yml/dispatches``, ``POST <repo>/actions/workflows/
@@ -3057,6 +3060,11 @@ def snap_prioritize(
 AUTO_CHANNELS_ENV = "HARNESS_AUTO_CHANNELS"
 AUTO_CHANNELS_TRUE = frozenset({"1", "true", "yes", "on"})
 AUTO_CHANNEL_MARKER = "[auto-channel]"
+# Сколько meta-review можно запустить за один цикл train'а для PR без
+# канала (review отсутствует на exact SHA): все review-потоки всё равно
+# сериализуются lease'ами ревьюера, а без лимита один цикл высыпал бы
+# десятки dispatch'ей в занятые потоки (capacity exhausted).
+AUTO_REVIEW_DISPATCH_LIMIT = 6
 
 
 def auto_channels_flag(env: Mapping[str, str] | None = None) -> tuple[bool, str]:
@@ -3315,6 +3323,7 @@ def plan_auto_channels(
         "repositories": [],
         "proposed": [],
         "skipped": [],
+        "meta_review_dispatches": [],
     }
     if not enabled:
         return plan
@@ -3395,6 +3404,30 @@ def plan_auto_channels(
                     candidate.channel_id,
                     f"meta-review недоступен: HTTP {exc.status}",
                 )
+                continue
+            if review.kind == "none":
+                # Чека на exact SHA ещё нет: харнес запускает review сам
+                # (оператор больше не нужен для каждого PR). В apply-фазе
+                # main dispatch'ит meta-review с proposed channel_id;
+                # approve придёт следующим циклом -> proposal канала.
+                # Cached reject сюда не попадает (kind=reject -> skip ниже).
+                if len(plan["meta_review_dispatches"]) < AUTO_REVIEW_DISPATCH_LIMIT:
+                    plan["meta_review_dispatches"].append(
+                        {
+                            "repository": candidate.repo,
+                            "pr": candidate.pr,
+                            "channel_id": candidate.channel_id,
+                            "head_sha": candidate.head_sha,
+                            "head_ref": candidate.head_ref,
+                        }
+                    )
+                else:
+                    skip(
+                        candidate.repo,
+                        candidate.pr,
+                        candidate.channel_id,
+                        "meta-review: none (лимит review-dispatch'ей за цикл)",
+                    )
                 continue
             if review.kind != "success":
                 skip(
@@ -3577,6 +3610,44 @@ def dispatch_merger(
         "ref": decision.dispatch_ref,
         "previous_run_ids": previous_run_ids,
     }
+
+
+def dispatch_auto_meta_review(gh: Any, entry: Mapping[str, Any]) -> dict[str, Any]:
+    """Запустить meta-review для PR без канала (exact SHA, manual-channel).
+
+    Ровно тот же payload, что шлёт merger для существующих каналов
+    (``mdm.dispatch_meta_review``); вердикт публикует независимый
+    ревьюер — train сам себе approve не выдаёт. Перед POST вызывающий
+    код (plan) уже проверил candidate: open/non-draft/base/mergeable/
+    native success на этом head; здесь только dispatch.
+    """
+    policy = mdm.ChannelPolicy(
+        channel_id=str(entry["channel_id"]),
+        enabled=False,
+        repository=str(entry["repository"]),
+        base_ref=DEFAULT_BRANCH,
+        head_ref=str(entry.get("head_ref") or ""),
+        pr=int(entry["pr"]),
+        native_checks=(),
+        issue=None,
+        issue_repo=None,
+        allowed_paths=None,
+    )
+    try:
+        mdm.dispatch_meta_review(gh, policy, str(entry["head_sha"]))
+    except Exception as exc:  # noqa: BLE001 -- fail-closed, но не падать
+        # ManualDevMergeError оборачивает GitHubError в __cause__ и теряет
+        # тело ответа; достаём его, иначе 403/422 недиагностируемы по логу.
+        cause = getattr(exc, "__cause__", None)
+        detail = f"{exc}"
+        body = str(getattr(cause, "body", "") or "").strip()
+        if body:
+            detail = f"{detail} | cause: {body[:300]}"
+        return {
+            "dispatched": False,
+            "reason": f"meta-review dispatch не удался: {detail}",
+        }
+    return {"dispatched": True}
 
 
 def dispatch_producer(gh: Any, decision: Decision) -> dict[str, Any]:
@@ -4170,7 +4241,10 @@ def run_train(
     ]
     plan["selected"] = [decision.channel_id for decision in selected]
 
-    if not selected or mode != "apply":
+    meta_review_entries = (
+        (plan.get("auto_channels") or {}).get("meta_review_dispatches") or []
+    )
+    if mode != "apply" or (not selected and not meta_review_entries):
         emit()
         return 0
 
@@ -4221,6 +4295,20 @@ def run_train(
                     clock=clock,
                 )
         results.append({"channel_id": chosen.channel_id, **dispatched})
+    # PR без канала и без meta-review: запуск review -- работа харнеса,
+    # а не оператора. Сбой dispatch'а -- failed (exit != 0), как у merger'ов.
+    for entry in meta_review_entries:
+        meta_result = dispatch_auto_meta_review(gh, entry)
+        results.append(
+            {
+                "channel_id": str(entry.get("channel_id") or ""),
+                "kind": "meta_review",
+                "repository": entry.get("repository"),
+                "pr": entry.get("pr"),
+                "head_sha": entry.get("head_sha"),
+                **meta_result,
+            }
+        )
     plan["dispatched"] = results
     plan["waited"] = waited
     emit()

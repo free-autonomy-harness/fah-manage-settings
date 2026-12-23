@@ -1,9 +1,10 @@
 """P-H2.7a: авторитетная регрессия иммунитета reviewer/merger.
 
 ``fah-verify`` и ``manage-settings`` — репозитории, куда агент не должен
-попасть ни через target-манифест, ни через карту настроек, ни через task-ветку.
-Этот файл находится в immune-репозитории и потому является авторитетной
-проверкой (в отличие от вспомогательных тестов в ``core/tests``).
+попасть ни через target-манифест, ни через task-ветку. Защита main у
+manage-settings при этом задаётся декларативно в ``settings.yml``
+(owner 2026-12-22), а не ручной правкой API. Этот файл находится в
+immune-репозитории и потому является авторитетной проверкой.
 """
 from __future__ import annotations
 
@@ -56,20 +57,27 @@ class SettingsImmunityTest(unittest.TestCase):
     def setUpClass(cls) -> None:
         cls.settings = apply.load_manifest(SETTINGS)
 
-    def test_settings_excludes_manage_settings(self) -> None:
-        excluded = {
-            str(repo).lower()
-            for repo in (self.settings.get("exclude_repositories") or [])
-        }
-        self.assertIn(MANAGE_SETTINGS_REPO, excluded)
-
-        # Исключение не должно обходиться явным элементом repositories:
-        # apply_protection обрабатывает explicit entries независимо от exclude.
+    def test_manage_settings_protection_is_declarative(self) -> None:
+        # Owner 2026-12-22: защита main fah-manage-settings задаётся этим
+        # манифестом, а не ручной правкой через API (ручная правка = drift,
+        # который затрёт следующий прогон manage / settings).
         explicit = {
-            str(entry.get("repo") or "").lower()
+            str(entry.get("repo") or "").lower(): entry
             for entry in (self.settings.get("repositories") or [])
         }
-        self.assertNotIn(MANAGE_SETTINGS_REPO, explicit)
+        entry = explicit.get(MANAGE_SETTINGS_REPO)
+        self.assertIsNotNone(entry, "fah-manage-settings должен быть явной записью")
+        protection = (entry or {}).get("protection") or {}
+        self.assertEqual(
+            protection.get("required_checks"), ["test", "channel-policy"]
+        )
+        self.assertTrue(protection.get("require_pull_request"))
+        self.assertFalse(protection.get("enforce_admins", True))
+        self.assertFalse(protection.get("allow_force_pushes", True))
+        self.assertFalse(protection.get("allow_deletions", True))
+        # Иммунитет сохраняется: явная запись защиты не даёт target-алиаса
+        # (test_targets_mapping_has_no_verify_or_manage_settings) и не создаёт
+        # task-ветки (test_task_branches_not_created_for_immune_repos).
 
     def test_targets_mapping_has_no_verify_or_manage_settings(self) -> None:
         targets = self.settings.get("targets") or {}
