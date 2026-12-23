@@ -1708,7 +1708,15 @@ class SelfTest(ChannelGenCase):
         self.assertIn("    head_ref: feat/channel-gen-pr2", text)
         self.assertIn("      - manual-dev-channels.yml", text)
         self.assertIn("      - tests/test_manual_dev_merge.py", text)
-        self.assertIn(f"Verified head {sha}", text)
+        # Self-аудит не утверждает head/native/mergeable (снимок до коммита
+        # всегда про предыдущий head): merger перепроверяет их live.
+        self.assertNotIn("Verified head", text)
+        self.assertNotIn("native test=", text)
+        self.assertNotIn("mergeable_state=", text)
+        for line in cg.self_audit_comment_lines(
+            pr=74, branch="feat/channel-gen-pr2"
+        ):
+            self.assertIn(line, text)
         guard_after = cg.GuardTest(guard_path)
         self.assertIn(
             "fah-manage-settings-74",
@@ -1753,8 +1761,13 @@ class SelfTest(ChannelGenCase):
         self.assertFalse(outcome.refused)
         self.assertEqual(outcome.actions[0].action, "update-comment")
         text = manifest_path.read_text(encoding="utf-8")
-        self.assertIn(f"Verified head {new_sha}", text)
-        self.assertNotIn(f"Verified head {old_sha}", text)
+        self.assertNotIn("Verified head", text)
+        self.assertNotIn(f"native test=", text)
+        self.assertNotIn("mergeable_state=", text)
+        for line in cg.self_audit_comment_lines(
+            pr=74, branch="feat/channel-gen-pr2"
+        ):
+            self.assertIn(line, text)
         self.assertIn("Self-channel for PR #74 (PR2)", text)
         self.assertEqual(cg.PolicyManifest(manifest_path).raw_ids().count("fah-manage-settings-74"), 1)
         # Повторный запуск на том же head — no-op, файлы байт-в-байт.
@@ -1767,7 +1780,7 @@ class SelfTest(ChannelGenCase):
             (manifest_path.read_bytes(), guard_path.read_bytes()), snapshot
         )
         # Изменился только аудит-комментарий: ровно одна старая строка
-        # (Verified head с прежним head) заменена свежими строками аудита.
+        # (Verified head с прежним head) заменена неавторитетными строками.
         removed = [
             line[1:]
             for line in outcome.manifest_diff.splitlines()
@@ -1782,14 +1795,7 @@ class SelfTest(ChannelGenCase):
         self.assertIn(f"Verified head {old_sha}", removed[0])
         self.assertEqual(
             added,
-            cg.audit_comment_lines(
-                head_sha=new_sha,
-                native_checks=("test",),
-                native={"test": "success"},
-                mergeable_state="clean",
-                repo=SELF,
-                pr=74,
-            ),
+            cg.self_audit_comment_lines(pr=74, branch="feat/channel-gen-pr2"),
         )
 
     def test_self_refuses_closed_stacked_and_head_drift(self) -> None:
