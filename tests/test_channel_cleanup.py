@@ -10,6 +10,7 @@ audit-таблицей.  Каналы живых open PR не выключают
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import sys
 import tempfile
@@ -121,13 +122,20 @@ class CleanupRunner:
                     "number": number,
                     "title": opts["--title"],
                     "headRefName": opts["--head"],
+                    "headRepositoryOwner": {"login": "free-autonomy-harness"},
+                    "isCrossRepository": False,
                     "body": opts["--body"],
                 }
             )
             return ac.CommandResult(0, f"https://example.test/pull/{number}\n")
         if argv[1:3] == ["pr", "view"]:
             branch = argv[3]
-            pr = next(p for p in self.prs if p["headRefName"] == branch)
+            # Как gh в нашем репо: fork-PR с тем же именем ветки не находится.
+            pr = next(
+                p
+                for p in self.prs
+                if p["headRefName"] == branch and not p.get("isCrossRepository")
+            )
             return ac.CommandResult(
                 0,
                 json.dumps(
@@ -633,14 +641,125 @@ class WriteFlowTest(ChannelCleanupCase):
         self.assertEqual(second.status, "updated")
         self.assertEqual(second.pr, first.pr)
         new_calls = self.runner.calls[calls_before:]
-        self.assertTrue(
-            [call for call in new_calls if call[:3] == ["git", "push", "--force-with-lease"]],
-            "обновление ветки должно быть force-with-lease push",
+        pushes = [
+            call
+            for call in new_calls
+            if call[:2] == ["git", "push"]
+            and any(arg.startswith("--force-with-lease=") for arg in call)
+        ]
+        self.assertTrue(pushes, "обновление ветки должно быть force-with-lease push")
+        lease = next(
+            arg for arg in pushes[0] if arg.startswith("--force-with-lease=")
+        )
+        # Явный lease: ветка и exact SHA, а не молчаливое доверие tracking-ref.
+        self.assertRegex(
+            lease, rf"^--force-with-lease={re.escape(cc.CLEANUP_BRANCH)}:[0-9a-f]{{40}}$"
         )
         self.assertEqual(
             cc.recorded_channels(self.runner.prs[0]["body"]),
             {"core-2", "core-3", "core-6"},
         )
+
+    def test_force_push_lease_blocks_stale_clobber(self) -> None:
+        """Устаревший tracking-ref не может затереть чужой push."""
+        self.fixture()
+        self.run_cleanup()
+        self.git("checkout", "-q", "main")
+        self.git("fetch", "-q", "origin", cc.CLEANUP_BRANCH)
+        stale = self.git(
+            "rev-parse", f"refs/remotes/origin/{cc.CLEANUP_BRANCH}"
+        ).stdout.strip()
+        # Кто-то ещё двигает remote-ветку; локально мы этого ещё не видели.
+        other = self.tmp / "other"
+        subprocess.run(["git", "clone", "-q", str(self.origin), str(other)], check=True)
+        for args in (
+            ("config", "user.name", "Other"),
+            ("config", "user.email", "other@example.invalid"),
+            ("checkout", "-q", cc.CLEANUP_BRANCH),
+        ):
+            subprocess.run(["git", *args], cwd=other, check=True, capture_output=True)
+        (other / "moved.txt").write_text("moved\n", encoding="utf-8")
+        subprocess.run(["git", "add", "."], cwd=other, check=True)
+        subprocess.run(["git", "commit", "-q", "-m", "moved"], cwd=other, check=True)
+        subprocess.run(["git", "push", "-q", "origin", cc.CLEANUP_BRANCH], cwd=other, check=True)
+        moved = subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            cwd=other,
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+        self.assertNotEqual(moved, stale)
+        with self.assertRaises(cc.ChannelCleanupError):
+            cc._push_branch(self.runner, self.root, cc.CLEANUP_BRANCH, force=True)
+        remote = subprocess.run(
+            ["git", "ls-remote", "--heads", str(self.origin), cc.CLEANUP_BRANCH],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout
+        self.assertIn(moved, remote, "чужой push не должен быть затёрт")
+        self.assertNotIn(stale, remote)
+
+    def test_race_uses_written_set_for_title_and_marker(self) -> None:
+        """origin/main уже содержит часть disable: title/marker -- written."""
+        self.fixture()
+        self.git("checkout", "-q", "-b", "race")
+        manifest = cg.PolicyManifest(self.manifest_path())
+        self.write(
+            POLICY_FILES[0],
+            manifest.with_disabled("core-2", "    # Disabled: race fixture."),
+        )
+        guard_source = cg.guard_remove_id(
+            cg.GuardTest(self.guard_path()).text or "",
+            cg.ENABLED_GUARD_TEST,
+            "core-2",
+        )
+        guard_source = cg.guard_set_assert(guard_source, "core-2", False)
+        guard_source = cg.guard_bump_counts(guard_source, 0, -1)
+        self.write(POLICY_FILES[1], guard_source)
+        self.git("add", ".")
+        self.git("commit", "-q", "-m", "race: core-2 already disabled")
+        self.git("push", "-q", "origin", "race:main")
+        self.git("checkout", "-q", "main")
+
+        result = self.run_cleanup()
+        self.assertEqual(result.status, "opened")
+        # dry-run видел {core-2, core-3}, записался только core-3.
+        self.assertEqual(set(result.channels), {"core-3"})
+        pr = self.runner.prs[0]
+        self.assertIn("disable 1 dead channel(s)", pr["title"])
+        self.assertEqual(cc.recorded_channels(pr["body"]), {"core-3"})
+        # Следующий прогон со свежим main -- уже no-op (маркер не завышен).
+        self.git("checkout", "-q", "main")
+        self.git("merge", "-q", "--ff-only", "origin/main")
+        calls_before = len(self.runner.calls)
+        second = self.run_cleanup()
+        self.assertEqual(second.status, "noop")
+        self.assertEqual(
+            [call for call in self.runner.calls[calls_before:] if call[0] == "git"],
+            [],
+        )
+
+    def test_fork_pr_with_same_branch_name_is_not_accepted(self) -> None:
+        """Fork-PR с тем же именем ветки/маркером -- не PR автоматики."""
+        self.fixture()
+        fork = {
+            "number": 900,
+            "title": f"{cc.CLEANUP_MARKER} fork copy",
+            "headRefName": cc.CLEANUP_BRANCH,
+            "headRepositoryOwner": {"login": "someone-else"},
+            "isCrossRepository": True,
+            "body": cc.body_marker(["core-2", "core-3"]),
+        }
+        self.runner.prs.append(fork)
+        result = self.run_cleanup()
+        self.assertEqual(result.status, "opened")
+        self.assertEqual(fork["body"], cc.body_marker(["core-2", "core-3"]))
+        self.assertEqual(len(self.runner.prs), 2)
+        ours = next(pr for pr in self.runner.prs if pr["number"] == result.pr)
+        self.assertEqual(ours["headRefName"], cc.CLEANUP_BRANCH)
+        self.assertFalse(ours["isCrossRepository"])
 
     def test_api_error_fails_closed(self) -> None:
         self.fixture()

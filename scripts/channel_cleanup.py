@@ -183,12 +183,18 @@ def recorded_channels(body: str | None) -> set[str] | None:
 def render_pr_body(
     *,
     outcome: cg.CleanupOutcome,
+    channels: Sequence[str],
     base_sha: str,
     self_channel: str | None,
     marker: bool,
 ) -> str:
-    """Тело policy-PR: owner-запрос, audit-таблица, гейты и (финал) маркер."""
-    targets = disable_targets(outcome)
+    """Тело policy-PR: owner-запрос, audit-таблица, гейты и (финал) маркер.
+
+    ``channels`` -- фактически записанный набор (written), не dry-run:
+    иначе маркер при гонке завышен и следующий прогон делает лишний
+    force-push.
+    """
+    targets = sorted(channels)
     sections = [
         "## Автоматическая чистка мёртвых manual-dev каналов",
         "",
@@ -259,7 +265,7 @@ def list_open_prs(runner: ac.Runner, root: Path) -> list[dict[str, Any]]:
             "--state",
             "open",
             "--json",
-            "number,title,headRefName,body",
+            "number,title,headRefName,headRepositoryOwner,isCrossRepository,body",
             "--limit",
             str(ac.OPEN_PR_LIST_LIMIT),
         ],
@@ -278,9 +284,22 @@ def list_open_prs(runner: ac.Runner, root: Path) -> list[dict[str, Any]]:
 def find_cleanup_pr(
     open_prs: Sequence[dict[str, Any]],
 ) -> dict[str, Any] | None:
-    """Открытый cleanup-PR на выделенной ветке; чужой PR -- отказ."""
+    """Открытый cleanup-PR автоматики на выделенной ветке.
+
+    Только PR из НАШЕГО репо: fork-PR с той же веткой и тем же маркером в
+    title -- чужой head, его нельзя принимать за PR автоматики (и тем более
+    редактировать).  Same-repo PR на этой ветке без маркера -- отказ.
+    """
+    owner = SELF_REPO.split("/", 1)[0]
     for item in open_prs:
         if str(item.get("headRefName") or "") != CLEANUP_BRANCH:
+            continue
+        if bool(item.get("isCrossRepository")):
+            continue
+        head_owner = str(
+            ((item.get("headRepositoryOwner") or {}).get("login")) or ""
+        )
+        if head_owner != owner:
             continue
         if not str(item.get("title") or "").startswith(CLEANUP_MARKER):
             raise ChannelCleanupError(
@@ -299,6 +318,46 @@ def _git(
 
 def _gh(runner: ac.Runner, root: Path, *args: str) -> ac.CommandResult:
     return runner.run(["gh", *args], cwd=root, check=True)
+
+
+def _push_branch(
+    runner: ac.Runner, root: Path, branch: str, *, force: bool
+) -> None:
+    """Push ветки; force -- только с ЯВНЫМ lease по tracking-ref.
+
+    Неявный ``--force-with-lease`` молча доверяет локальному
+    remote-tracking ref; явная форма фиксирует ожидаемый SHA в самой
+    команде, и устаревшее локальное представление не может затереть чужой
+    push (git отклонит «stale info»).  Нет exact SHA tracking-ref --
+    отказ, а не push без lease.
+    """
+    if not force:
+        _git(runner, root, "push", "-u", "origin", branch)
+        return
+    resolved = _git(
+        runner,
+        root,
+        "rev-parse",
+        "--verify",
+        "--quiet",
+        f"refs/remotes/origin/{branch}",
+        check=False,
+    )
+    expected = resolved.stdout.strip() if resolved.returncode == 0 else ""
+    if not mdm.SHA_RE.fullmatch(expected):
+        raise ChannelCleanupError(
+            f"force-push {branch}: нет exact SHA локального tracking-ref "
+            f"(origin/{branch}={expected or 'missing'}); clobber запрещён"
+        )
+    _git(
+        runner,
+        root,
+        "push",
+        f"--force-with-lease={branch}:{expected}",
+        "-u",
+        "origin",
+        branch,
+    )
 
 
 def _offline_gate(read_client: Any, root: Path) -> None:
@@ -389,10 +448,22 @@ def run_cleanup(
             "noop", reason, actions=written.actions, findings=written.findings
         )
     _offline_gate(read_client, root)
+    # Фактически записанный набор, а не dry-run: origin/main мог уже содержать
+    # часть disable'ей (гонка), и завышенный title/marker вызвал бы лишний
+    # force-push следующим прогоном.
+    written_targets = disable_targets(written)
+    if not written_targets:  # pragma: no cover - changed=True это исключает
+        raise ChannelCleanupError(
+            "cleanup записал изменения, но не вернул disable-действий; отказ"
+        )
 
-    title = f"{CLEANUP_MARKER} disable {len(targets)} dead channel(s)"
+    title = f"{CLEANUP_MARKER} disable {len(written_targets)} dead channel(s)"
     initial_body = render_pr_body(
-        outcome=written, base_sha=base_sha, self_channel=None, marker=False
+        outcome=written,
+        channels=written_targets,
+        base_sha=base_sha,
+        self_channel=None,
+        marker=False,
     )
     pushed = False
     pr_created = False
@@ -404,22 +475,15 @@ def run_cleanup(
             root,
             "commit",
             "-m",
-            f"policy: auto cleanup {len(targets)} merged/closed channels",
+            f"policy: auto cleanup {len(written_targets)} merged/closed channels",
         )
         if existing is None:
-            _git(runner, root, "push", "-u", "origin", CLEANUP_BRANCH)
+            _push_branch(runner, root, CLEANUP_BRANCH, force=False)
         else:
-            # -u обязателен: checkout -B от origin/main выставил upstream
-            # origin/main, и голый `git push` в self-шаге упал бы на нём.
-            _git(
-                runner,
-                root,
-                "push",
-                "--force-with-lease",
-                "-u",
-                "origin",
-                CLEANUP_BRANCH,
-            )
+            # -u внутри _push_branch обязателен: checkout -B от origin/main
+            # выставил upstream origin/main, и голый `git push` в self-шаге
+            # упал бы на нём.
+            _push_branch(runner, root, CLEANUP_BRANCH, force=True)
         pushed = True
         if existing is None:
             _gh(
@@ -488,6 +552,7 @@ def run_cleanup(
             _git(runner, root, "push")
         final_body = render_pr_body(
             outcome=written,
+            channels=written_targets,
             base_sha=base_sha,
             self_channel=f"{SELF_CHANNEL_PREFIX}-{number}",
             marker=True,
@@ -506,13 +571,13 @@ def run_cleanup(
             )
         raise
     status = "updated" if existing is not None else "opened"
-    reason = f"{status} cleanup PR #{number} ({len(targets)} канал(ов))"
+    reason = f"{status} cleanup PR #{number} ({len(written_targets)} канал(ов))"
     out(reason)
     return CleanupRun(
         status,
         reason,
         pr=number,
-        channels=tuple(targets),
+        channels=tuple(written_targets),
         actions=written.actions,
         findings=written.findings,
     )
