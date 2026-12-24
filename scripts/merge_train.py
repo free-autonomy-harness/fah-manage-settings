@@ -215,10 +215,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import channel_gen as cg  # noqa: E402
 import manual_dev_merge as mdm  # noqa: E402
 import snap_priority  # noqa: E402
+from fah_config import canonical_owner, canonical_repo  # noqa: E402
 from gh import GitHub, GitHubError  # noqa: E402
 
-OWNER = "free-autonomy-harness"
-MANAGE_REPO = "free-autonomy-harness/fah-manage-settings"
+OWNER = canonical_owner()
+MANAGE_REPO = canonical_repo("manage")
 DEFAULT_MANIFEST = ROOT / "manual-dev-channels.yml"
 
 MERGER_WORKFLOW_FILE = "manual-dev-merge.yml"
@@ -1139,7 +1140,7 @@ def _fah_verify_producer_inputs(pr: int, head_sha: str) -> dict[str, str]:
     return {
         "mode": "ref",
         "target": "core",
-        "target_repo": "free-autonomy-harness/fah-verify",
+        "target_repo": canonical_repo("verify"),
         "head_sha": head_sha,
     }
 
@@ -1155,29 +1156,29 @@ def _fah_verify_producer_inputs(pr: int, head_sha: str) -> dict[str, str]:
 #     постит harness/verify, не найдено: mapping None, train это логирует
 #     и не выдумывает producer.
 PRODUCERS: dict[str, ProducerSpec | None] = {
-    "free-autonomy-harness/fah-core": ProducerSpec(
-        repository="free-autonomy-harness/fah-core",
+    canonical_repo("core"): ProducerSpec(
+        repository=canonical_repo("core"),
         workflow="verify-pr.yml",
         ref="main",
         produced_statuses=("harness/verify", "external/verify"),
         inputs=_fah_core_producer_inputs,
         note="core / verify-pr: trusted harness/verify + external verify dispatch",
     ),
-    "free-autonomy-harness/fah-verify": ProducerSpec(
-        repository="free-autonomy-harness/fah-verify",
+    canonical_repo("verify"): ProducerSpec(
+        repository=canonical_repo("verify"),
         workflow="verify.yml",
         ref="main",
         produced_statuses=("external/verify",),
         inputs=_fah_verify_producer_inputs,
         note="external / verify: ставит external/verify, harness/verify не производит",
     ),
-    "free-autonomy-harness/fah-work": None,
-    "free-autonomy-harness/fah-shell": None,
-    "free-autonomy-harness/fah-console": None,
-    "free-autonomy-harness/fah-connection": None,
-    "free-autonomy-harness/fah-manage-settings": None,
-    "free-autonomy-harness/fah-docs": None,
-    "free-autonomy-harness/dev-oauth": None,
+    canonical_repo("work"): None,
+    canonical_repo("shell"): None,
+    canonical_repo("console"): None,
+    canonical_repo("connection"): None,
+    canonical_repo("manage"): None,
+    canonical_repo("docs"): None,
+    f"{OWNER}/dev-oauth": None,
 }
 
 

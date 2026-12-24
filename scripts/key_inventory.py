@@ -49,8 +49,11 @@ LIMIT_ENV_PREFIX = "HARNESS_KEY_LIMIT_"
 DEFAULT_CORRIDOR = 1
 # Разрешённые top-level ключи конфига: providers читает этот inventory,
 # models.<alias> -- decision-клиент (Nemotron), merge -- retry-policy merge-train,
-# version -- схема файла. Неизвестный ключ по-прежнему fail-closed.
-_ALLOWED_TOP_LEVEL = frozenset({"merge", "version", "providers", "models"})
+# version -- схема файла, owner/repos -- identity-карта A-39 (scripts/fah_config.py).
+# Неизвестный ключ по-прежнему fail-closed.
+_ALLOWED_TOP_LEVEL = frozenset(
+    {"merge", "version", "providers", "models", "owner", "repos"}
+)
 
 _DIGITS_RE = re.compile(r"^[0-9]+$")
 _NAME_RE = re.compile(r"^[A-Z][A-Z0-9_]*$")

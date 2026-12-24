@@ -44,6 +44,7 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from fah_config import canonical_repo  # noqa: E402
 from gh import GitHub, GitHubError  # noqa: E402
 
 # Allow-list P-H2.5 (те же компоненты, что и у мета-редактора в core).
@@ -54,7 +55,7 @@ ALLOWED_FILES = frozenset({"scripts/prompt.md", "memory/playbook.md"})
 PR_LABEL = "harness:meta-edit"
 CHECK_NAME = "meta-review"
 PAUSE_VARIABLE = "HARNESS_META_EDIT_PAUSE"
-DEFAULT_REPO = "free-autonomy-harness/fah-work"
+DEFAULT_REPO = canonical_repo("work")
 
 # M-02: target repo разрешён только из allow-list (deny by default).
 ALLOWED_REPOS = frozenset({DEFAULT_REPO})

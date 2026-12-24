@@ -74,6 +74,7 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from fah_config import canonical_repo  # noqa: E402
 from gh import GitHub, GitHubError  # noqa: E402
 from review_stream_dispatch import (  # noqa: E402
     select_review_stream,
@@ -96,7 +97,7 @@ from harness_edit_merge import (  # noqa: E402
 
 KernelMergeError = HarnessEditMergeError
 
-DEFAULT_REPO = "free-autonomy-harness/fah-core"
+DEFAULT_REPO = canonical_repo("core")
 # M-02-стиль: target repo — deny by default, только fah-core.
 ALLOWED_REPOS = frozenset({DEFAULT_REPO})
 # Ветки, которые harness создаёт под задачи: harness/issue-<N>,
@@ -113,7 +114,7 @@ PAUSE_VARIABLE = "HARNESS_META_EDIT_PAUSE"
 HARD_PAUSE_VARIABLE = "HARNESS_PAUSED"
 REQUIRED_STATUSES = ("harness/verify", "external/verify")
 DEFAULT_NATIVE_CHECK = "test"
-DEFAULT_VERIFY_REPO = "free-autonomy-harness/fah-verify"
+DEFAULT_VERIFY_REPO = canonical_repo("verify")
 VERIFY_REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 # Ожидание свежего meta-review на новом head после rebase (секунд).
 DEFAULT_REVIEW_WAIT_SECONDS = 1200.0

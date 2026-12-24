@@ -107,7 +107,7 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
           # M-02: target repo зафиксирован, input `repo` удалён.
-          MERGE_REPO: free-autonomy-harness/fah-work
+          MERGE_REPO: ${{ format('{0}/fah-work', github.repository_owner) }}
           MERGE_PR: ${{ inputs.pr }}
           # Kill switch: repo variable репозитория настроек. Пусто = не задана;
           # дополнительно merger проверяет переменную в целевом репозитории.

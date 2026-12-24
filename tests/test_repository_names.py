@@ -50,7 +50,10 @@ class ManageRepositoryNameTest(unittest.TestCase):
 
         edit = (WORKFLOWS / "harness-edit-merge.yml").read_text(encoding="utf-8")
         self.assertIn("repositories: fah-work", edit)
-        self.assertIn("MERGE_REPO: free-autonomy-harness/fah-work", edit)
+        self.assertIn(
+            "MERGE_REPO: ${{ format('{0}/fah-work', github.repository_owner) }}",
+            edit,
+        )
         self.assertNotIn("harness-work", edit)
 
         manual = (WORKFLOWS / "manual-dev-merge.yml").read_text(encoding="utf-8")
@@ -64,11 +67,16 @@ class ManageRepositoryNameTest(unittest.TestCase):
 
     def test_supporting_workflows_checkout_current_core(self) -> None:
         repo_new = (WORKFLOWS / "repo-new.yml").read_text(encoding="utf-8")
-        self.assertIn("repository: free-autonomy-harness/fah-core", repo_new)
+        self.assertIn(
+            "repository: ${{ format('{0}/fah-core', github.repository_owner) }}",
+            repo_new,
+        )
         self.assertNotIn("free-autonomy-harness/harness-core", repo_new)
 
         permissions = (WORKFLOWS / "app-permissions.yml").read_text(encoding="utf-8")
-        self.assertIn("--post-to free-autonomy-harness/fah-core#15", permissions)
+        self.assertIn(
+            '--post-to "${GITHUB_REPOSITORY_OWNER}/fah-core#15"', permissions
+        )
         self.assertNotIn("free-autonomy-harness/harness-core#15", permissions)
 
 

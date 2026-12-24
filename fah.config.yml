@@ -1,3 +1,17 @@
+# Identity репозиториев харнеса (A-39): owner + repos (роль → каноническое
+# имя БЕЗ owner). Магазинная карта: scripts/fah_config.py canonical_repo()
+# сверяет её с REPO_ANCHOR-пином (fail-closed при дрейфе).
+owner: free-autonomy-harness
+repos:
+  core: fah-core
+  manage: fah-manage-settings
+  verify: fah-verify
+  work: fah-work
+  shell: fah-shell
+  docs: fah-docs
+  connection: fah-connection
+  console: fah-console
+
 # fah.config.yml v1 — декларативный конфиг ключей провайдеров.
 #
 # Здесь только имена, диапазоны и лимиты. Значений секретов нет и быть не
