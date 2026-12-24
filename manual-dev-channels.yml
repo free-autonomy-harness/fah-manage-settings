@@ -10855,3 +10855,18 @@ channels:
       - tests/test_extract_lesson.py
       - tests/test_harness2_report.py
       - tests/test_harness_bench.py
+
+  fah-manage-settings-309:
+    # Self-channel for #309 auto/channel/fah-shell-57-114ffcc6cbf8; generated_at 2026-12-24
+    # head/native/mergeable are validated live by the trusted merger; snapshot is not authoritative
+    enabled: true
+    repository: free-autonomy-harness/fah-manage-settings
+    base_ref: main
+    head_ref: auto/channel/fah-shell-57-114ffcc6cbf8
+    pr: 309
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - manual-dev-channels.yml
+      - tests/test_manual_dev_merge.py
