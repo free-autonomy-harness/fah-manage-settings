@@ -10846,3 +10846,18 @@ channels:
     allowed_paths:
       - .github/workflows/test.yml
       - tests/test_publish_lessons.py
+
+  fah-manage-settings-308:
+    # Self-channel for #308 auto/channel/fah-shell-58-f7cd7cde5131; generated_at 2026-12-24
+    # head/native/mergeable are validated live by the trusted merger; snapshot is not authoritative
+    enabled: true
+    repository: free-autonomy-harness/fah-manage-settings
+    base_ref: main
+    head_ref: auto/channel/fah-shell-58-f7cd7cde5131
+    pr: 308
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - manual-dev-channels.yml
+      - tests/test_manual_dev_merge.py
