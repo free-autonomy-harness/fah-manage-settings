@@ -10846,3 +10846,19 @@ channels:
     allowed_paths:
       - scripts/manual_dev_merge.py
       - tests/test_review_fix_stale_guard.py
+
+  fah-manage-settings-307:
+    # Self-channel for #307 auto/channel/fah-manage-settings-240-2bf1cb1f4072
+    # generated_at 2026-12-24; head/native/mergeable are validated live by the trusted merger
+    # snapshot is not authoritative
+    enabled: true
+    repository: free-autonomy-harness/fah-manage-settings
+    base_ref: main
+    head_ref: auto/channel/fah-manage-settings-240-2bf1cb1f4072
+    pr: 307
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - manual-dev-channels.yml
+      - tests/test_manual_dev_merge.py
