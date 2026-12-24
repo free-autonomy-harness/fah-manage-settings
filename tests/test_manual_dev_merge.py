@@ -807,6 +807,18 @@ class ManifestTest(unittest.TestCase):
                 "fah-connection-21",
                 "fah-connection-22",
                 "fah-manage-settings-232",
+                "fah-console-51",
+                "fah-manage-settings-237",
+                "core-417",
+                "fah-manage-settings-258",
+                "fah-manage-settings-239",
+                "fah-manage-settings-265",
+                "fah-console-53",
+                "fah-manage-settings-267",
+                "core-420",
+                "fah-manage-settings-270",
+                "fah-docs-54",
+                "fah-manage-settings-271",
                 "fah-manage-settings-233",
                 "fah-manage-settings-231",
                 "fah-manage-settings-236",
@@ -814,8 +826,8 @@ class ManifestTest(unittest.TestCase):
         )
 
     def test_required_channels_and_frozen_policy_are_exact(self) -> None:
-        self.assertEqual(len(POLICIES), 577)
-        self.assertEqual(sum(1 for policy in POLICIES.values() if policy.enabled), 44)
+        self.assertEqual(len(POLICIES), 589)
+        self.assertEqual(sum(1 for policy in POLICIES.values() if policy.enabled), 56)
         self.assertEqual(
             set(POLICIES),
             {
@@ -1451,6 +1463,18 @@ class ManifestTest(unittest.TestCase):
                 "fah-connection-21",
                 "fah-connection-22",
                 "fah-manage-settings-232",
+                "fah-console-51",
+                "fah-manage-settings-237",
+                "core-417",
+                "fah-manage-settings-258",
+                "fah-manage-settings-239",
+                "fah-manage-settings-265",
+                "fah-console-53",
+                "fah-manage-settings-267",
+                "core-420",
+                "fah-manage-settings-270",
+                "fah-docs-54",
+                "fah-manage-settings-271",
                 "fah-manage-settings-233",
                 "fah-manage-settings-231",
                 "fah-manage-settings-236",

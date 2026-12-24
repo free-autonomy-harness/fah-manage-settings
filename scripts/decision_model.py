@@ -1,40 +1,46 @@
 #!/usr/bin/env python3
-"""Decision-слой SubQ Snap: типизированные решения для merge-train и triage.
+"""Decision-слой харнеса: типизированные решения на NVIDIA Nemotron.
 
-SubQ Snap отвечает только на объявленные вопросы (``noul``/``choice``/``score``)
+Модель отвечает только на объявленные вопросы (``noul``/``choice``/``score``)
 и возвращает вероятности, а не свободный текст. Клиент нужен там, где харнесу
 требуется дискретный выбор: приоритизация готовых PR в merge-train, triage
-issue. Решение остаётся за кодом: модель даёт суждение, пороги и действия
-определяет вызывающий.
+issue, классификация producer-сбоя. Решение остаётся за кодом: модель даёт
+суждение, пороги и действия определяет вызывающий.
+
+Единственный upstream-протокол -- OpenAI-совместимый NVIDIA chat-completions
+(``POST {base_url}/chat/completions``); ответ модели -- строгий JSON
+``{"answers": {<name>: <answer>}}``, который валидируется до возврата.
 
 Конфиг декларативный, секретов в файле нет::
 
     models:
       snap:
-        provider: subq
-        api: systemone
-        base_url: https://api.subq.ai/v1
-        key_env: SUBQ_API_KEY   # ИМЯ переменной окружения, а не ключ
-        model: subq-snap-latest
+        provider: nvidia
+        base_url: https://integrate.api.nvidia.com/v1
+        key_env: NVIDIA_API_KEY   # ИМЯ переменной окружения, а не ключ
+        model: nvidia/nemotron-3.5-super-vl-120b-a12b
         timeout: 60
         queue: service
 
 Если ``fah.config.yml`` нет (или в нём нет нужного alias), действуют
-env-переменные ``SUBQ_API_KEY``, ``SUBQ_BASE_URL``, ``SUBQ_SNAP_MODEL``,
-``SUBQ_SNAP_TIMEOUT`` и документированные дефолты. Значение ключа никогда не
-логируется и не попадает в текст исключений.
+env-переменные ``HARNESS_DECISION_BASE_URL``, ``HARNESS_DECISION_MODEL``,
+``HARNESS_DECISION_TIMEOUT`` и документированные дефолты. Значение ключа
+никогда не логируется и не попадает в текст исключений.
 
-Контракт API (docs.subq.ai): ``POST {base_url}/{api}`` с телом
-``{"model", "state", "questions", "images"?, "store"?}``; успешный ответ
-``{"model", "answers", "usage"}``. ``401``/``402``/``403``/``422`` не
-ретраятся; ``429``/``5xx``/``503``/``529`` ретраятся с ``Retry-After`` или
-backoff в пределах общего ``timeout``.
+Ретраи: только ``429``/``5xx`` с ``Retry-After`` или backoff в пределах общего
+``timeout``; прочие ``4xx`` не лечатся повтором.
+
+Политика хранения: клиент не отправляет провайдеру флаг сохранения (``store``
+не входит в контракт NVIDIA chat-completions), ответ валидируется и
+возвращается вызывающему; сам харнес решений не хранит. ``finish_reason:
+length`` -- явная ошибка: обрезанный JSON не принимается.
 """
 from __future__ import annotations
 
 import json
 import math
 import os
+import sys
 import time
 import urllib.error
 import urllib.request
@@ -47,14 +53,32 @@ ROOT = Path(__file__).resolve().parents[1]
 CONFIG_PATH = ROOT / "fah.config.yml"
 
 DEFAULT_ALIAS = "snap"
-DEFAULT_PROVIDER = "subq"
-DEFAULT_API = "systemone"
-DEFAULT_BASE_URL = "https://api.subq.ai/v1"
-DEFAULT_KEY_ENV = "SUBQ_API_KEY"
-# Документированный latest-алиас SubQ Snap (docs.subq.ai/endpoints/decisions-api):
-# конкретную версию не хардкодим, значение переопределяется конфигом/env.
-DEFAULT_MODEL = "subq-snap-latest"
+DEFAULT_PROVIDER = "nvidia"
+DEFAULT_BASE_URL = "https://integrate.api.nvidia.com/v1"
+DEFAULT_KEY_ENV = "NVIDIA_API_KEY"
+# Тот же единственный NVIDIA model id, что в каноне NEMOTRON_ALL_NVIDIA:
+# конкретную модель переопределяет конфиг/env, дефолт здесь один.
+DEFAULT_MODEL = "nvidia/nemotron-3.5-super-vl-120b-a12b"
 DEFAULT_TIMEOUT = 60.0
+
+BASE_URL_ENV = "HARNESS_DECISION_BASE_URL"
+MODEL_ENV = "HARNESS_DECISION_MODEL"
+TIMEOUT_ENV = "HARNESS_DECISION_TIMEOUT"
+
+# Старые SubQ-имена остаются deprecated-fallback'ом (новое имя приоритетнее),
+# чтобы операторский env не ломался молча; каждое имя предупреждает один раз.
+_DEPRECATED_ENV = {
+    "SUBQ_BASE_URL": BASE_URL_ENV,
+    "SUBQ_SNAP_MODEL": MODEL_ENV,
+    "SUBQ_SNAP_TIMEOUT": TIMEOUT_ENV,
+}
+_WARNED_ENV: set[str] = set()
+
+CHAT_COMPLETIONS_PATH = "chat/completions"
+# 8192 токенов хватает типичному батчу вопросов; при MAX_QUESTIONS ответ
+# может не поместиться, поэтому finish_reason=length -- явная ошибка, а не
+# молча обрезанный JSON.
+MAX_OUTPUT_TOKENS = 8192
 
 MAX_QUESTIONS = 256
 MAX_NAME_LENGTH = 100
@@ -78,6 +102,24 @@ _ANSWER_FIELDS = {
     "score": frozenset({"type", "score", "legend", "probabilities", "confidence"}),
 }
 
+SYSTEM_PROMPT = (
+    "Ты decision-слой харнеса: отвечаешь только на объявленные вопросы и "
+    "возвращаешь строгий JSON.\n"
+    "Верни ОДИН JSON-объект вида {\"answers\": {<имя вопроса>: <ответ>}} и "
+    "ничего больше: без markdown, без пояснений и текста вокруг.\n"
+    "Формат ответа по типу вопроса:\n"
+    "- noul: {\"type\": \"noul\", \"noul\": <вероятность 0..1>}\n"
+    "- choice: {\"type\": \"choice\", \"choice\": <одна из options>, "
+    "\"probabilities\": {<option>: <вероятность>, ...}, \"confidence\": <0..1>}\n"
+    "- score: {\"type\": \"score\", \"score\": <число в диапазоне уровней>, "
+    "\"legend\": {<уровень>: <подпись>, ...}, "
+    "\"probabilities\": {<уровень>: <вероятность>, ...}, \"confidence\": <0..1>}\n"
+    "Для choice probabilities покрывают ровно все options, для score -- ровно "
+    "все уровни; сумма вероятностей каждого вопроса равна 1.\n"
+    "Не добавляй вопросы или имена, которых нет в запросе. Не повторяй "
+    "секреты из state."
+)
+
 
 class DecisionModelError(RuntimeError):
     """Ошибка decision-клиента; текст безопасен (без ключей и токенов)."""
@@ -100,7 +142,7 @@ def _redact(text: str, secret: str) -> str:
 def _number(value: Any) -> float | None:
     """Число из JSON или числовой env-строки; None для мусора, bool и NaN/inf.
 
-    Env-переменные всегда приходят строками (``SUBQ_SNAP_TIMEOUT=60``),
+    Env-переменные всегда приходят строками (``HARNESS_DECISION_TIMEOUT=60``),
     поэтому числовая строка после strip парсится как int/float. Знак и ноль
     здесь не отвергаются: диапазон проверяет вызывающий (вероятности 0..1,
     score 0..levels-1, timeout > 0).
@@ -162,6 +204,25 @@ def _alias_entry(alias: str) -> dict[str, Any]:
     return entry
 
 
+def _deprecated_env(name: str) -> str | None:
+    """Старое SUBQ_* env-значение с одноразовым warning; None, если пусто.
+
+    Новое ``HARNESS_DECISION_*`` имя всегда приоритетнее старого. Значение
+    возвращается только вызывающему и никогда не печатается.
+    """
+    raw = os.environ.get(name)
+    if raw is None or not str(raw).strip():
+        return None
+    replacement = _DEPRECATED_ENV[name]
+    if name not in _WARNED_ENV:
+        _WARNED_ENV.add(name)
+        print(
+            f"decision_model: {name} is deprecated; use {replacement}",
+            file=sys.stderr,
+        )
+    return str(raw)
+
+
 def resolve_config(alias: str = DEFAULT_ALIAS) -> dict[str, Any]:
     """Несекретная конфигурация alias'а: config-файл, затем env, затем дефолты.
 
@@ -173,27 +234,31 @@ def resolve_config(alias: str = DEFAULT_ALIAS) -> dict[str, Any]:
     if provider != DEFAULT_PROVIDER:
         raise DecisionModelError(
             f"models.{alias}: unsupported provider {provider!r} "
-            f"(decision client speaks {DEFAULT_PROVIDER!r})"
+            f"(decision client speaks {DEFAULT_PROVIDER!r} chat-completions)"
         )
     base_url = str(
-        entry.get("base_url") or os.environ.get("SUBQ_BASE_URL") or DEFAULT_BASE_URL
+        entry.get("base_url")
+        or os.environ.get(BASE_URL_ENV)
+        or _deprecated_env("SUBQ_BASE_URL")
+        or DEFAULT_BASE_URL
     ).strip().rstrip("/")
     if not base_url.startswith(("http://", "https://")):
         raise DecisionModelError(f"models.{alias}: base_url must be an http(s) URL")
-    api = str(entry.get("api") or DEFAULT_API).strip().strip("/")
-    if not api:
-        raise DecisionModelError(f"models.{alias}: api endpoint must not be empty")
     key_env = str(entry.get("key_env") or DEFAULT_KEY_ENV).strip()
     if not key_env:
         raise DecisionModelError(f"models.{alias}: key_env must name an env variable")
     model = str(
-        entry.get("model") or os.environ.get("SUBQ_SNAP_MODEL") or DEFAULT_MODEL
+        entry.get("model")
+        or os.environ.get(MODEL_ENV)
+        or _deprecated_env("SUBQ_SNAP_MODEL")
+        or DEFAULT_MODEL
     ).strip()
     if not model:
         raise DecisionModelError(f"models.{alias}: model must not be empty")
     raw_timeout = (
         entry.get("timeout")
-        or os.environ.get("SUBQ_SNAP_TIMEOUT")
+        or os.environ.get(TIMEOUT_ENV)
+        or _deprecated_env("SUBQ_SNAP_TIMEOUT")
         or DEFAULT_TIMEOUT
     )
     timeout = _number(raw_timeout)
@@ -201,7 +266,6 @@ def resolve_config(alias: str = DEFAULT_ALIAS) -> dict[str, Any]:
         raise DecisionModelError(f"models.{alias}: timeout must be a positive number")
     return {
         "provider": provider,
-        "api": api,
         "base_url": base_url,
         "key_env": key_env,
         "model": model,
@@ -375,6 +439,9 @@ def _http_error_detail(exc: urllib.error.HTTPError, key: str) -> str:
             detail = ": ".join(part for part in (error_type, message) if part)
         elif inner:
             detail = str(inner)
+        if not detail and isinstance(data.get("error"), dict):
+            error = data["error"]
+            detail = str(error.get("message") or error.get("type") or "").strip()
     if not detail:
         detail = " ".join(raw.split())[:300]
     return _redact(detail, key) or "no detail"
@@ -412,8 +479,8 @@ def _post_json(
             retryable = exc.code == 429 or 500 <= exc.code <= 599
             if not retryable:
                 # 400/401/402/403/413/422 и прочие 4xx не лечатся повтором.
-                raise DecisionModelError(f"SubQ API {exc.code}: {detail}") from exc
-            last_error = DecisionModelError(f"SubQ API {exc.code}: {detail}")
+                raise DecisionModelError(f"decision API {exc.code}: {detail}") from exc
+            last_error = DecisionModelError(f"decision API {exc.code}: {detail}")
             wait = _retry_after(exc)
             if wait is None:
                 wait = BACKOFF_SECONDS[min(attempt - 1, len(BACKOFF_SECONDS) - 1)]
@@ -423,24 +490,94 @@ def _post_json(
             continue
         except (urllib.error.URLError, TimeoutError) as exc:
             reason = _redact(str(getattr(exc, "reason", exc)), key)
-            last_error = DecisionModelError(f"SubQ API unavailable: {reason}")
+            last_error = DecisionModelError(f"decision API unavailable: {reason}")
             backoff = BACKOFF_SECONDS[min(attempt - 1, len(BACKOFF_SECONDS) - 1)]
             if attempt >= MAX_ATTEMPTS or backoff >= deadline - time.monotonic():
                 raise last_error from exc
             _sleep(backoff)
             continue
         if not raw:
-            raise DecisionModelError("SubQ API returned an empty body")
+            raise DecisionModelError("decision API returned an empty body")
         try:
             data = json.loads(raw.decode("utf-8", "replace"))
         except (json.JSONDecodeError, UnicodeDecodeError) as exc:
-            raise DecisionModelError(f"SubQ API returned invalid JSON: {exc}") from exc
+            raise DecisionModelError(f"decision API returned invalid JSON: {exc}") from exc
         if not isinstance(data, dict):
-            raise DecisionModelError("SubQ API returned a non-object payload")
+            raise DecisionModelError("decision API returned a non-object payload")
         return data
     raise last_error or DecisionModelError(
         f"decision request timed out after {float(budget):g}s"
     )
+
+
+# --------------------------------------------------------- request / response
+def _request_body(
+    config: dict[str, Any],
+    state: Any,
+    questions: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """OpenAI-совместимое тело chat-completions с state и вопросами.
+
+    ``store`` не отправляется: NVIDIA chat-completions не определяет этот
+    флаг, а харнес не просит провайдера хранить решения.
+    """
+    user_content = json.dumps(
+        {"state": state, "questions": questions},
+        ensure_ascii=False,
+        sort_keys=True,
+    )
+    return {
+        "model": config["model"],
+        "messages": [
+            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "user", "content": user_content},
+        ],
+        "temperature": 0,
+        "max_tokens": MAX_OUTPUT_TOKENS,
+        "stream": False,
+    }
+
+
+def _strip_code_fence(text: str) -> str:
+    """Снять markdown-ограждение вокруг JSON, если модель его добавила."""
+    value = text.strip()
+    if not value.startswith("```"):
+        return value
+    lines = value.splitlines()
+    if lines and lines[0].startswith("```"):
+        lines = lines[1:]
+    if lines and lines[-1].strip() == "```":
+        lines = lines[:-1]
+    return "\n".join(lines).strip()
+
+
+def _message_content(data: dict[str, Any]) -> str:
+    """Текст ответа из chat-completions envelope; fail-closed на мусор."""
+    choices = data.get("choices")
+    if not isinstance(choices, list) or not choices:
+        raise DecisionModelError("decision API returned no choices")
+    first = choices[0]
+    if isinstance(first, dict) and first.get("finish_reason") == "length":
+        raise DecisionModelError(
+            "decision answer was truncated (finish_reason=length); "
+            "reduce the number of questions per request"
+        )
+    message = first.get("message") if isinstance(first, dict) else None
+    content = message.get("content") if isinstance(message, dict) else None
+    if not isinstance(content, str) or not content.strip():
+        raise DecisionModelError("decision API returned an empty answer")
+    return _strip_code_fence(content)
+
+
+def _parse_content(text: str) -> dict[str, Any]:
+    """Строгий JSON-объект ответа модели; без свободного текста."""
+    try:
+        data = json.loads(text)
+    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+        raise DecisionModelError(f"decision answer is not valid JSON: {exc}") from exc
+    if not isinstance(data, dict):
+        raise DecisionModelError("decision answer must be a JSON object")
+    return data
 
 
 # ------------------------------------------------------------------ answers
@@ -532,23 +669,25 @@ def _sanitize_answers(
 ) -> dict[str, Any]:
     extra = set(data) - _RESPONSE_FIELDS
     if extra:
-        raise DecisionModelError(f"SubQ response has unexpected fields: {sorted(extra)}")
+        raise DecisionModelError(
+            f"decision answer has unexpected fields: {sorted(extra)}"
+        )
     if "model" in data and not isinstance(data["model"], str):
-        raise DecisionModelError("SubQ response model must be a string")
+        raise DecisionModelError("decision answer model must be a string")
     if "usage" in data and not isinstance(data["usage"], dict):
-        raise DecisionModelError("SubQ response usage must be an object")
+        raise DecisionModelError("decision answer usage must be an object")
     answers = data.get("answers")
     if not isinstance(answers, dict):
-        raise DecisionModelError("SubQ response has no answers object")
+        raise DecisionModelError("decision answer has no answers object")
     expected = {question["name"]: question for question in questions}
     unknown = set(answers) - set(expected)
     if unknown:
         raise DecisionModelError(
-            f"SubQ response answers unknown questions: {sorted(unknown)}"
+            f"decision answer answers unknown questions: {sorted(unknown)}"
         )
     missing = set(expected) - set(answers)
     if missing:
-        raise DecisionModelError(f"SubQ response misses answers: {sorted(missing)}")
+        raise DecisionModelError(f"decision answer misses answers: {sorted(missing)}")
     return {
         name: _sanitize_answer(name, question, answers[name])
         for name, question in expected.items()
@@ -563,9 +702,9 @@ def decide(
     alias: str = DEFAULT_ALIAS,
     timeout: float | None = None,
 ) -> dict[str, Any]:
-    """Один decision-запрос SubQ Snap → санитизированные answers.
+    """Один decision-запрос к Nemotron → санитизированные answers.
 
-    ``state`` — текст, объект или массив (JSON); ``questions`` — 1..256
+    ``state`` -- текст, объект или массив (JSON); ``questions`` -- 1..256
     вопросов ``{"name", "type", "instructions"?, "criteria"?}``. Ошибка
     конфигурации/валидации/ответа поднимает :class:`DecisionModelError`;
     свободного текста модель не возвращает, и клиент его не принимает.
@@ -577,14 +716,8 @@ def decide(
     budget = config["timeout"] if timeout is None else _number(timeout)
     if budget is None or budget <= 0:
         raise DecisionModelError("timeout must be a positive number")
-    payload: dict[str, Any] = {
-        "model": config["model"],
-        "state": state,
-        "questions": validated,
-        # Решения харнеса не храним на стороне провайдера (data retention).
-        "store": False,
-    }
+    payload = _request_body(config, state, validated)
     data = _post_json(
-        f"{config['base_url']}/{config['api']}", payload, key, budget
+        f"{config['base_url']}/{CHAT_COMPLETIONS_PATH}", payload, key, budget
     )
-    return _sanitize_answers(data, validated)
+    return _sanitize_answers(_parse_content(_message_content(data)), validated)

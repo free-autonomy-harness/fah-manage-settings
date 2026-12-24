@@ -1,9 +1,8 @@
 """Выбор потока ревью для dispatch meta-review (схема владельца 2026-12-17).
 
-Все meta-review выполняются в fah-verify через NVIDIA API key;
-параллельные ревью распределяются по декларативным потокам (1: minimax →
-glm, 2: inkling → mistral, 3: kimi, 4: glm на NVIDIA_API_KEY_2; SubQ/Savant
-убран 2026-12-21). Источник
+Все meta-review выполняются в fah-verify через NVIDIA API key; NVIDIA-потоки
+(1-4 и 6) идут на Nemotron 3.5 Super, поток 5 -- резерв FreeLLMAPI (модель
+auto, свой key_env). Источник
 правды списка потоков и моделей — ``fah-verify: scripts/review_streams.py``
 (``review.streams`` в ``fah.config.yml``).
 
