@@ -39,7 +39,7 @@ providers:
   nvidia:
     secret: NVIDIA_API_KEY      # NVIDIA_API_KEY + _1.._16
     numbered: {from: 1, to: 16}
-    limit: 1
+    limit: 5
   subq:
     secret: SUBQ_API_KEY        # SUBQ_API_KEY + _2.._16 (_1 не существует)
     numbered: {from: 2, to: 16}
