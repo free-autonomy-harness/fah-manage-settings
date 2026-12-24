@@ -1388,6 +1388,7 @@ def list_workflow_runs(
     workflow_file: str,
     *,
     max_runs: int | None = None,
+    status: str | None = None,
 ) -> tuple[list[dict[str, Any]], bool]:
     """Runs workflow'а, новые первыми: ``(runs, complete)``.
 
@@ -1409,10 +1410,13 @@ def list_workflow_runs(
         if max_runs is not None and len(runs) >= max_runs:
             complete = total_count is not None and len(runs) >= total_count
             return runs[:max_runs], complete
-        data = gh_read.get(
+        url = (
             f"/repos/{repo}/actions/workflows/{workflow_file}/runs"
             f"?per_page=100&page={page}"
-        ) or {}
+        )
+        if status:
+            url += f"&status={status}"
+        data = gh_read.get(url) or {}
         if not isinstance(data, dict):
             raise MergeTrainError("GitHub вернул неожиданный payload workflow runs")
         page_runs = data.get("workflow_runs") or []
@@ -1426,6 +1430,38 @@ def list_workflow_runs(
             return runs, True
         page += 1
     complete = total_count is not None and len(runs) >= total_count
+    return runs, complete
+
+
+def list_active_workflow_runs(
+    gh_read: Any,
+    repo: str,
+    workflow_file: str,
+) -> tuple[list[dict[str, Any]], bool]:
+    """Только active runs выбранных статусов, полными списками по статусу.
+
+    Occupancy/dedup обязаны видеть все active runs, но не всю историю:
+    нефильтрованный список за MAX_RUN_PAGES страниц при >1000 runs
+    навсегда неполон, и консервативный block-all останавливал все
+    lane-диспатчи. Каждый status-список крошечный (активных runs единицы),
+    полнота доказуема по короткой последней странице. Неполнота любого
+    status-списка -- общий результат неполон (fail-closed, как прежде).
+    """
+    runs: list[dict[str, Any]] = []
+    complete = True
+    seen_ids: set[int] = set()
+    for status in sorted(ACTIVE_STATUSES):
+        part, part_complete = list_workflow_runs(
+            gh_read, repo, workflow_file, status=status
+        )
+        for run in part:
+            run_id = _run_int_id(run)
+            if run_id > 0:
+                if run_id in seen_ids:
+                    continue
+                seen_ids.add(run_id)
+            runs.append(run)
+        complete = complete and part_complete
     return runs, complete
 
 
@@ -4536,7 +4572,7 @@ def dispatch_merger(
             "dispatched": False,
             "reason": "lane пуст: repository канала неизвестен — dispatch отменён",
         }
-    runs, complete = list_workflow_runs(
+    runs, complete = list_active_workflow_runs(
         gh_read, repo, MERGER_WORKFLOW_FILE
     )
     occupancy = lane_occupancy(runs, truncated=not complete)
@@ -4916,7 +4952,7 @@ def run_train(
         emit()
         return 2
 
-    runs, runs_complete = list_workflow_runs(
+    runs, runs_complete = list_active_workflow_runs(
         gh_read, args.repo, MERGER_WORKFLOW_FILE
     )
     occupancy = lane_occupancy(runs, truncated=not runs_complete)
