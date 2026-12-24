@@ -10769,3 +10769,19 @@ channels:
       - src/components/RunsSection.tsx
       - src/runs.test.ts
       - src/runs.ts
+
+  fah-manage-settings-283:
+    # Verified head 2700541ed014c5061347a4d33033eeb26dbf32c8; native test=missing
+    # mergeable_state=unknown; added 2026-12-24 for free-autonomy-harness/fah-manage-settings#283
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-manage-settings
+    base_ref: main
+    head_ref: auto/channel/fah-console-50-754538824bd4
+    pr: 283
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - manual-dev-channels.yml
+      - tests/test_manual_dev_merge.py
