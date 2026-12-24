@@ -10830,3 +10830,19 @@ channels:
     allowed_paths:
       - manual-dev-channels.yml
       - tests/test_manual_dev_merge.py
+
+  core-416:
+    # Verified head 81294a2292ecbb024cd533aed3f9975e82a0eb20; native test=success
+    # mergeable_state=blocked; added 2026-12-24 for free-autonomy-harness/fah-core#416
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-core
+    base_ref: main
+    head_ref: fix/publish-late-head-sync
+    pr: 416
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - publish/pr.py
+      - tests/test_pr_head_sync.py
