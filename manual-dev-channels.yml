@@ -12093,3 +12093,38 @@ channels:
     allowed_paths:
       - manual-dev-channels.yml
       - tests/test_manual_dev_merge.py
+
+  core-433:
+    # Verified head 7e5b7e698d5a3de767ce69b6a4b294e145212e7a; native test=success
+    # mergeable_state=blocked; added 2026-12-24 for free-autonomy-harness/fah-core#433
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-core
+    base_ref: main
+    head_ref: fix/slot-lease-and-kick-hardening
+    pr: 433
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - scripts/dispatch_self_kick.py
+      - scripts/health_self_kick.py
+      - scripts/slot_lease.py
+      - tests/test_dispatch_self_kick.py
+      - tests/test_health_self_kick.py
+      - tests/test_slot_lease.py
+
+  fah-manage-settings-354:
+    # Self-channel for #354 auto/channel/fah-core-433-7e5b7e698d5a; generated_at 2026-12-24
+    # head/native/mergeable are validated live by the trusted merger; snapshot is not authoritative
+    enabled: true
+    repository: free-autonomy-harness/fah-manage-settings
+    base_ref: main
+    head_ref: auto/channel/fah-core-433-7e5b7e698d5a
+    pr: 354
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - manual-dev-channels.yml
+      - tests/test_manual_dev_merge.py
