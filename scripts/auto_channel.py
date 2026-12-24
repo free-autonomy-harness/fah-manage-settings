@@ -613,6 +613,17 @@ def _pr_number(item: Mapping[str, Any]) -> int | None:
     return number
 
 
+def _author_login(login: str) -> str:
+    """Нормализация bot-login для сравнения.
+
+    REST API отдаёт ``<app>[bot]``, а GraphQL (его использует
+    ``gh pr list --json author``) -- голый ``<app>`` без суффикса. Сравнение
+    обязано принимать обе формы, иначе lifecycle не узнаёт свои же PR.
+    """
+    value = login.removesuffix("[bot]")
+    return value[len("app/") :] if value.startswith("app/") else value
+
+
 def own_auto_pr(item: Mapping[str, Any]) -> bool:
     """Своя auto-channel PR: same-repo ветка auto/channel/*, settings bot, маркер.
 
@@ -629,7 +640,7 @@ def own_auto_pr(item: Mapping[str, Any]) -> bool:
         return False
     author = item.get("author")
     login = str(author.get("login") or "") if isinstance(author, dict) else ""
-    if login != GIT_IDENTITY_NAME:
+    if _author_login(login) != _author_login(GIT_IDENTITY_NAME):
         return False
     return channel_from_title(str(item.get("title") or "")) is not None
 

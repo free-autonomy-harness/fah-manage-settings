@@ -819,12 +819,29 @@ class ManifestTest(unittest.TestCase):
                 "fah-manage-settings-270",
                 "fah-docs-54",
                 "fah-manage-settings-271",
+                "fah-manage-settings-233",
+                "fah-manage-settings-231",
+                "fah-manage-settings-236",
+                "core-419",
+                "fah-manage-settings-275",
+                "fah-console-54",
+                "fah-manage-settings-281",
+                "fah-console-52",
+                "fah-manage-settings-300",
+                "fah-manage-settings-246",
+                "fah-manage-settings-318",
+                "fah-console-50",
+                "fah-manage-settings-319",
+                "fah-manage-settings-335",
+                "fah-manage-settings-336",
+                "core-421",
+                "fah-manage-settings-320",
             },
         )
 
     def test_required_channels_and_frozen_policy_are_exact(self) -> None:
-        self.assertEqual(len(POLICIES), 586)
-        self.assertEqual(sum(1 for policy in POLICIES.values() if policy.enabled), 53)
+        self.assertEqual(len(POLICIES), 603)
+        self.assertEqual(sum(1 for policy in POLICIES.values() if policy.enabled), 70)
         self.assertEqual(
             set(POLICIES),
             {
@@ -1472,6 +1489,23 @@ class ManifestTest(unittest.TestCase):
                 "fah-manage-settings-270",
                 "fah-docs-54",
                 "fah-manage-settings-271",
+                "fah-manage-settings-233",
+                "fah-manage-settings-231",
+                "fah-manage-settings-236",
+                "core-419",
+                "fah-manage-settings-275",
+                "fah-console-54",
+                "fah-manage-settings-281",
+                "fah-console-52",
+                "fah-manage-settings-300",
+                "fah-manage-settings-246",
+                "fah-manage-settings-318",
+                "fah-console-50",
+                "fah-manage-settings-319",
+                "fah-manage-settings-335",
+                "fah-manage-settings-336",
+                "core-421",
+                "fah-manage-settings-320",
             },
         )
         # P4 cleanup: merged-enabled channels are audit records now.
