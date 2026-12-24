@@ -10847,3 +10847,18 @@ channels:
       - scripts/meta_review.py
       - tests/test_meta_review.py
       - tests/test_meta_review_body_truncation.py
+
+  fah-manage-settings-310:
+    # Self-channel for #310 auto/channel/fah-verify-68-1d487bedd732; generated_at 2026-12-24
+    # head/native/mergeable are validated live by the trusted merger; snapshot is not authoritative
+    enabled: true
+    repository: free-autonomy-harness/fah-manage-settings
+    base_ref: main
+    head_ref: auto/channel/fah-verify-68-1d487bedd732
+    pr: 310
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - manual-dev-channels.yml
+      - tests/test_manual_dev_merge.py
