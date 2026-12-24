@@ -12282,3 +12282,19 @@ channels:
     allowed_paths:
       - manual-dev-channels.yml
       - tests/test_manual_dev_merge.py
+
+  fah-shell-62:
+    # Verified head 86f130db45d3dae703055c4a5cb057f2e7d623f8; native unit=success,parity=success
+    # mergeable_state=clean; added 2026-12-24 for free-autonomy-harness/fah-shell#62
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-shell
+    base_ref: main
+    head_ref: fix/shell-redact-indexed-secrets
+    pr: 62
+    native_checks: [unit, parity]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - scripts/ab_support.py
+      - tests/test_shell_support.py
