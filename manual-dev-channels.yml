@@ -10768,3 +10768,19 @@ channels:
       - scripts/event_store.py
       - tests/test_audit_eventstore.py
       - tests/test_event_store.py
+
+  fah-manage-settings-285:
+    # Verified head 5b64a4db30b40e39c0738540ee02b70285546233; native test=missing
+    # mergeable_state=unknown; added 2026-12-24 for free-autonomy-harness/fah-manage-settings#285
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-manage-settings
+    base_ref: main
+    head_ref: auto/channel/fah-core-418-d86d4ee736d3
+    pr: 285
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - manual-dev-channels.yml
+      - tests/test_manual_dev_merge.py
