@@ -6090,7 +6090,9 @@ class WorkflowTest(unittest.TestCase):
 
     def test_concurrency_and_permissions(self) -> None:
         self.assertEqual(self.doc["concurrency"]["group"], "manage-merge-train")
-        self.assertTrue(self.doc["concurrency"]["cancel-in-progress"])
+        # false намеренно: heartbeat-события (ci/schedule) не должны отменять
+        # идущий train (self-retry до ~900s); GitHub держит один pending-run.
+        self.assertFalse(self.doc["concurrency"]["cancel-in-progress"])
         # Точный контракт: GITHUB_TOKEN читает ровно то, что нужно train'у,
         # и ничего не пишет; administration (branch protection) не запрошена.
         self.assertEqual(
