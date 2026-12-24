@@ -999,6 +999,21 @@ class LifecycleTest(unittest.TestCase):
         self.assertTrue(any("уже в main" in report for report in reports), reports)
         self.assertEqual(runner.closed, [self.PR])
 
+    def test_app_author_with_app_prefix_is_ours(self) -> None:
+        # Live (2026-12-24): свежий gh отдаёт App-автора с префиксом "app/"
+        # ("app/free-autonomy-harness-settings") -- lifecycle обязан узнавать
+        # и эту форму, иначе молча не видит ни одного своего PR.
+        self.advance_main(
+            [self.shell1, self.shell9],
+            {"fah-shell-1", f"fah-shell-{self.SOURCE_PR}"},
+            "channel landed",
+        )
+        prefixed = "app/" + ac.GIT_IDENTITY_NAME.removesuffix("[bot]")
+        runner = SplitRunner(open_prs=[self.auto_pr(author=prefixed)])
+        reports = self.run_lifecycle(runner)
+        self.assertTrue(any("уже в main" in report for report in reports), reports)
+        self.assertEqual(runner.closed, [self.PR])
+
     def test_duplicates_close_older_and_keep_best(self) -> None:
         runner = SplitRunner(
             open_prs=[

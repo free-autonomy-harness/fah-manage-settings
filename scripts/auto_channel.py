@@ -620,7 +620,8 @@ def _author_login(login: str) -> str:
     ``gh pr list --json author``) -- голый ``<app>`` без суффикса. Сравнение
     обязано принимать обе формы, иначе lifecycle не узнаёт свои же PR.
     """
-    return login.removesuffix("[bot]")
+    value = login.removesuffix("[bot]")
+    return value[len("app/") :] if value.startswith("app/") else value
 
 
 def own_auto_pr(item: Mapping[str, Any]) -> bool:
