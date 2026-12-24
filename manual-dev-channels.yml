@@ -12062,3 +12062,34 @@ channels:
     allowed_paths:
       - manual-dev-channels.yml
       - tests/test_manual_dev_merge.py
+
+  core-431:
+    # Verified head 53bbf586d77d2a2ef131c3336f78581595b5d952; native test=success
+    # mergeable_state=blocked; added 2026-12-24 for free-autonomy-harness/fah-core#431
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-core
+    base_ref: main
+    head_ref: fix/ab-batch-pair-traversal
+    pr: 431
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - scripts/ab_batch.py
+      - tests/test_ab_batch.py
+
+  fah-manage-settings-355:
+    # Self-channel for #355 auto/channel/fah-core-431-53bbf586d77d; generated_at 2026-12-24
+    # head/native/mergeable are validated live by the trusted merger; snapshot is not authoritative
+    enabled: true
+    repository: free-autonomy-harness/fah-manage-settings
+    base_ref: main
+    head_ref: auto/channel/fah-core-431-53bbf586d77d
+    pr: 355
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - manual-dev-channels.yml
+      - tests/test_manual_dev_merge.py
