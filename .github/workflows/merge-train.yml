@@ -79,7 +79,12 @@ permissions:
 
 concurrency:
   group: manage-merge-train
-  cancel-in-progress: true
+  # false: идущий train НЕ отменяется новыми heartbeat-событиями (ci/schedule);
+  # GitHub держит один pending-run и подхватит его после завершения текущего.
+  # С cancel-in-progress: true частые ci-heartbeat отменяли длинный
+  # self-retry цикл train'а (бюджет 900s), и он почти никогда не доходил
+  # до dispatch merger'ов.
+  cancel-in-progress: false
 
 jobs:
   train:
