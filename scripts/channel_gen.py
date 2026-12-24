@@ -116,13 +116,27 @@ BACKLOG_MARKER_RE = re.compile(r"#\s*enabled-on-merged:\s*(.*)$")
 BACKLOG_DATE_RE = re.compile(r"\b(\d{4}-\d{2}-\d{2})\b")
 BACKLOG_OWNER_RE = re.compile(r"\bowner\s+([^;.]+)")
 VERIFIED_HEAD_RE = re.compile(r"Verified head\s+([0-9a-f]{7,40})")
+# Self-аудит не утверждает head/native/mergeable: снимок генерится ДО коммита
+# и всегда описывает предыдущий head, а live exact head перепроверяет merger.
+SELF_AUDIT_RE = re.compile(r"Self-channel for #\d+\b")
 # Аудит-комментарий — непрерывный run ``#``-строк от строки с ``Verified
-# head`` до ``enabled:``; на этих якорях run заканчивается (чужие
-# комментарии после аудита не затираются).
+# head`` (старые записи) или ``Self-channel for #N`` (новые self-записи) до
+# ``enabled:``; на этих якорях run заканчивается (чужие комментарии после
+# аудита не затираются).
 AUDIT_RUN_STOP_RE = re.compile(r"#\s*(Disabled:|enabled-on-merged:)")
 # Сегменты аудит-комментария (§5.2) начинаются с этих префиксов; иначе
 # строка считается продолжением только при жёстком переносе (ровно budget).
-AUDIT_SEGMENT_PREFIXES = ("Verified head ", "native ", "mergeable_state=", "added ")
+AUDIT_SEGMENT_PREFIXES = (
+    "Verified head ",
+    "native ",
+    "mergeable_state=",
+    "added ",
+    # Неавторитетный self-аудит (новые записи): его строки-продолжения.
+    "Self-channel for ",
+    "generated_at ",
+    "head/native/mergeable ",
+    "snapshot ",
+)
 LEGACY_REPO_PREFIX = "harness-"
 
 BLOCKED_MERGEABLE_STATES = frozenset({"dirty", "unknown"})
@@ -548,6 +562,26 @@ def audit_comment_lines(
     )
 
 
+def self_audit_comment_lines(*, pr: int, branch: str) -> list[str]:
+    """Неавторитетный audit-комментарий self-канала (не утверждение о head).
+
+    Self-запись генерится ДО коммита в ветку PR, поэтому любой снимок
+    head/native/mergeable в ней по построению описывает предыдущий head
+    (ложный stale-reject).  Merger и так перепроверяет live exact head, так
+    что комментарий фиксирует только факт генерации и явно снимает с себя
+    авторитетность; значения ``queued``/``blocked`` сюда не попадают.
+    """
+    today = datetime.date.today().isoformat()
+    return wrap_comment_segments(
+        [
+            f"Self-channel for #{pr} {branch}",
+            f"generated_at {today}",
+            "head/native/mergeable are validated live by the trusted merger",
+            "snapshot is not authoritative",
+        ]
+    )
+
+
 def render_channel_block(
     *,
     channel_id: str,
@@ -610,8 +644,12 @@ def check_added_whitespace(before: str, after: str, label: str) -> None:
             )
 
 
+def comment_lines(text: str) -> list[str]:
+    return [line for line in text.splitlines() if line.lstrip().startswith("#")]
+
+
 def comment_line_count(text: str) -> int:
-    return sum(1 for line in text.splitlines() if line.lstrip().startswith("#"))
+    return len(comment_lines(text))
 
 
 def git_dirty_lines(paths: Sequence[Path]) -> list[str]:
@@ -798,6 +836,26 @@ class PolicyManifest:
                 return match.group(1)
         return None
 
+    def audit_run_lines(self, channel_id: str) -> list[str] | None:
+        """Строки аудит-комментария канала (якорь + продолжения §5.2).
+
+        None, если в блоке нет якоря аудита (``Verified head``/``Self-channel``).
+        Run определяется тем же правилом, что и при обновлении комментария,
+        поэтому список совпадает с тем, что заменит ``with_verified_comment``.
+        """
+        block = self.block(channel_id)
+        if block is None:
+            return None
+        end = min(block.end, len(self.lines))
+        for index in range(block.start, end):
+            line = self.lines[index]
+            if ENABLED_LINE_RE.match(line):
+                break
+            if VERIFIED_HEAD_RE.search(line) or SELF_AUDIT_RE.search(line):
+                run_end = self._audit_run_end(self.lines, index, end)
+                return self.lines[index : run_end + 1]
+        return None
+
     # ------------------------------------------------------------ text edits
     @staticmethod
     def _joined(lines: list[str], *, trailing_newline: bool) -> str:
@@ -850,14 +908,15 @@ class PolicyManifest:
     def with_verified_comment(
         self, channel_id: str, comment_lines: Sequence[str]
     ) -> str:
-        """Обновить только аудит-комментарий (``Verified head``) блока.
+        """Обновить только аудит-комментарий блока.
 
         Аудит-комментарий — непрерывный run ``#``-строк от строки с
-        ``Verified head`` (включая строки-продолжения переполнения, §5.2) до
+        ``Verified head`` (старые записи) или ``Self-channel for #N`` (новые
+        self-записи), включая строки-продолжения переполнения (§5.2), до
         ``enabled:``/чужого якоря (``Disabled:``/``enabled-on-merged:``) или
         постороннего комментария.  Прочие комментарии, порядок полей и
         соседние блоки сохраняются байт-в-байт (§3.5, I6).  Нет строки
-        Verified head → вставка перед ``enabled:``.
+        аудита → вставка перед ``enabled:``.
         """
         block = self.block(channel_id)
         if block is None:
@@ -870,7 +929,10 @@ class PolicyManifest:
             if ENABLED_LINE_RE.match(lines[index]):
                 enabled_index = index
                 break
-            if verified_start is None and VERIFIED_HEAD_RE.search(lines[index]):
+            if verified_start is None and (
+                VERIFIED_HEAD_RE.search(lines[index])
+                or SELF_AUDIT_RE.search(lines[index])
+            ):
                 verified_start = index
         if enabled_index is None:
             raise ChannelGenError(
@@ -2227,8 +2289,18 @@ class ChannelGen:
         expected_enabled: dict[str, bool],
         blocks_delta: int,
         label: str,
+        replaced_comments: Sequence[str] | None = None,
+        inserted_comments: Sequence[str] = (),
     ) -> None:
-        """Атомарная запись + post-write validation + авто-revert (§6.4)."""
+        """Атомарная запись + post-write validation + авто-revert (§6.4).
+
+        ``replaced_comments``/``inserted_comments`` описывают осознанную замену
+        аудит-комментария (self-запись: старый 3-строчный аудит → новый
+        2-строчный).  Тогда вместо «число комментариев не уменьшилось»
+        проверяется точный мультимножественный состав: до-состояние минус
+        заменённые строки плюс вставленные.  Любая другая потеря или добавка
+        комментария остаётся ошибкой с откатом.
+        """
         manifest_path = self.manifest.path
         guard_path = self.guard.path if self.guard is not None else DEFAULT_GUARD_TEST
         targets: list[tuple[Path, str]] = [(manifest_path, manifest_text)]
@@ -2322,10 +2394,29 @@ class ChannelGen:
                         "post-write validation: unexpected channel block count "
                         f"({len(after.blocks)} != {len(self.manifest.blocks)} + {blocks_delta})"
                     )
-                if comment_line_count(after.text) < comment_line_count(before_manifest):
-                    raise ChannelGenError(
-                        "post-write validation: manifest comment count decreased"
-                    )
+                if replaced_comments is None:
+                    if comment_line_count(after.text) < comment_line_count(
+                        before_manifest
+                    ):
+                        raise ChannelGenError(
+                            "post-write validation: manifest comment count decreased"
+                        )
+                else:
+                    before_comments = Counter(comment_lines(before_manifest))
+                    replaced = Counter(replaced_comments)
+                    if replaced - before_comments:
+                        raise ChannelGenError(
+                            "post-write validation: replaced audit lines are not "
+                            "present in the manifest before write"
+                        )
+                    expected = before_comments - replaced
+                    expected.update(inserted_comments)
+                    expected = +expected
+                    if Counter(comment_lines(after.text)) != expected:
+                        raise ChannelGenError(
+                            "post-write validation: manifest comments changed "
+                            "beyond the replaced audit run"
+                        )
                 if comment_line_count(guard_after.text or "") < comment_line_count(
                     before_guard
                 ):
@@ -2756,13 +2847,6 @@ class ChannelGen:
                 changed=False,
                 refused=True,
             )
-        checks = (
-            latest_checks(list_check_runs(self.api, repo, live_head_sha))
-            if live_head_sha
-            else {}
-        )
-        native = {name: check_status(checks.get(name)) for name in native_checks}
-        mergeable_state = str(pr_data.get("mergeable_state") or "unknown")
         lenient = self.manifest.lenient_channels()
         existing_raw = lenient.get(channel_id)
         notes: list[str] = []
@@ -2891,17 +2975,14 @@ class ChannelGen:
                     changed=False,
                     refused=True,
                 )
-        comment_lines = audit_comment_lines(
-            head_sha=live_head_sha,
-            native_checks=native_checks,
-            native=native,
-            mergeable_state=mergeable_state,
-            repo=repo,
-            pr=pr,
-        )
+        comment_lines = self_audit_comment_lines(pr=pr, branch=live_head_ref)
         expected_enabled = {channel_id: True}
         blocks_delta = 0
+        replaced_audit: list[str] | None = None
         if existing_raw is not None:
+            # Старый аудит (например, 3-строчный Verified head) осознанно
+            # заменяется более коротким: guard разрешает ровно эту замену.
+            replaced_audit = self.manifest.audit_run_lines(channel_id) or []
             manifest_text = self.manifest.with_verified_comment(
                 channel_id, comment_lines
             )
@@ -2972,6 +3053,8 @@ class ChannelGen:
                 expected_enabled=expected_enabled,
                 blocks_delta=blocks_delta,
                 label="self",
+                replaced_comments=replaced_audit,
+                inserted_comments=comment_lines if replaced_audit is not None else (),
             )
         return MutateOutcome(
             actions=[MutateAction(action, channel_id, repo, pr, "")],
