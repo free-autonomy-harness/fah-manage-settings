@@ -252,7 +252,16 @@ def runs_pages_handler(
     def handler(path: str) -> dict:
         query = parse_qs(urlparse(path).query)
         page = int((query.get("page") or ["1"])[0])
-        payload: dict = {"workflow_runs": pages.get(page, [])}
+        status = (query.get("status") or [None])[0]
+        if status:
+            flat = [run for runs in pages.values() for run in runs]
+            filtered = [r for r in flat if r.get("status") == status]
+            payload: dict = {
+                "workflow_runs": filtered if page == 1 else [],
+                "total_count": len(filtered),
+            }
+            return payload
+        payload = {"workflow_runs": pages.get(page, [])}
         if total_count is not None:
             payload["total_count"] = total_count
         return payload
@@ -1549,6 +1558,36 @@ class WorkflowRunsListingTest(MergeTrainTestCase):
         )
         self.assertEqual(len(runs), 10)
 
+    def test_active_listing_ignores_completed_history_overflow(self) -> None:
+        # Регрессия: >MAX_RUN_PAGES страниц completed-истории не должны
+        # блокировать lane -- occupancy нужны только active runs, и их
+        # status-список полон даже при огромной истории.
+        active = {
+            "id": 9999,
+            "status": "in_progress",
+            "conclusion": None,
+            "display_title": (
+                "manual-dev-merge free-autonomy-harness/fah-shell "
+                f"shell {HEAD_SHA}"
+            ),
+        }
+        self.reader.on_get(
+            self.URL,
+            runs_pages_handler(
+                {1: completed_runs(1, 100), 2: completed_runs(101, 100), 3: [active]},
+                total_count=201,
+            ),
+        )
+        with mock.patch.object(mt, "MAX_RUN_PAGES", 2):
+            runs, complete = mt.list_active_workflow_runs(
+                self.reader, MANAGE_REPO, mt.MERGER_WORKFLOW_FILE
+            )
+        self.assertTrue(complete)
+        self.assertEqual([run["id"] for run in runs], [9999])
+        self.assertTrue(
+            mt.lane_occupancy(runs).is_busy("free-autonomy-harness/fah-shell")
+        )
+
     def test_truncated_listing_blocks_every_lane(self) -> None:
         occupancy = mt.lane_occupancy([], truncated=True)
         self.assertTrue(occupancy.is_busy("free-autonomy-harness/fah-shell"))
@@ -1686,10 +1725,33 @@ class ParallelLanesTest(MergeTrainTestCase):
         )
         self.setup_channel(shell)
         self.setup_channel(docs)
+        def truncated_active_handler(path: str) -> dict:
+            query = parse_qs(urlparse(path).query)
+            page = int((query.get("page") or ["1"])[0])
+            status = (query.get("status") or [None])[0]
+            if status != "in_progress":
+                return {"workflow_runs": [], "total_count": 0}
+            runs = [
+                {
+                    "id": i,
+                    "status": "in_progress",
+                    "conclusion": None,
+                    "display_title": (
+                        "manual-dev-merge free-autonomy-harness/fah-shell "
+                        f"shell {HEAD_SHA}"
+                    ),
+                }
+                for i in range(1, 102)
+            ]
+            return {
+                "workflow_runs": runs[:100] if page == 1 else runs[100:],
+                "total_count": 101,
+            }
+
         self.reader.on_get(
             f"/repos/{MANAGE_REPO}/actions/workflows/"
             f"{mt.MERGER_WORKFLOW_FILE}/runs",
-            runs_pages_handler({1: completed_runs(1, 100)}),
+            truncated_active_handler,
         )
         manifest = self.write_manifest(shell, docs)
         with mock.patch.object(mt, "MAX_RUN_PAGES", 1):
@@ -2601,7 +2663,9 @@ class SkipTest(MergeTrainTestCase):
 
         def runs_payload(_path: str) -> dict:
             calls["n"] += 1
-            if calls["n"] == 1:
+            # Первый полный active-свип плана: по одному GET на каждый
+            # активный статус; active run появляется только к recheck.
+            if calls["n"] <= len(mt.ACTIVE_STATUSES):
                 return {"workflow_runs": []}
             return {
                 "workflow_runs": [
