@@ -118,8 +118,59 @@ def canonical_repo(role: str, config: dict | None = None) -> str:
             "fah.config.yml: карта owner/repos разошлась с REPO_ANCHOR-пином"
         )
     if role not in repos:
+        # Переходный период (A-39): алиас (старое имя) резолвится в канон.
+        resolved = normalize_repo(role, cfg)
+        if resolved.casefold() != str(role).strip().casefold():
+            return resolved
         raise RepoConfigError(f"неизвестная роль репо {role!r}; роли: {sorted(repos)}")
     return f"{owner}/{repos[role]}"
+
+
+def normalize_repo(value: Any, config: dict | None = None) -> str:
+    """Переходная нормализация имени репо к каноническому full_name (A-39).
+
+    Известное имя — каноническое или алиас из ``repo_aliases`` конфига
+    (``{"owner/old": "role"}``, ``{"old": "owner/new"}``) — сводится к
+    каноническому; неизвестное внешнее имя (fain/dev-oauth/target)
+    возвращается как есть. Карта owner/repos при этом строго сверяется
+    с пином (дрейф = RepoConfigError). Сравнения имён в коде — только
+    через same_repo(), не прямым равенством строк."""
+    cfg = load_fah_config() if config is None else config
+    owner, repos = cfg.get("owner"), cfg.get("repos")
+    if not isinstance(owner, str) or not isinstance(repos, dict) or not repos:
+        raise RepoConfigError("fah.config.yml: нет owner/repos — normalize_repo недоступен")
+    if owner != REPO_ANCHOR["owner"] or dict(repos) != REPO_ANCHOR["repos"]:
+        raise RepoConfigError("fah.config.yml: карта owner/repos разошлась с REPO_ANCHOR-пином")
+    text = str(value or "").strip()
+    if not text:
+        return text
+    by_full = {f"{owner}/{name}".casefold(): f"{owner}/{name}" for name in repos.values()}
+    by_bare = {name.casefold(): full for name, full in
+               ((name, f"{owner}/{name}") for name in repos.values())}
+    low = text.casefold()
+    if low in by_full:
+        return by_full[low]
+    if low in by_bare:
+        return by_bare[low]
+    aliases = cfg.get("repo_aliases") or {}
+    if isinstance(aliases, dict):
+        for alias_key, target in aliases.items():
+            if str(alias_key).strip().casefold() != low:
+                continue
+            tgt = str(target).strip()
+            if tgt in repos:
+                return f"{owner}/{repos[tgt]}"
+            if tgt.casefold() in by_full:
+                return by_full[tgt.casefold()]
+            if tgt.casefold() in by_bare:
+                return by_bare[tgt.casefold()]
+            raise RepoConfigError(f"repo_aliases: битый target {target!r} для {alias_key!r}")
+    return text
+
+
+def same_repo(left: Any, right: Any, config: dict | None = None) -> bool:
+    """Сравнение имён репо с нормализацией обеих сторон (алиасы-канон)."""
+    return normalize_repo(left, config).casefold() == normalize_repo(right, config).casefold()
 
 
 def canonical_owner(config: dict | None = None) -> str:

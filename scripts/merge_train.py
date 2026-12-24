@@ -215,7 +215,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import channel_gen as cg  # noqa: E402
 import manual_dev_merge as mdm  # noqa: E402
 import snap_priority  # noqa: E402
-from fah_config import canonical_owner, canonical_repo  # noqa: E402
+from fah_config import canonical_owner, canonical_repo, normalize_repo, same_repo  # noqa: E402
 from gh import GitHub, GitHubError  # noqa: E402
 
 OWNER = canonical_owner()
@@ -820,7 +820,7 @@ def load_channels(path: Path) -> dict[str, mdm.ChannelPolicy]:
 def is_self_channel(policy: mdm.ChannelPolicy) -> bool:
     """Self-канал policy-PR: меняет manual-dev-channels.yml в этом же репо."""
     return (
-        policy.repository.casefold() == MANAGE_REPO.casefold()
+        same_repo(policy.repository, MANAGE_REPO)
         and policy.allowed_paths is not None
         and POLICY_FILE in policy.allowed_paths
     )
@@ -1183,6 +1183,9 @@ PRODUCERS: dict[str, ProducerSpec | None] = {
 
 
 def producer_spec(repository: str) -> ProducerSpec | None:
+    normalized = normalize_repo(repository)
+    if normalized in PRODUCERS:
+        return PRODUCERS[normalized]
     return PRODUCERS.get(repository)
 
 
@@ -4009,7 +4012,7 @@ def plan_auto_channels(
                 # existing/duplicate-head/stacked/draft/missing-native/
                 # not-mergeable/missing-context -- не готов к каналу.
                 continue
-            if candidate.repo == MANAGE_REPO and set(cg.POLICY_PR_PATHS) & set(
+            if same_repo(candidate.repo, MANAGE_REPO) and set(cg.POLICY_PR_PATHS) & set(
                 candidate.allowed_paths
             ):
                 # Policy-PR получает self-канал через ``channel_gen self``
@@ -4252,7 +4255,7 @@ def policy_pr_shape_problem(pull: Mapping[str, Any]) -> str:
     head = pull.get("head") if isinstance(pull.get("head"), dict) else {}
     head_repo = head.get("repo") if isinstance(head.get("repo"), dict) else {}
     full_name = str((head_repo or {}).get("full_name") or "")
-    if full_name.casefold() != MANAGE_REPO.casefold():
+    if not same_repo(full_name, MANAGE_REPO):
         return f"head repo {full_name or 'missing'!r} != {MANAGE_REPO}"
     branch = str(head.get("ref") or "")
     if not branch.startswith(POLICY_PR_BRANCH_PREFIX):
@@ -4282,7 +4285,7 @@ def self_channel_problems(
     репозитория (test) и два policy-файла в allowed_paths.
     """
     problems: list[str] = []
-    if policy.repository.casefold() != MANAGE_REPO.casefold():
+    if not same_repo(policy.repository, MANAGE_REPO):
         problems.append(f"repository={policy.repository!r}")
     if policy.pr != pr:
         problems.append(f"pr={policy.pr}")
@@ -4334,7 +4337,7 @@ def policy_pr_self_channel(
         except mdm.ManualDevMergeError as exc:
             return None, {}, f"policy ветки: запись {channel_id!r} невалидна: {exc}"
         if (
-            policy.repository.casefold() == MANAGE_REPO.casefold()
+            same_repo(policy.repository, MANAGE_REPO)
             and policy.pr == number
         ):
             matches.append(policy)
@@ -4358,8 +4361,7 @@ def policy_pr_entry(document: Mapping[str, Any], pr: int) -> str | None:
         if not isinstance(entry, dict):
             continue
         if (
-            str(entry.get("repository") or "").casefold()
-            == MANAGE_REPO.casefold()
+            same_repo(str(entry.get("repository") or ""), MANAGE_REPO)
             and entry.get("pr") == pr
         ):
             return str(channel_id)
@@ -5341,8 +5343,7 @@ def run_train(
     if bootstrap.decision is not None and bootstrap.policy is not None:
         manage_lane_used = any(
             chosen.action == "dispatch_merger"
-            and channels[chosen.channel_id].repository.casefold()
-            == MANAGE_REPO.casefold()
+            and same_repo(channels[chosen.channel_id].repository, MANAGE_REPO)
             for chosen in selected
         )
         if manage_lane_used or (wait_after_dispatch and results):

@@ -69,7 +69,7 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
-from fah_config import canonical_owner, canonical_repo  # noqa: E402
+from fah_config import canonical_owner, canonical_repo, normalize_repo, same_repo  # noqa: E402
 from gh import GitHub, GitHubError  # noqa: E402
 from manual_dev_merge import (  # noqa: E402
     ChannelPolicy,
@@ -598,6 +598,10 @@ def render_channel_block(
     issue_repo: str | None = None,
 ) -> str:
     """Golden-блок §5.2: 2-space indent, фиксированный порядок полей."""
+    # A-39: генератор пишет только канонические имена (алиасы нормализуются).
+    repository = normalize_repo(repository)
+    if issue_repo is not None:
+        issue_repo = normalize_repo(issue_repo)
     lines = [f"  {channel_id}:"]
     lines.extend(comment_lines)
     lines.append(f"    enabled: {'true' if enabled else 'false'}")
@@ -711,7 +715,7 @@ def candidate_drift(first: Candidate, second: Candidate) -> str:
 # ---------------------------------------------------------------- channel ids
 def channel_slug(repo: str) -> str:
     """``fah-core`` → ``core``; остальные репо — собственное имя."""
-    if repo == CORE_REPO:
+    if same_repo(repo, CORE_REPO):
         return "core"
     return repo.split("/", 1)[-1]
 

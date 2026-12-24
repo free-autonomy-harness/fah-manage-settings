@@ -118,7 +118,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 # Единственный redaction-хелпер manage-репо: masked-спека meta-review проходит
 # через него, поэтому значение секрета не попадает ни в artifact, ни в лог.
 from decision_model import _redact as redact_secret_value  # noqa: E402
-from fah_config import canonical_owner, canonical_repo  # noqa: E402
+from fah_config import canonical_owner, canonical_repo, same_repo  # noqa: E402
 from gh import GitHub, GitHubError  # noqa: E402
 from review_stream_dispatch import (  # noqa: E402
     select_review_stream,
@@ -691,7 +691,7 @@ def get_channel(
 def is_self_channel(policy: ChannelPolicy) -> bool:
     """Self-канал: policy-PR этого же manage-репо, меняющий policy-файл."""
     return (
-        policy.repository.casefold() == MANAGE_REPO.casefold()
+        same_repo(policy.repository, MANAGE_REPO)
         and policy.allowed_paths is not None
         and POLICY_FILE in policy.allowed_paths
     )
@@ -924,7 +924,7 @@ def _new_self_channel_shape_problems(
     тест.  allowed_paths сравнивается как множество (порядок нормализуется).
     """
     problems: list[str] = []
-    if policy.repository.casefold() != MANAGE_REPO.casefold():
+    if not same_repo(policy.repository, MANAGE_REPO):
         problems.append(
             f"repository: ожидается {MANAGE_REPO!r}, got {policy.repository!r}"
         )
