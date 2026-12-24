@@ -10766,3 +10766,19 @@ channels:
     issue_repo: null
     allowed_paths:
       - runbooks/operator-runbook.md
+
+  fah-manage-settings-287:
+    # Verified head f1fc88c07f08ae4fd75693b39040414ecd72980c; native test=missing
+    # mergeable_state=unknown; added 2026-12-24 for free-autonomy-harness/fah-manage-settings#287
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-manage-settings
+    base_ref: main
+    head_ref: auto/channel/fah-docs-53-a1f264a6b925
+    pr: 287
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - manual-dev-channels.yml
+      - tests/test_manual_dev_merge.py
