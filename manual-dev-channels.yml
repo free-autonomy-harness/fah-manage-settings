@@ -11129,3 +11129,18 @@ channels:
     issue_repo: null
     allowed_paths:
       - runbooks/operator-runbook.md
+
+  fah-manage-settings-323:
+    # Self-channel for #323 auto/channel/fah-docs-53-a1f264a6b925; generated_at 2026-12-24
+    # head/native/mergeable are validated live by the trusted merger; snapshot is not authoritative
+    enabled: true
+    repository: free-autonomy-harness/fah-manage-settings
+    base_ref: main
+    head_ref: auto/channel/fah-docs-53-a1f264a6b925
+    pr: 323
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - manual-dev-channels.yml
+      - tests/test_manual_dev_merge.py
