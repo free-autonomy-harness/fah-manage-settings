@@ -12517,3 +12517,19 @@ channels:
     allowed_paths:
       - manual-dev-channels.yml
       - tests/test_manual_dev_merge.py
+
+  fah-verify-71:
+    # Verified head 883a24719a2c5771cff152697f465500283cbed3; native test=success,verify=success
+    # mergeable_state=clean; added 2026-12-25 for free-autonomy-harness/fah-verify#71
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-verify
+    base_ref: main
+    head_ref: fix/nvidia-key-ascii-and-config-secret
+    pr: 71
+    native_checks: [test, verify]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - scripts/nvidia_key.py
+      - tests/test_nvidia_key.py
