@@ -36,10 +36,11 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from fah_config import canonical_owner  # noqa: E402
 from gh import GitHub  # noqa: E402  (после sys.path — чтобы работало и из tests)
 
 DEFAULT_MANIFEST = "bootstrap/app-manifest.yml"
-DEFAULT_REPO = "free-autonomy-harness/fain"
+DEFAULT_REPO = f"{canonical_owner()}/fain"
 
 # Уровни доступа: read < write < admin.
 LEVELS = {"none": 0, "read": 1, "write": 2, "admin": 3}
@@ -504,7 +505,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument(
         "--org",
-        default=os.environ.get("GITHUB_REPOSITORY_OWNER") or "free-autonomy-harness",
+        default=os.environ.get("GITHUB_REPOSITORY_OWNER") or canonical_owner(),
         help="организация, установку которой нужно найти",
     )
     parser.add_argument("--out", default="", help="куда писать JSON-отчёт")

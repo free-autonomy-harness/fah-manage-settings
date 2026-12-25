@@ -69,6 +69,7 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
+from fah_config import canonical_owner, canonical_repo, normalize_repo, same_repo  # noqa: E402
 from gh import GitHub, GitHubError  # noqa: E402
 from manual_dev_merge import (  # noqa: E402
     ChannelPolicy,
@@ -76,9 +77,9 @@ from manual_dev_merge import (  # noqa: E402
     load_policy,
 )
 
-OWNER = "free-autonomy-harness"
-CORE_REPO = f"{OWNER}/fah-core"
-SELF_REPO = f"{OWNER}/fah-manage-settings"
+OWNER = canonical_owner()
+CORE_REPO = canonical_repo("core")
+SELF_REPO = canonical_repo("manage")
 DEFAULT_MANIFEST = ROOT / "manual-dev-channels.yml"
 DEFAULT_GUARD_TEST = ROOT / "tests" / "test_manual_dev_merge.py"
 
@@ -96,14 +97,14 @@ PER_PAGE = 100
 # Native checks по repo-конвенции (§4.1 спеки).  Неизвестный repo без
 # --native-check = fail-closed ошибка, а не догадка.
 NATIVE_CHECKS: dict[str, tuple[str, ...]] = {
-    f"{OWNER}/fah-core": ("test",),
-    f"{OWNER}/fah-manage-settings": ("test",),
-    f"{OWNER}/fah-work": ("test",),
-    f"{OWNER}/fah-console": ("test",),
-    f"{OWNER}/fah-connection": ("test",),
-    f"{OWNER}/fah-shell": ("unit", "parity"),
-    f"{OWNER}/fah-docs": ("docs",),
-    f"{OWNER}/fah-verify": ("test", "verify"),
+    canonical_repo("core"): ("test",),
+    canonical_repo("manage"): ("test",),
+    canonical_repo("work"): ("test",),
+    canonical_repo("console"): ("test",),
+    canonical_repo("connection"): ("test",),
+    canonical_repo("shell"): ("unit", "parity"),
+    canonical_repo("docs"): ("docs",),
+    canonical_repo("verify"): ("test", "verify"),
     f"{OWNER}/dev-oauth": ("test",),
 }
 DEFAULT_REPOS: tuple[str, ...] = tuple(NATIVE_CHECKS)
@@ -597,6 +598,10 @@ def render_channel_block(
     issue_repo: str | None = None,
 ) -> str:
     """Golden-блок §5.2: 2-space indent, фиксированный порядок полей."""
+    # A-39: генератор пишет только канонические имена (алиасы нормализуются).
+    repository = normalize_repo(repository)
+    if issue_repo is not None:
+        issue_repo = normalize_repo(issue_repo)
     lines = [f"  {channel_id}:"]
     lines.extend(comment_lines)
     lines.append(f"    enabled: {'true' if enabled else 'false'}")
@@ -710,7 +715,7 @@ def candidate_drift(first: Candidate, second: Candidate) -> str:
 # ---------------------------------------------------------------- channel ids
 def channel_slug(repo: str) -> str:
     """``fah-core`` → ``core``; остальные репо — собственное имя."""
-    if repo == CORE_REPO:
+    if same_repo(repo, CORE_REPO):
         return "core"
     return repo.split("/", 1)[-1]
 

@@ -37,7 +37,7 @@ import channel_gen as cg  # noqa: E402
 
 WF_DIR = ROOT / ".github" / "workflows"
 CI_YML = WF_DIR / "ci.yml"
-VERIFY_REPO = "free-autonomy-harness/fah-verify"
+VERIFY_REPO = "${{ format('{0}/fah-verify', github.repository_owner) }}"
 GITLEAKS_VERSION = "8.30.1"
 # Публичный sha256 релизного archive'а (gitleaks_8.30.1_checksums.txt), не секрет.
 GITLEAKS_SHA256 = "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"

@@ -1,3 +1,35 @@
+# Identity репозиториев харнеса (A-39): owner + repos (роль → каноническое
+# имя БЕЗ owner). Магазинная карта: scripts/fah_config.py canonical_repo()
+# сверяет её с REPO_ANCHOR-пином (fail-closed при дрейфе).
+owner: free-autonomy-harness
+repos:
+  core: fah-core
+  manage: fah-manage-settings
+  verify: fah-verify
+  work: fah-work
+  shell: fah-shell
+  docs: fah-docs
+  connection: fah-connection
+  console: fah-console
+# Шаблоны ключей (синк из manage): ТОЛЬКО имена семейств и диапазоны
+# индексов, значений нет. Кандидаты по шаблону: [family,
+# family_<from>..family_<to>]; из присутствующих в env выбирается
+# СЛУЧАЙНЫЙ (не первый — нагрузка не должна липнуть к одному ключу).
+# Новый ключ _17 = поднять to здесь (консоль позже будет править это из веба).
+# SubQ-семейство выведено из шаблона (не работает); FreeLLMAPI сюда пока
+# не добавляем — у него отдельная тема (один общий ключ/очередь).
+api_keys:
+  NVIDIA_API_KEY:
+    from: 1
+    to: 16
+    selection: random
+# Шаблоны моделей: алиас -> провайдер + id + семейство ключа из api_keys.
+model_templates:
+  nemotron:
+    provider: nvidia
+    model: nvidia/nemotron-3.5-super-vl-120b-a12b
+    api_key_family: NVIDIA_API_KEY
+
 # fah.config.yml v1 — декларативный конфиг ключей провайдеров.
 #
 # Здесь только имена, диапазоны и лимиты. Значений секретов нет и быть не

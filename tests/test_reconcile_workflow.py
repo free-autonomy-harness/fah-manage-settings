@@ -175,7 +175,10 @@ class ReconcileWorkflowTest(unittest.TestCase):
         # Drift-отчёт: AUDIT_ISSUE в env (vars-override, default fah-core#15)
         # и --report-to в exec-строке.
         self.assertIn("HARNESS_AUDIT_ISSUE", str(env.get("AUDIT_ISSUE") or ""))
-        self.assertIn("free-autonomy-harness/fah-core#15", str(env.get("AUDIT_ISSUE") or ""))
+        self.assertIn(
+            "format('{0}/fah-core#15', github.repository_owner)",
+            str(env.get("AUDIT_ISSUE") or ""),
+        )
         self.assertIn("--report-to", run)
         self.assertIn("$AUDIT_ISSUE", run)
 
