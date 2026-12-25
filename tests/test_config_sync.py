@@ -117,6 +117,20 @@ class ConfigSyncTest(unittest.TestCase):
             self.assertIn('DRIFT = {"connection": "integrations"}', text)
             self.assertEqual(config_sync.check_target(target, new, "core"), [])
 
+    def test_scalar_extras_propagate_and_remove(self) -> None:
+        base = _shared("free-autonomy-harness", "fah-manage")
+        with_extras = dict(base, extras={"sync_test": 2})
+        with tempfile.TemporaryDirectory() as tmp:
+            target = _make_target(Path(tmp), base, with_loader=False)
+            config_sync.apply_target(target, with_extras, "console")
+            text = (target / "fah.config.yml").read_text(encoding="utf-8")
+            self.assertIn("sync_test: 2\n", text)
+            self.assertEqual(config_sync.check_target(target, with_extras, "console"), [])
+            config_sync.apply_target(target, base, "console")
+            text = (target / "fah.config.yml").read_text(encoding="utf-8")
+            self.assertNotIn("sync_test", text)
+            self.assertEqual(config_sync.check_target(target, base, "console"), [])
+
     def test_loader_less_role_only_config(self) -> None:
         old = _shared("old-owner", "fah-manage-settings")
         new = _shared("free-autonomy-harness", "fah-manage")

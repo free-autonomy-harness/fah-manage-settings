@@ -49,6 +49,10 @@ TARGETS: dict[str, tuple[str | None, str | None]] = {
 _NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
 _TOKEN_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_./-]*$")
 _SHARED_TOP = ("owner", "repos", "repo_aliases")
+# Top-level секции, которые НЕ синхронизируются: у каждого репо свои
+# (лимиты/очереди/модели). Всё остальное скалярное — shared extras
+# (будущие консольные настройки: выбор модели/провайдера и т.п.).
+_PER_REPO_TOP = ("providers", "models", "merge", "version", "review")
 
 
 class ConfigSyncError(ValueError):
@@ -84,6 +88,14 @@ def load_shared(path: Path) -> dict[str, Any]:
                 raise ConfigSyncError(f"{path}: битый алиас {key!r} -> {target!r}")
             clean[str(key)] = str(target)
         shared["repo_aliases"] = clean
+    extras: dict[str, Any] = {}
+    for key, value in data.items():
+        if key in _SHARED_TOP or key in _PER_REPO_TOP:
+            continue
+        if not isinstance(value, (str, int, bool)):
+            raise ConfigSyncError(f"{path}: top-level {key!r} не скаляр и не shared — синк не умеет")
+        extras[str(key)] = value
+    shared["extras"] = extras
     return shared
 
 
@@ -108,6 +120,9 @@ def render_shared_block(shared: dict[str, Any]) -> str:
     if shared.get("repo_aliases"):
         lines.append("repo_aliases:")
         lines += [f"  {key}: {target}" for key, target in shared["repo_aliases"].items()]
+    for key, value in (shared.get("extras") or {}).items():
+        rendered = value.lower() if isinstance(value, bool) else value
+        lines.append(f"{key}: {rendered}")
     return "\n".join(lines) + "\n"
 
 
@@ -119,6 +134,14 @@ _SYNC_HEADER = (
 
 def replace_shared_block(text: str, shared: dict[str, Any]) -> str:
     """Заменить top-level owner/repos/repo_aliases секции, остальное сохранить."""
+    # Секции extras в цели: скалярные top-level вне per-repo/shared —
+    # от предыдущего синка; вырезаем все (источник перерендерит актуальные).
+    stale_extras = set()
+    for line in text.splitlines():
+        scalar = re.match(r"^([A-Za-z_][A-Za-z0-9_-]*):\s*\S", line)
+        if scalar and scalar.group(1) not in _SHARED_TOP and scalar.group(1) not in _PER_REPO_TOP:
+            stale_extras.add(scalar.group(1))
+    drop_top = set(_SHARED_TOP) | stale_extras | set((shared.get("extras") or {}))
     kept: list[str] = []
     skipping = False
     for line in text.splitlines():
@@ -126,7 +149,7 @@ def replace_shared_block(text: str, shared: dict[str, Any]) -> str:
             continue
         top = re.match(r"^([A-Za-z_][A-Za-z0-9_-]*):", line)
         if top:
-            skipping = top.group(1) in _SHARED_TOP
+            skipping = top.group(1) in drop_top
             if skipping:
                 continue
         if skipping:
@@ -269,6 +292,8 @@ def check_target(target_dir: Path, shared: dict[str, Any], role: str) -> list[st
         problems.append("repos расходятся с источником")
     if (current.get("repo_aliases") or {}) != (shared.get("repo_aliases") or {}):
         problems.append("repo_aliases расходятся с источником")
+    if (current.get("extras") or {}) != (shared.get("extras") or {}):
+        problems.append("extras расходятся с источником")
     loader_rel, _test_rel = TARGETS[role]
     if loader_rel is not None:
         loader_path = target_dir / loader_rel
