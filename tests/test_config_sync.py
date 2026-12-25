@@ -164,6 +164,23 @@ class ConfigSyncTest(unittest.TestCase):
             self.assertNotIn("api_keys", text)
             self.assertNotIn("model_templates", text)
 
+    def test_unmigrated_loader_is_skipped(self) -> None:
+        # Репо без REPO_ANCHOR в лоадере (A-39 ещё не смержен в его main):
+        # apply пропускает цель целиком, check докладывает проблемой.
+        old = _shared("old-owner", "fah-manage-settings")
+        new = _shared("free-autonomy-harness", "fah-manage")
+        with tempfile.TemporaryDirectory() as tmp:
+            target = _make_target(Path(tmp), old)
+            loader = target / "scripts" / "common.py"
+            loader.write_text("# старый лоадер без якоря\n", encoding="utf-8")
+            before = (target / "fah.config.yml").read_text(encoding="utf-8")
+            self.assertEqual(config_sync.apply_target(target, new, "core"), [])
+            self.assertEqual(
+                (target / "fah.config.yml").read_text(encoding="utf-8"), before
+            )
+            problems = config_sync.check_target(target, new, "core")
+            self.assertTrue(any("REPO_ANCHOR" in p for p in problems), problems)
+
     def test_loader_less_role_only_config(self) -> None:
         old = _shared("old-owner", "fah-manage-settings")
         new = _shared("free-autonomy-harness", "fah-manage")

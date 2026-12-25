@@ -302,9 +302,26 @@ def _write_if_changed(path: Path, text: str) -> bool:
 
 
 def apply_target(target_dir: Path, shared: dict[str, Any], role: str) -> list[str]:
-    """Применить shared к одному checkout; вернуть изменённые относительные пути."""
+    """Применить shared к одному checkout; вернуть изменённые относительные пути.
+
+    Репо, чей A-39 ещё не смержен в main (лоадер без REPO_ANCHOR),
+    пропускается целиком с предупреждением: синк по нему доедет после
+    мержа его A-39 PR (live-кейс: первый config-sync run упал на work)."""
     if role not in TARGETS:
         raise ConfigSyncError(f"неизвестная роль цели {role!r}")
+    loader_rel, test_rel = TARGETS[role]
+    if loader_rel is not None:
+        loader_path = target_dir / loader_rel
+        if loader_path.is_file():
+            try:
+                _anchor_span(loader_path.read_text(encoding="utf-8"))
+            except ConfigSyncError:
+                print(
+                    f"config_sync: SKIP {role}: нет REPO_ANCHOR в {loader_rel} "
+                    "(репо ещё не мигрировало на A-39 в main)",
+                    file=sys.stderr,
+                )
+                return []
     config_path = target_dir / "fah.config.yml"
     if not config_path.is_file():
         raise ConfigSyncError(f"{config_path}: нет fah.config.yml")
@@ -317,7 +334,6 @@ def apply_target(target_dir: Path, shared: dict[str, Any], role: str) -> list[st
         config_path, replace_shared_block(config_path.read_text(encoding="utf-8"), shared)
     ):
         changed.append("fah.config.yml")
-    loader_rel, test_rel = TARGETS[role]
     for rel, is_loader in ((loader_rel, True), (test_rel, False)):
         if rel is None:
             continue
@@ -379,7 +395,11 @@ def check_target(target_dir: Path, shared: dict[str, Any], role: str) -> list[st
             pin = re.search(r"[0-9a-f]{64}", text[pin_at:pin_at + 400]) if pin_at >= 0 else None
             if not pin or pin.group(0) != map_digest(shared):
                 problems.append(f"{loader_rel}: REPO_MAP_SHA256 не совпадает с источником")
-            anchor = _anchor_values(text)
+            try:
+                anchor = _anchor_values(text)
+            except ConfigSyncError:
+                problems.append(f"{loader_rel}: нет REPO_ANCHOR (репо ещё не на A-39)")
+                return problems
             if anchor.get("owner") != shared["owner"] or any(
                 anchor.get(role) != name for role, name in shared["repos"].items()
             ):
