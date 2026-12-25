@@ -990,6 +990,15 @@ def _push_branch_force(
     )
 
 
+def _is_transient_refusal(detail: str) -> bool:
+    """Отказ channel_gen из-за ещё не посчитанного mergeable source-PR.
+
+    GitHub отдаёт ``mergeable=None`` / ``state=unknown`` транзиентно
+    после push или merge main; такой отказ — не приговор каналу,
+    следующий lifecycle-цикл повторит rebuild на свежем ответе."""
+    return "mergeable=None" in detail or "state=unknown" in detail
+
+
 def rebuild_auto_pr(
     item: Mapping[str, Any],
     *,
@@ -1052,6 +1061,15 @@ def rebuild_auto_pr(
             (a.detail for a in outcome.actions if a.action == "refused"), ""
         )
         _reset_to_remote(runner, root, head)
+        if _is_transient_refusal(detail):
+            # GitHub ещё не посчитал mergeable состояния source-PR
+            # (mergeable=None/unknown — транзиентно после push/merge).
+            # Закрывать живой auto-PR из-за этого нельзя: следующий цикл
+            # повторит rebuild на свежем ответе API (live-кейс #374).
+            return (
+                f"#{number}: skip -- channel_gen add refused transient "
+                f"(mergeable unknown): {detail}; PR не тронут, повтор в следующем цикле"
+            )
         _close_auto_pr(
             item,
             reason=f"{reason}; channel_gen add refused: {detail}",
