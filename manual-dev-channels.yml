@@ -12738,3 +12738,19 @@ channels:
     allowed_paths:
       - manual-dev-channels.yml
       - tests/test_manual_dev_merge.py
+
+  fah-work-129:
+    # Verified head ec200d9d58866c9af11af14590d31275ae9bb907; native test=success
+    # mergeable_state=clean; added 2026-12-25 for free-autonomy-harness/fah-work#129
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-work
+    base_ref: main
+    head_ref: fix/subagent-monitor-multikey
+    pr: 129
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - scripts/subagent_monitor.py
+      - tests/test_subagent_monitor.py
