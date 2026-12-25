@@ -1732,14 +1732,22 @@ def _validate_text_blob_contents(
             f"file {name!r}: contents size mismatch "
             f"(declared={declared_size}, decoded={len(raw)}) — merge запрещён"
         )
+    binary_image_ext = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".avif"}
+    ext = Path(name).suffix.casefold()
     if b"\x00" in raw:
-        raise ManualDevMergeError(
-            f"file {name!r}: contents blob содержит NUL и не является текстовым файлом "
-            "— merge запрещён"
-        )
+        if ext not in binary_image_ext:
+            raise ManualDevMergeError(
+                f"file {name!r}: contents blob содержит NUL и не является текстовым файлом "
+                "— merge запрещён"
+            )
+        return raw
     try:
         raw.decode("utf-8")  # strict: UnicodeDecodeError недопустим как текст
     except UnicodeDecodeError as exc:
+        if ext in binary_image_ext:
+            # Бинарный image-ассет (не текст): patch от GitHub отсутствует,
+            # но файл явно разрешён policy allowed_paths и имеет image-расширение.
+            return raw
         raise ManualDevMergeError(
             f"file {name!r}: contents blob не является строгим UTF-8 — merge запрещён"
         ) from exc

@@ -6833,6 +6833,24 @@ class MissingPatchBlobTest(unittest.TestCase):
         self.assertEqual(gh.dispatches, [])
         self.assertEqual(gh.merge_calls, [])
 
+    def test_missing_patch_with_binary_image_blob_is_allowed(self) -> None:
+        # PNG/JPG и т.п. легально бинарные: GitHub не отдаёт textual patch,
+        # но файл разрешён policy allowed_paths и имеет image-расширение.
+        png = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32 + b"fake"
+        policy_path = "public/logo.png"
+        self.PATH = policy_path
+        try:
+            gh = self._gh(
+                blob=png,
+                files=[policy_path],
+                file_entries=[{"filename": policy_path, "status": "added"}],
+            )
+            result = merge(gh)
+        finally:
+            self.PATH = "guides/CAPABILITIES.md"
+        self.assertTrue(result["merged"])
+        self.assertEqual(result["files"], [policy_path])
+
     def test_missing_patch_with_non_utf8_blob_is_rejected(self) -> None:
         gh = self._gh(blob=b"\xff\xfe invalid \x80")
         with self.assertRaises(mdm.ManualDevMergeError) as ctx:
