@@ -49,6 +49,8 @@ TARGETS: dict[str, tuple[str | None, str | None]] = {
 _NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
 _TOKEN_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_./-]*$")
 _SHARED_TOP = ("owner", "repos", "repo_aliases")
+# Вложенные shared-секции (не скаляры): шаблоны ключей и моделей.
+_SHARED_SECTIONS = ("api_keys", "model_templates")
 # Top-level секции, которые НЕ синхронизируются: у каждого репо свои
 # (лимиты/очереди/модели). Всё остальное скалярное — shared extras
 # (будущие консольные настройки: выбор модели/провайдера и т.п.).
@@ -88,9 +90,49 @@ def load_shared(path: Path) -> dict[str, Any]:
                 raise ConfigSyncError(f"{path}: битый алиас {key!r} -> {target!r}")
             clean[str(key)] = str(target)
         shared["repo_aliases"] = clean
+    api_keys = data.get("api_keys")
+    if api_keys:
+        if not isinstance(api_keys, dict):
+            raise ConfigSyncError(f"{path}: api_keys не mapping")
+        clean_keys: dict[str, Any] = {}
+        for family, rng in api_keys.items():
+            if not re.match(r"^[A-Z][A-Z0-9_]*$", str(family)):
+                raise ConfigSyncError(f"{path}: битое семейство ключей {family!r}")
+            if not isinstance(rng, dict):
+                raise ConfigSyncError(f"{path}: api_keys.{family} не mapping")
+            lo, hi = rng.get("from"), rng.get("to")
+            if (
+                not isinstance(lo, int) or isinstance(lo, bool)
+                or not isinstance(hi, int) or isinstance(hi, bool)
+                or not (1 <= lo <= hi <= 64)
+            ):
+                raise ConfigSyncError(f"{path}: api_keys.{family} диапазон вне 1..64: {rng!r}")
+            clean_keys[str(family)] = {"from": lo, "to": hi}
+        shared["api_keys"] = clean_keys
+    templates = data.get("model_templates")
+    if templates:
+        if not isinstance(templates, dict):
+            raise ConfigSyncError(f"{path}: model_templates не mapping")
+        clean_templates: dict[str, Any] = {}
+        for alias, entry in templates.items():
+            if not isinstance(entry, dict):
+                raise ConfigSyncError(f"{path}: model_templates.{alias} не mapping")
+            provider = entry.get("provider")
+            model = entry.get("model")
+            family = entry.get("api_key_family")
+            if not all(isinstance(v, str) and v for v in (provider, model, family)):
+                raise ConfigSyncError(
+                    f"{path}: model_templates.{alias} нужны provider/model/api_key_family"
+                )
+            clean_templates[str(alias)] = {
+                "provider": provider,
+                "model": model,
+                "api_key_family": family,
+            }
+        shared["model_templates"] = clean_templates
     extras: dict[str, Any] = {}
     for key, value in data.items():
-        if key in _SHARED_TOP or key in _PER_REPO_TOP:
+        if key in _SHARED_TOP or key in _PER_REPO_TOP or key in _SHARED_SECTIONS:
             continue
         if not isinstance(value, (str, int, bool)):
             raise ConfigSyncError(f"{path}: top-level {key!r} не скаляр и не shared — синк не умеет")
@@ -120,6 +162,21 @@ def render_shared_block(shared: dict[str, Any]) -> str:
     if shared.get("repo_aliases"):
         lines.append("repo_aliases:")
         lines += [f"  {key}: {target}" for key, target in shared["repo_aliases"].items()]
+    if shared.get("api_keys"):
+        lines.append("api_keys:")
+        lines += [
+            f"  {family}: {{from: {rng['from']}, to: {rng['to']}}}"
+            for family, rng in shared["api_keys"].items()
+        ]
+    if shared.get("model_templates"):
+        lines.append("model_templates:")
+        for alias, entry in shared["model_templates"].items():
+            lines.append(f"  {alias}:")
+            lines += [
+                f"    provider: {entry['provider']}",
+                f"    model: {entry['model']}",
+                f"    api_key_family: {entry['api_key_family']}",
+            ]
     for key, value in (shared.get("extras") or {}).items():
         rendered = value.lower() if isinstance(value, bool) else value
         lines.append(f"{key}: {rendered}")
@@ -141,7 +198,10 @@ def replace_shared_block(text: str, shared: dict[str, Any]) -> str:
         scalar = re.match(r"^([A-Za-z_][A-Za-z0-9_-]*):\s*\S", line)
         if scalar and scalar.group(1) not in _SHARED_TOP and scalar.group(1) not in _PER_REPO_TOP:
             stale_extras.add(scalar.group(1))
-    drop_top = set(_SHARED_TOP) | stale_extras | set((shared.get("extras") or {}))
+    drop_top = (
+        set(_SHARED_TOP) | set(_SHARED_SECTIONS) | stale_extras
+        | set((shared.get("extras") or {}))
+    )
     kept: list[str] = []
     skipping = False
     for line in text.splitlines():
@@ -294,6 +354,10 @@ def check_target(target_dir: Path, shared: dict[str, Any], role: str) -> list[st
         problems.append("repo_aliases расходятся с источником")
     if (current.get("extras") or {}) != (shared.get("extras") or {}):
         problems.append("extras расходятся с источником")
+    if (current.get("api_keys") or {}) != (shared.get("api_keys") or {}):
+        problems.append("api_keys расходятся с источником")
+    if (current.get("model_templates") or {}) != (shared.get("model_templates") or {}):
+        problems.append("model_templates расходятся с источником")
     loader_rel, _test_rel = TARGETS[role]
     if loader_rel is not None:
         loader_path = target_dir / loader_rel

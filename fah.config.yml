@@ -11,6 +11,19 @@ repos:
   docs: fah-docs
   connection: fah-connection
   console: fah-console
+# Шаблоны ключей (синк из manage): ТОЛЬКО имена семейств и диапазоны
+# индексов, значений нет. Рабочие ключи ищутся по шаблону: кандидаты
+# [family, family_<from>..family_<to>] — первый присутствующий в env.
+# Новый ключ _17 = поднять to здесь (консоль позже будет править это из веба).
+api_keys:
+  NVIDIA_API_KEY: {from: 1, to: 16}
+  SUBQ_API_KEY: {from: 2, to: 16}
+# Шаблоны моделей: алиас -> провайдер + id + семейство ключа из api_keys.
+model_templates:
+  nemotron:
+    provider: nvidia
+    model: nvidia/nemotron-3.5-super-vl-120b-a12b
+    api_key_family: NVIDIA_API_KEY
 
 # fah.config.yml v1 — декларативный конфиг ключей провайдеров.
 #

@@ -131,6 +131,38 @@ class ConfigSyncTest(unittest.TestCase):
             self.assertNotIn("sync_test", text)
             self.assertEqual(config_sync.check_target(target, base, "console"), [])
 
+    def test_api_keys_and_model_templates_propagate(self) -> None:
+        base = _shared("free-autonomy-harness", "fah-manage")
+        with_sections = dict(
+            base,
+            api_keys={
+                "NVIDIA_API_KEY": {"from": 1, "to": 16},
+                "SUBQ_API_KEY": {"from": 2, "to": 16},
+            },
+            model_templates={
+                "nemotron": {
+                    "provider": "nvidia",
+                    "model": "nvidia/nemotron-3.5-super-vl-120b-a12b",
+                    "api_key_family": "NVIDIA_API_KEY",
+                }
+            },
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            target = _make_target(Path(tmp), base, with_loader=False)
+            config_sync.apply_target(target, with_sections, "console")
+            text = (target / "fah.config.yml").read_text(encoding="utf-8")
+            self.assertIn("api_keys:\n  NVIDIA_API_KEY: {from: 1, to: 16}\n", text)
+            self.assertIn("  SUBQ_API_KEY: {from: 2, to: 16}\n", text)
+            self.assertIn("model_templates:\n  nemotron:\n", text)
+            self.assertIn("    api_key_family: NVIDIA_API_KEY\n", text)
+            self.assertEqual(
+                config_sync.check_target(target, with_sections, "console"), []
+            )
+            config_sync.apply_target(target, base, "console")
+            text = (target / "fah.config.yml").read_text(encoding="utf-8")
+            self.assertNotIn("api_keys", text)
+            self.assertNotIn("model_templates", text)
+
     def test_loader_less_role_only_config(self) -> None:
         old = _shared("old-owner", "fah-manage-settings")
         new = _shared("free-autonomy-harness", "fah-manage")

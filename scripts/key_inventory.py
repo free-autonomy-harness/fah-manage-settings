@@ -52,7 +52,17 @@ DEFAULT_CORRIDOR = 1
 # version -- схема файла, owner/repos -- identity-карта A-39 (scripts/fah_config.py).
 # Неизвестный ключ по-прежнему fail-closed.
 _ALLOWED_TOP_LEVEL = frozenset(
-    {"merge", "version", "providers", "models", "owner", "repos", "repo_aliases"}
+    {
+        "merge",
+        "version",
+        "providers",
+        "models",
+        "owner",
+        "repos",
+        "repo_aliases",
+        "api_keys",
+        "model_templates",
+    }
 )
 
 _DIGITS_RE = re.compile(r"^[0-9]+$")
