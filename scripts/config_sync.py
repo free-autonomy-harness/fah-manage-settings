@@ -107,7 +107,15 @@ def load_shared(path: Path) -> dict[str, Any]:
                 or not (1 <= lo <= hi <= 64)
             ):
                 raise ConfigSyncError(f"{path}: api_keys.{family} диапазон вне 1..64: {rng!r}")
-            clean_keys[str(family)] = {"from": lo, "to": hi}
+            entry: dict[str, Any] = {"from": lo, "to": hi}
+            selection = rng.get("selection")
+            if selection is not None:
+                if selection != "random":
+                    raise ConfigSyncError(
+                        f"{path}: api_keys.{family} selection только random: {selection!r}"
+                    )
+                entry["selection"] = selection
+            clean_keys[str(family)] = entry
         shared["api_keys"] = clean_keys
     templates = data.get("model_templates")
     if templates:
@@ -164,10 +172,12 @@ def render_shared_block(shared: dict[str, Any]) -> str:
         lines += [f"  {key}: {target}" for key, target in shared["repo_aliases"].items()]
     if shared.get("api_keys"):
         lines.append("api_keys:")
-        lines += [
-            f"  {family}: {{from: {rng['from']}, to: {rng['to']}}}"
-            for family, rng in shared["api_keys"].items()
-        ]
+        for family, rng in shared["api_keys"].items():
+            lines.append(f"  {family}:")
+            lines.append(f"    from: {rng['from']}")
+            lines.append(f"    to: {rng['to']}")
+            if rng.get("selection"):
+                lines.append(f"    selection: {rng['selection']}")
     if shared.get("model_templates"):
         lines.append("model_templates:")
         for alias, entry in shared["model_templates"].items():

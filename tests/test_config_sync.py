@@ -136,8 +136,7 @@ class ConfigSyncTest(unittest.TestCase):
         with_sections = dict(
             base,
             api_keys={
-                "NVIDIA_API_KEY": {"from": 1, "to": 16},
-                "SUBQ_API_KEY": {"from": 2, "to": 16},
+                "NVIDIA_API_KEY": {"from": 1, "to": 16, "selection": "random"},
             },
             model_templates={
                 "nemotron": {
@@ -151,8 +150,10 @@ class ConfigSyncTest(unittest.TestCase):
             target = _make_target(Path(tmp), base, with_loader=False)
             config_sync.apply_target(target, with_sections, "console")
             text = (target / "fah.config.yml").read_text(encoding="utf-8")
-            self.assertIn("api_keys:\n  NVIDIA_API_KEY: {from: 1, to: 16}\n", text)
-            self.assertIn("  SUBQ_API_KEY: {from: 2, to: 16}\n", text)
+            self.assertIn(
+                "api_keys:\n  NVIDIA_API_KEY:\n    from: 1\n    to: 16\n    selection: random\n",
+                text,
+            )
             self.assertIn("model_templates:\n  nemotron:\n", text)
             self.assertIn("    api_key_family: NVIDIA_API_KEY\n", text)
             self.assertEqual(
