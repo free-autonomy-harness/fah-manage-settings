@@ -12862,3 +12862,42 @@ channels:
     allowed_paths:
       - manual-dev-channels.yml
       - tests/test_manual_dev_merge.py
+
+  fah-manage-settings-345:
+    # Verified head 902da33360bb56996a7616fc417e1b49a3d257ee; native test=success
+    # mergeable_state=clean; added 2026-12-25 for free-autonomy-harness/fah-manage-settings#345
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-manage-settings
+    base_ref: main
+    head_ref: feat/a39-repo-config
+    pr: 345
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - .github/workflows/app-permissions.yml
+      - .github/workflows/ci.yml
+      - .github/workflows/config-sync.yml
+      - .github/workflows/harness-edit-merge.yml
+      - .github/workflows/kernel-merge.yml
+      - .github/workflows/manage.yml
+      - .github/workflows/repo-new.yml
+      - .github/workflows/spec-merge.yml
+      - fah.config.yml
+      - scripts/app_permissions.py
+      - scripts/channel_gen.py
+      - scripts/config_sync.py
+      - scripts/fah_config.py
+      - scripts/harness_edit_merge.py
+      - scripts/kernel_merge.py
+      - scripts/key_inventory.py
+      - scripts/manual_dev_merge.py
+      - scripts/merge_train.py
+      - tests/test_ci_workflow.py
+      - tests/test_config_sync.py
+      - tests/test_manage_yml.py
+      - tests/test_reconcile_workflow.py
+      - tests/test_repo_bootstrap.py
+      - tests/test_repo_config.py
+      - tests/test_repository_names.py
