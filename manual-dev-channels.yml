@@ -12991,3 +12991,23 @@ channels:
     allowed_paths:
       - manual-dev-channels.yml
       - tests/test_manual_dev_merge.py
+
+  fah-console-57:
+    # Verified head 8d3b265d822613a2f1372daae5540aa4d97ab85a; native test=success
+    # mergeable_state=clean; added 2026-12-25 for free-autonomy-harness/fah-console#57
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-console
+    base_ref: main
+    head_ref: fix/logo-sprite
+    pr: 57
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - index.html
+      - public/logo.png
+      - src/components/ConsolePage.tsx
+      - src/components/LoginPage.tsx
+      - src/space.css
+      - Спрайт-0002.png
