@@ -12405,3 +12405,18 @@ channels:
       - tests/test_ab_compare.py
       - tests/test_ab_quality.py
       - tests/test_ab_report.py
+
+  fah-manage-settings-361:
+    # Self-channel for #361 auto/channel/fah-shell-66-72a5b8022432; generated_at 2026-12-25
+    # head/native/mergeable are validated live by the trusted merger; snapshot is not authoritative
+    enabled: true
+    repository: free-autonomy-harness/fah-manage-settings
+    base_ref: main
+    head_ref: auto/channel/fah-shell-66-72a5b8022432
+    pr: 361
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - manual-dev-channels.yml
+      - tests/test_manual_dev_merge.py
