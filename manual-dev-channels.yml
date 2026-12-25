@@ -12675,3 +12675,35 @@ channels:
     allowed_paths:
       - manual-dev-channels.yml
       - tests/test_manual_dev_merge.py
+
+  fah-work-124:
+    # Verified head 74e7eaf48db7b5caff980404cb764646bf0e7def; native test=success
+    # mergeable_state=clean; added 2026-12-25 for free-autonomy-harness/fah-work#124
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-work
+    base_ref: main
+    head_ref: feat/t106-queue-selector
+    pr: 124
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - fah.config.yml
+      - scripts/key_slots.py
+      - tests/test_key_slots.py
+
+  fah-manage-settings-383:
+    # Self-channel for #383 auto/channel/fah-work-124-74e7eaf48db7; generated_at 2026-12-25
+    # head/native/mergeable are validated live by the trusted merger; snapshot is not authoritative
+    enabled: true
+    repository: free-autonomy-harness/fah-manage-settings
+    base_ref: main
+    head_ref: auto/channel/fah-work-124-74e7eaf48db7
+    pr: 383
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - manual-dev-channels.yml
+      - tests/test_manual_dev_merge.py
