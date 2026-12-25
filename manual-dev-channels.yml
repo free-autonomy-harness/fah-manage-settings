@@ -12486,3 +12486,19 @@ channels:
     allowed_paths:
       - manual-dev-channels.yml
       - tests/test_manual_dev_merge.py
+
+  fah-verify-72:
+    # Verified head 3da3dc2e2ba5296c12f607b1a0eec06d31d526c8; native test=success,verify=success
+    # mergeable_state=clean; added 2026-12-25 for free-autonomy-harness/fah-verify#72
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-verify
+    base_ref: main
+    head_ref: fix/stream-lease-key-capacity-race
+    pr: 72
+    native_checks: [test, verify]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - scripts/stream_lease.py
+      - tests/test_stream_lease.py
