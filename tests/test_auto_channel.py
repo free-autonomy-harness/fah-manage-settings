@@ -715,6 +715,8 @@ class LifecycleTest(unittest.TestCase):
         head_ref: str = "feat/new",
         head_sha: str = SOURCE_SHA,
         state: str = "open",
+        mergeable: object = True,
+        mergeable_state: str = "clean",
     ) -> None:
         repo = self.SOURCE_REPO
         files = ("src/a.py", "src/b.py")
@@ -731,8 +733,8 @@ class LifecycleTest(unittest.TestCase):
                 "draft": False,
                 "merged": False,
                 "merged_at": None,
-                "mergeable": True,
-                "mergeable_state": "clean",
+                "mergeable": mergeable,
+                "mergeable_state": mergeable_state,
                 "base": {
                     "ref": "main",
                     "sha": BASE_SHA,
@@ -959,6 +961,35 @@ class LifecycleTest(unittest.TestCase):
             ),
             len(lease_pushes),
         )
+
+    def test_conflicting_pr_transient_mergeable_unknown_is_skipped_not_closed(
+        self,
+    ) -> None:
+        # Live-кейс #374: rebuild на свежем main упирается в транзиентное
+        # mergeable=None/unknown source-PR. Закрывать живой auto-PR из-за
+        # этого нельзя: skip до следующего цикла, PR не тронут.
+        self.advance_main(
+            [
+                self.shell1,
+                channel_block(
+                    "fah-shell-2",
+                    repo=self.SOURCE_REPO,
+                    pr=2,
+                    head_ref="feat/two",
+                ),
+            ],
+            {"fah-shell-1", "fah-shell-2"},
+            "conflicting main",
+        )
+        self.route_source_pull(mergeable=None, mergeable_state="unknown")
+        runner = SplitRunner(open_prs=[self.auto_pr()])
+        reports = self.run_lifecycle(runner)
+        self.assertTrue(any("skip" in report for report in reports), reports)
+        self.assertTrue(
+            any("transient" in report or "unknown" in report for report in reports),
+            reports,
+        )
+        self.assertEqual(runner.closed, [])
 
     def test_stale_source_head_is_recreated(self) -> None:
         new_sha = "b" * 40
