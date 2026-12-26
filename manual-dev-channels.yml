@@ -13363,3 +13363,40 @@ channels:
     allowed_paths:
       - manual-dev-channels.yml
       - tests/test_manual_dev_merge.py
+
+  fah-work-122:
+    # Verified head 9ab6d039ad0dd6600663a585c75b6c46e8a93c8c; native test=success
+    # mergeable_state=clean; added 2026-12-26 for free-autonomy-harness/fah-work#122
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-work
+    base_ref: main
+    head_ref: feat/testuser-browser-default
+    pr: 122
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - .github/workflows/test-user.yml
+      - docs/test-user-browser.md
+      - scripts/live_url_prefix.py
+      - scripts/test_user_browser.py
+      - tests/test_live_url_prefix.py
+      - tests/test_test_user_browser.py
+
+  fah-shell-68:
+    # Verified head 424e1107a7bee237faee8df22e4e778d4b4f1d39; native unit=success, parity=success
+    # mergeable_state=clean; added 2026-12-26 for free-autonomy-harness/fah-shell#68
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-shell
+    base_ref: main
+    head_ref: fix/a37-shell-h2lab-q2
+    pr: 68
+    native_checks: [unit, parity]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - .github/workflows/harness2-lab.yml
+      - tests/test_bench_m1.py
+      - tests/test_harness2_lab_workflow.py
