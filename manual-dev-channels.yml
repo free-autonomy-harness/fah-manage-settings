@@ -14099,3 +14099,21 @@ channels:
     allowed_paths:
       - manual-dev-channels.yml
       - tests/test_manual_dev_merge.py
+
+  fah-shell-77:
+    # Verified head ab5e20b15585190277d75c9756d3d31f6ceaf60f; native unit=success,parity=success
+    # mergeable_state=clean; added 2026-12-26 for free-autonomy-harness/fah-shell#77
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-shell
+    base_ref: main
+    head_ref: fix/shell-p4-workflows
+    pr: 77
+    native_checks: [unit, parity]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - .github/workflows/memory-publish.yml
+      - requirements.txt
+      - tests/test_memory_publish_workflow.py
+      - tests/test_repo_config.py
