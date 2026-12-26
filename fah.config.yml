@@ -93,3 +93,20 @@ merge:
     HARNESS_PRODUCER_DISPATCH_LIMIT: 1
     HARNESS_RETRY_BACKOFF_SECONDS: 60
     HARNESS_TRAIN_WAIT_AFTER_DISPATCH: false
+
+# review_fix: ledger-гейты review-fix прогона (гонка 26.12, fah-work#153
+# №2). Ledger-комментарий ведёт fah-core (scripts/dispatch.py:
+# handle_review_fix, маркер в PR): пока прогон на exact head активен, train
+# откладывает merge/dispatch, merger повторяет проверку перед PUT, lifecycle
+# не пересобирает ветку, а свежесобранный head не получает review-fix
+# dispatch. Только имена env и дефолты: значения задаются repository
+# variables в merge-train.yml/auto-channel.yml или остаются дефолтом
+# scripts/merge_train.py и scripts/manual_dev_merge.py. Секретов здесь нет и
+# быть не может. Мусорное/пустое значение не роняет train -- действует
+# дефолт.
+review_fix:
+  HARNESS_REVIEW_FIX_MARKER: "<!-- harness-review-fix v1 -->"
+  HARNESS_REVIEW_FIX_ACTIVE_STATES: [dispatching, launched]
+  HARNESS_REVIEW_FIX_DONE_STATES: [completed, success, failure, done]
+  HARNESS_REVIEW_FIX_ACTIVE_TTL_MINUTES: 45
+  HARNESS_REVIEW_FIX_REBUILD_FRESH_MINUTES: 10

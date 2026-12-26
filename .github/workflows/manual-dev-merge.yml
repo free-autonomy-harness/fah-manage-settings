@@ -164,6 +164,14 @@ jobs:
           # считает его unknown и fail-closed блокирует merge.
           PAUSE_VALUE: ${{ vars.HARNESS_PAUSED }}
           REVIEW_WAIT: ${{ vars.MANUAL_DEV_MERGE_REVIEW_WAIT_SECONDS || '1500' }}
+          # Review-fix ledger-гейт (гонка 26.12, TOCTOU перед PUT): активный
+          # прогон на exact head -- retryable-отказ без merge. Имена env и
+          # дефолты -- fah.config.yml (review_fix); пусто -> дефолт.
+          HARNESS_REVIEW_FIX_MARKER: ${{ vars.HARNESS_REVIEW_FIX_MARKER }}
+          HARNESS_REVIEW_FIX_ACTIVE_STATES: ${{ vars.HARNESS_REVIEW_FIX_ACTIVE_STATES }}
+          HARNESS_REVIEW_FIX_DONE_STATES: ${{ vars.HARNESS_REVIEW_FIX_DONE_STATES }}
+          HARNESS_REVIEW_FIX_ACTIVE_TTL_MINUTES: ${{ vars.HARNESS_REVIEW_FIX_ACTIVE_TTL_MINUTES }}
+          HARNESS_REVIEW_FIX_REBUILD_FRESH_MINUTES: ${{ vars.HARNESS_REVIEW_FIX_REBUILD_FRESH_MINUTES }}
         run: |
           python3 scripts/manual_dev_merge.py \
             --channel-id "$CHANNEL_ID" \

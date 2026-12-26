@@ -57,6 +57,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import channel_gen as cg  # noqa: E402
 import manual_dev_merge as mdm  # noqa: E402
 from gh import GitHub, GitHubError  # noqa: E402
+from merge_train import review_fix_ledger_state  # noqa: E402
 
 SELF_REPO = cg.SELF_REPO
 POLICY_FILES = ("manual-dev-channels.yml", "tests/test_manual_dev_merge.py")
@@ -82,6 +83,18 @@ PAUSE_ENV = "HARNESS_PAUSED"
 LIFECYCLE_BUDGET = 20
 LIFECYCLE_MARKER = "<!-- auto-channel-lifecycle -->"
 LIFECYCLE_SECTION_END = "<!-- /auto-channel-lifecycle -->"
+# Маркеры коммитов, которые lifecycle/apply оставляет на ветке policy-PR
+# (rebuild/refresh/self-channel/merge-main). Один источник имён: merger
+# (manual_dev_merge) по ним узнаёт «свежесобранный» head и не шлёт review-fix
+# dispatch на ветку, которая вот-вот уедет (гонка 26.12).
+COMMIT_MARKER_REBUILD = "policy: rebuild auto-channel"
+COMMIT_MARKER_SELF_REBUILD = "policy: refresh self-channel"
+COMMIT_MARKER_MERGE_MAIN = "auto-channel lifecycle)"
+AC_COMMIT_MARKERS = (
+    COMMIT_MARKER_REBUILD,
+    COMMIT_MARKER_SELF_REBUILD,
+    COMMIT_MARKER_MERGE_MAIN,
+)
 
 
 class AutoChannelError(RuntimeError):
@@ -1097,7 +1110,7 @@ def rebuild_auto_pr(
         root,
         "commit",
         "-m",
-        f"policy: rebuild auto-channel #{number} on main (lifecycle)",
+        f"{COMMIT_MARKER_REBUILD} #{number} on main (lifecycle)",
     )
     self_outcome = _generator(read_client, root).self_channel(
         number, update_branch=True, write=True
@@ -1116,7 +1129,7 @@ def rebuild_auto_pr(
             root,
             "commit",
             "-m",
-            f"policy: refresh self-channel of #{number} (lifecycle rebuild)",
+            f"{COMMIT_MARKER_SELF_REBUILD} of #{number} (lifecycle rebuild)",
         )
     head_now = _git(runner, root, "rev-parse", "HEAD").stdout.strip()
     _push_branch_force(runner, root, head, expected)
@@ -1194,7 +1207,7 @@ def refresh_auto_pr(
         "origin/main",
         "--no-edit",
         "-m",
-        f"merge origin/main into {head} (auto-channel lifecycle)",
+        f"merge origin/main into {head} ({COMMIT_MARKER_MERGE_MAIN}",
         check=False,
     )
     if merged.returncode != 0:
@@ -1257,7 +1270,7 @@ def refresh_auto_pr(
             root,
             "commit",
             "-m",
-            f"policy: refresh self-channel of #{number} (auto-channel lifecycle)",
+            f"{COMMIT_MARKER_SELF_REBUILD} of #{number} (auto-channel lifecycle)",
         )
     head_now = _git(runner, root, "rev-parse", "HEAD").stdout.strip()
     if head_now == base:
@@ -1282,6 +1295,78 @@ def refresh_auto_pr(
         with_lifecycle_section(str(item.get("body") or ""), note),
     )
     return f"#{number}: updated (merge main -> {head_now[:12]})"
+
+
+def _lifecycle_source_target(
+    keeper: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Координаты source-PR keeper'а из заголовка policy-PR.
+
+    Title auto-PR строится train'ом как
+    ``[auto-channel] <channel_id>: policy для <owner/repo>#<pr>``; та же
+    фраза живёт в body. Парсится каноническая форма owner/name#N -- тот же
+    заголовок, по которому работает дедуп. Нет координат -- пустой dict
+    (гейт не блокирует: lifecycle продолжит stale/recreate-логику сама).
+    """
+    title = str(keeper.get("title") or "")
+    match = re.search(
+        r"policy для "
+        r"([A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*)#(\d+)",
+        title,
+    )
+    if match is None:
+        body = str(keeper.get("body") or "")
+        match = re.search(
+            r"policy для "
+            r"([A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*)#(\d+)",
+            body,
+        )
+    if match is None:
+        return {}
+    return {
+        "_source_repository": match.group(1),
+        "_source_pr": int(match.group(2)),
+        "_source_sha": str(keeper.get("headRefOid") or ""),
+    }
+
+
+def _review_fix_active_for_keeper(
+    read_client: Any,
+    source_target: Mapping[str, Any],
+) -> tuple[bool, str]:
+    """Активен ли review-fix прогон для source-PR этого policy-PR.
+
+    Координаты source-PR (repo/pr/head) вычислены из body policy-PR без
+    сети. Ledger живёт в исходном PR (repository#pr): читается
+    merge_train.review_fix_ledger_state (read-only GET комментариев).
+    Reader fail-closed: ошибка чтения = active (skip без rebuild/close).
+    """
+    repository = str(source_target.get("_source_repository") or "")
+    pr = source_target.get("_source_pr")
+    sha = str(source_target.get("_source_sha") or "")
+    if (
+        not repository
+        or not mdm.REPO_RE.fullmatch(repository)
+        or isinstance(pr, bool)
+        or not isinstance(pr, int)
+        or pr <= 0
+        or not mdm.SHA_RE.fullmatch(sha)
+    ):
+        return False, ""
+    policy = mdm.ChannelPolicy(
+        channel_id=f"review-fix-guard-{pr}",
+        enabled=True,
+        repository=repository,
+        base_ref="main",
+        head_ref="",
+        pr=pr,
+        native_checks=(),
+        issue=None,
+        issue_repo=None,
+        allowed_paths=None,
+    )
+    ledger = review_fix_ledger_state(read_client, policy, sha)
+    return bool(ledger["active"]), str(ledger["reason"] or "")
 
 
 def run_lifecycle(
@@ -1359,6 +1444,18 @@ def run_lifecycle(
             continue
         if not needs_refresh(keeper):
             reports.append(f"#{number}: skip -- fresh/clean ({mergeable}/{status or '-'})")
+            continue
+        # Review-fix ledger-гейт (гонка 26.12): активный review-fix прогон на
+        # head исходного PR -- lifecycle не должен пересобирать/смержить
+        # ветку policy-PR прямо сейчас: rebuild = force-push по ветке, на
+        # которой идёт агентский прогон, а merge убивает его работу.
+        # Reader fail-closed: ошибка чтения = active (skip, без rebuild/close).
+        source_target = _lifecycle_source_target(keeper)
+        ledger_active, ledger_reason = _review_fix_active_for_keeper(
+            read_client, source_target
+        )
+        if ledger_active:
+            reports.append(f"#{number}: skip -- {ledger_reason}")
             continue
         if state.updates >= max_updates:
             reports.append(

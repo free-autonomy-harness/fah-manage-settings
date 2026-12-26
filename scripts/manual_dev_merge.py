@@ -107,8 +107,9 @@ import sys
 import time
 import urllib.parse
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Mapping
 
 import yaml
 
@@ -143,6 +144,18 @@ MERGE_FAILURE_DISPATCH_EVENT = "merge-failure"
 # (иначе запись «merger уже диспатчился» запирает review-fix навсегда).
 FORWARD_ERROR_FIELD = "forward_error"
 FORWARD_ERROR_CLASS = "retryable"
+# Review-fix ledger-гейты merger'а (defence in depth, гонка 26.12). Имена env
+# и дефолты зеркалят merge_train (там живёт ledger-reader; отсюда импорт
+# merge_train невозможен -- цикл). Источник значений -- fah.config.yml
+# (секция review_fix): только имена env и дефолты, без секретов.
+REVIEW_FIX_MARKER_ENV = "HARNESS_REVIEW_FIX_MARKER"
+REVIEW_FIX_ACTIVE_TTL_ENV = "HARNESS_REVIEW_FIX_ACTIVE_TTL_MINUTES"
+REVIEW_FIX_REBUILD_FRESH_ENV = "HARNESS_REVIEW_FIX_REBUILD_FRESH_MINUTES"
+REVIEW_FIX_CONFIG_FILE = ROOT / "fah.config.yml"
+DEFAULT_REVIEW_FIX_MARKER = "<!-- harness-review-fix v1 -->"
+DEFAULT_REVIEW_FIX_ACTIVE_TTL_MINUTES = 45.0
+DEFAULT_REVIEW_FIX_REBUILD_FRESH_MINUTES = 10.0
+MAX_REVIEW_FIX_FRESH_WINDOW_MINUTES = 24 * 60.0
 # Лимиты и формы, которые строго валидирует fah-core при приёме события
 # (core scripts/dispatch.py: REVIEW_FIX_TITLE_LIMIT=500,
 # REVIEW_FIX_POINT_LIMIT=1000, REVIEW_FIX_SUMMARY_LIMIT=2000,
@@ -3050,6 +3063,24 @@ def _record_forward_failure(result: dict[str, Any], event: str) -> None:
     result["error_class"] = FORWARD_ERROR_CLASS
 
 
+def mt_review_fix_ledger_state(
+    gh: Any,
+    policy: ChannelPolicy,
+    head_sha: str,
+) -> dict[str, Any]:
+    """Ledger-reader merge_train (lazy import): {active, done, reason}.
+
+    Прямой импорт merge_train в manual_dev_merge невозможен (цикл:
+    merge_train импортирует manual_dev_merge), поэтому reader подгружается
+    в момент вызова -- только из TOCTOU-гейта merge-пути. Конфиг/пороги
+    берутся из fah.config.yml (review_fix) внутри reader'а; ошибка чтения
+    там же fail-closed (active=True).
+    """
+    from merge_train import review_fix_ledger_state
+
+    return review_fix_ledger_state(gh, policy, head_sha)
+
+
 def _live_pr_head(gh: Any, repo: str, pr: int) -> str | None:
     """Live head SHA PR или None, если прочитать не удалось.
 
@@ -3075,6 +3106,117 @@ def _live_pr_head(gh: Any, repo: str, pr: int) -> str | None:
         return None
     sha = head.get("sha")
     return sha if isinstance(sha, str) and sha else None
+
+
+def _review_fix_config_defaults() -> dict[str, Any]:
+    """``review_fix`` из fah.config.yml; нет файла/секции -- пусто.
+
+    Зеркало _config_retry_defaults merge_train.py: конфиг несёт только имена
+    env и дефолты. Ошибка чтения не роняет merger -- встроенные дефолты.
+    """
+    try:
+        doc = yaml.safe_load(REVIEW_FIX_CONFIG_FILE.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    except (OSError, yaml.YAMLError) as exc:
+        print(
+            f"manual_dev_merge: WARNING {REVIEW_FIX_CONFIG_FILE}: {exc} -- "
+            "review_fix гейты используют встроенные дефолты",
+            file=sys.stderr,
+        )
+        return {}
+    section = doc.get("review_fix") if isinstance(doc, dict) else None
+    return dict(section) if isinstance(section, dict) else {}
+
+
+def _review_fix_fresh_window(env: Mapping[str, str] | None = None) -> float:
+    """Окно REBUILD_FRESH_MINUTES: env важнее config-дефолта; cap 24ч.
+
+    Мусорное/отрицательное значение игнорируется с warning -- действует
+    встроенный дефолт (паттерн merge_train._float_setting).
+    """
+    source: Mapping[str, str] = os.environ if env is None else env
+    config = _review_fix_config_defaults()
+    raw = source.get(REVIEW_FIX_REBUILD_FRESH_ENV)
+    if raw is None or str(raw).strip() == "":
+        raw = config.get(REVIEW_FIX_REBUILD_FRESH_ENV)
+    if raw is None or str(raw).strip() == "":
+        return DEFAULT_REVIEW_FIX_REBUILD_FRESH_MINUTES
+    try:
+        value = float(str(raw).strip())
+    except ValueError:
+        value = -1.0
+    if value != value or value < 0 or value > MAX_REVIEW_FIX_FRESH_WINDOW_MINUTES:
+        print(
+            f"manual_dev_merge: WARNING {REVIEW_FIX_REBUILD_FRESH_ENV}="
+            f"{raw!r} некорректен (нужно число >= 0, <= "
+            f"{MAX_REVIEW_FIX_FRESH_WINDOW_MINUTES:.0f}) -- используется "
+            f"default {DEFAULT_REVIEW_FIX_REBUILD_FRESH_MINUTES}",
+            file=sys.stderr,
+        )
+        return DEFAULT_REVIEW_FIX_REBUILD_FRESH_MINUTES
+    return value
+
+
+def _review_fix_commit_age_minutes(
+    gh: Any, repo: str, head_sha: str
+) -> float | None:
+    """Возраст committer date head-коммита в минутах; None -- не читается."""
+    try:
+        data = gh.get(f"/repos/{repo}/commits/{head_sha}")
+    except Exception:  # noqa: BLE001 - guard best-effort, решает workflow
+        return None
+    commit = (data or {}).get("commit") if isinstance(data, dict) else None
+    committer = (commit or {}).get("committer") if isinstance(commit, dict) else None
+    raw = str((committer or {}).get("date") or "").strip()
+    if not raw:
+        return None
+    try:
+        stamp = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return max(0.0, (time.time() - stamp.timestamp()) / 60.0)
+
+
+def _ac_commit_markers() -> tuple[str, ...]:
+    """Маркеры lifecycle-коммитов из auto_channel (lazy import, один источник).
+
+    auto_channel импортирует manual_dev_merge, поэтому прямой import наверху
+    дал бы цикл; здесь он безопасен -- вызывается только из forward-гейта.
+    При недоступности модуля гейт деградирует к «маркеров нет» (None-ветку
+    решает свежесть-окно ниже).
+    """
+    try:
+        from auto_channel import AC_COMMIT_MARKERS
+    except Exception:  # noqa: BLE001 -- гейт best-effort, решает workflow
+        return ()
+    return AC_COMMIT_MARKERS
+
+
+def _head_carries_lifecycle_markers(
+    gh: Any, repo: str, head_sha: str
+) -> bool | None:
+    """True, если head-коммит собран auto-channel lifecycle.
+
+    Проверяются маркеры-константы коммитов из auto_channel.py
+    (единый источник имён: AC_COMMIT_MARKERS) в subject и body коммита.
+    None -- коммит не прочитан (гейт не блокирует: решит workflow/core).
+    """
+    try:
+        data = gh.get(f"/repos/{repo}/commits/{head_sha}")
+    except Exception:  # noqa: BLE001 - guard best-effort, решает workflow
+        return None
+    if not isinstance(data, dict):
+        return None
+    commit = data.get("commit")
+    message = (
+        str((commit or {}).get("message") or "")
+        if isinstance(commit, dict)
+        else ""
+    )
+    if not message:
+        return None
+    return any(marker in message for marker in _ac_commit_markers())
 
 
 def forward_failure_events(gh: Any, result: dict[str, Any]) -> list[str]:
@@ -3110,6 +3252,36 @@ def forward_failure_events(gh: Any, result: dict[str, Any]) -> list[str]:
                 "manual_dev_merge: review-fix dispatch пропущен: live head "
                 f"{live_head[:12]} != spec head {spec['head_sha'][:12]} "
                 "(ветка уехала; новый head ревьюится заново)",
+                file=sys.stderr,
+            )
+            return forwarded
+        # Ledger-freshness guard (гонка 26.12): спека несёт reject-вердикт по
+        # head, который auto-channel lifecycle мог пересобрать (force-push),
+        # а PR -- смержить во время review-fix прогона. Head с lifecycle-
+        # маркерами в коммите или committer date моложе окна
+        # HARNESS_REVIEW_FIX_REBUILD_FRESH_MINUTES -- ветка вот-вот уедет:
+        # dispatch не отправляется, новый head получит собственное ревью.
+        marker_hit = _head_carries_lifecycle_markers(
+            gh, spec["repo"], spec["head_sha"]
+        )
+        if marker_hit:
+            print(
+                "manual_dev_merge: review-fix dispatch пропущен: head "
+                f"{spec['head_sha'][:12]} собран auto-channel lifecycle "
+                "(rebuild/refresh) -- ветка сейчас пересобирается",
+                file=sys.stderr,
+            )
+            return forwarded
+        fresh_window = _review_fix_fresh_window()
+        commit_age = _review_fix_commit_age_minutes(
+            gh, spec["repo"], spec["head_sha"]
+        )
+        if commit_age is not None and commit_age < fresh_window:
+            print(
+                "manual_dev_merge: review-fix dispatch пропущен: head "
+                f"{spec['head_sha'][:12]} моложе окна свежести rebuild "
+                f"({commit_age:.1f}m < {fresh_window:.0f}m) -- возможна "
+                "пересборка ветки в процессе",
                 file=sys.stderr,
             )
             return forwarded
@@ -3647,6 +3819,19 @@ def merge_manual_dev_pr(
         result["policy_ref_sha_recheck"] = recheck_sha
         validate_policy_ref_pin(
             policy_ref_name, recheck_sha, head_sha, context="перед merge"
+        )
+
+    # Review-fix ledger-гейт (TOCTOU, defence in depth): train уже проверял
+    # ledger, но между тиком и PUT мог стартовать review-fix прогон на этом
+    # head (гонка 26.12: смерженный PR убил 26-минутный прогон). Повторная
+    # проверка непосредственно перед merge; активный прогон -- retryable-
+    # отказ БЕЗ review_fix_spec/content_reject: spec на reject уже не
+    # собрать, сигнал нужен только train'у для повтора.
+    ledger_recheck = mt_review_fix_ledger_state(gh, policy, head_sha)
+    if ledger_recheck["active"]:
+        raise ManualDevMergeError(
+            f"review-fix прогон стартовал во время review: "
+            f"{ledger_recheck['reason']} -- merge отложен (retryable)"
         )
 
     payload = {

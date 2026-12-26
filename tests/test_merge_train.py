@@ -60,6 +60,9 @@ class FakeGitHub:
         self.posts: list[tuple[str, object]] = []
         self.downloads: dict[str, bytes] = {}
         self.post_hook = None
+        # Review-fix ledger-комментарии PR: без явного маршрута -- пусто
+        # (прогонов review-fix нет, гейт не блокирует).
+        self.issue_comments: list[dict] = []
 
     def on_get(self, prefix: str, payload: object) -> "FakeGitHub":
         # Повторная настройка того же prefix'а заменяет прежний ответ.
@@ -71,6 +74,8 @@ class FakeGitHub:
 
     def get(self, path: str):
         self.gets.append(path)
+        if path.endswith("/comments"):
+            return list(self.issue_comments)
         for prefix, payload in self._gets:
             if path.startswith(prefix):
                 return payload(path) if callable(payload) else payload
