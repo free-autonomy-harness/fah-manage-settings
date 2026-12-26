@@ -14132,3 +14132,34 @@ channels:
     allowed_paths:
       - manual-dev-channels.yml
       - tests/test_manual_dev_merge.py
+
+  fah-work-149:
+    # Verified head cb64d78000af0339e5af4b0ebbfb94de1f1380f9; native test=success
+    # mergeable_state=clean; added 2026-12-26 for free-autonomy-harness/fah-work#149
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-work
+    base_ref: main
+    head_ref: fix/work-testuser-stderr-redact
+    pr: 149
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - scripts/test_user.py
+      - tests/test_test_user_redact.py
+
+  fah-manage-settings-450:
+    # Self-channel for #450 auto/channel/fah-work-149-cb64d78000af; generated_at 2026-12-26
+    # head/native/mergeable are validated live by the trusted merger; snapshot is not authoritative
+    enabled: true
+    repository: free-autonomy-harness/fah-manage-settings
+    base_ref: main
+    head_ref: auto/channel/fah-work-149-cb64d78000af
+    pr: 450
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - manual-dev-channels.yml
+      - tests/test_manual_dev_merge.py
