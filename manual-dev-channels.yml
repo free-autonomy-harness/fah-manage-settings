@@ -13394,3 +13394,19 @@ channels:
     allowed_paths:
       - manual-dev-channels.yml
       - tests/test_manual_dev_merge.py
+
+  fah-work-144:
+    # Verified head 5f54e0893129cba7121034e1065ddbdd49b8a3bc; native test=success
+    # mergeable_state=clean; added 2026-12-26 for free-autonomy-harness/fah-work#144
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-work
+    base_ref: main
+    head_ref: feat/t107-agent-q1-selector
+    pr: 144
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - .github/workflows/agent.yml
+      - tests/test_key_slots.py
