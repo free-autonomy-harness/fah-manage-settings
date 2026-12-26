@@ -14179,3 +14179,18 @@ channels:
     allowed_paths:
       - scripts/run_chain.py
       - tests/test_chain.py
+
+  fah-manage-settings-436:
+    # Self-channel for #436 auto/channel/fah-work-154-da1a51a62741; generated_at 2026-12-26
+    # head/native/mergeable are validated live by the trusted merger; snapshot is not authoritative
+    enabled: true
+    repository: free-autonomy-harness/fah-manage-settings
+    base_ref: main
+    head_ref: auto/channel/fah-work-154-da1a51a62741
+    pr: 436
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - manual-dev-channels.yml
+      - tests/test_manual_dev_merge.py
