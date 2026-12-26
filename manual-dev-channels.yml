@@ -13330,3 +13330,36 @@ channels:
     allowed_paths:
       - manual-dev-channels.yml
       - tests/test_manual_dev_merge.py
+
+  fah-work-140:
+    # Verified head cf5e5826a0994cbd0f16ba7e1cf60551194659bc; native test=success
+    # mergeable_state=clean; added 2026-12-26 for free-autonomy-harness/fah-work#140
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-work
+    base_ref: main
+    head_ref: fix/harness2-noop-empty-patch
+    pr: 140
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - scripts/harness2.py
+      - scripts/run_chain.py
+      - tests/test_harness2.py
+      - tests/test_harness2_candidates.py
+
+  fah-manage-settings-402:
+    # Self-channel for #402 policy/fah-work-140; generated_at 2026-12-26
+    # head/native/mergeable are validated live by the trusted merger; snapshot is not authoritative
+    enabled: true
+    repository: free-autonomy-harness/fah-manage-settings
+    base_ref: main
+    head_ref: policy/fah-work-140
+    pr: 402
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - manual-dev-channels.yml
+      - tests/test_manual_dev_merge.py
