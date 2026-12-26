@@ -3693,6 +3693,58 @@ def snap_prioritize(
     return [by_id[channel_id] for channel_id in order], audit
 
 
+def _pick_best_for_pr(
+    candidates: list[Decision],
+    channels: Mapping[str, mdm.ChannelPolicy],
+    gh_read: Any,
+) -> tuple[Decision | None, str | None]:
+    """Один кандидат на dispatch для (полоса, PR) или отказ с причиной.
+
+    При единственном канале -- он же. При нескольких каналах одного PR
+    выбирается тот, чей ``allowed_paths`` совпадает с актуальным списком
+    файлов PR (Files API, уже читаемый train'ом для проверки путей). Если
+    подходящих каналов больше одного или ни одного -- fail-closed: ``None``
+    + причина skip'а. Канал без ``allowed_paths`` (не ограничен по путям) не
+    претендует на совпадение, но при полном отсутствии подходящих деградирует
+    к первому по порядку (прежнее поведение).
+    """
+    if len(candidates) == 1:
+        return candidates[0], None
+    pr = str(candidates[0].pr)
+    policy = channels[candidates[0].channel_id]
+    try:
+        pr_payload = mdm.get_pr(gh_read, policy)
+        entries = mdm.get_pr_files(gh_read, policy, pr_payload)
+        actual = {str(entry.get("filename") or "") for entry in entries}
+    except (mdm.ManualDevMergeError, GitHubError):
+        actual = None
+    matching = [
+        decision
+        for decision in candidates
+        if channels[decision.channel_id].allowed_paths is not None
+        and actual is not None
+        and set(channels[decision.channel_id].allowed_paths) == actual
+    ]
+    if len(matching) == 1:
+        return matching[0], None
+    if len(matching) > 1:
+        ids = ", ".join(decision.channel_id for decision in candidates)
+        return None, f"duplicate channels for PR {pr}: {ids}"
+    unrestricted = [
+        decision
+        for decision in candidates
+        if channels[decision.channel_id].allowed_paths is None
+    ]
+    if unrestricted:
+        return unrestricted[0], None
+    if actual is not None:
+        return (
+            None,
+            f"no channel's allowed_paths matches the diff of PR #{pr}",
+        )
+    return None, f"could not read PR #{pr} files to check paths"
+
+
 # --------------------------------------------------------------- auto channels
 # T133(2) владельца: «каналы и проверки должны происходить сами, без ручных
 # сборок A».  Здесь train только ОБНАРУЖИВАЕТ merge-ready PR без канала и
@@ -5176,9 +5228,34 @@ def run_train(
         selected_lane_counts: dict[str, int] = {}
         selected_prs: set[tuple[str, str]] = set()
         selected_heads: set[tuple[str, str]] = set()
+        # Кандидаты на (полоса, PR): не более одного кандидата на PR. При
+        # нескольких каналах одного PR выбирается тот, чей allowed_paths
+        # совпадает с актуальным diff PR (fail-closed иначе -- см. план).
+        groups: dict[tuple[str, str], list[Decision]] = {}
+        for decision in ordered_ready:
+            key = (decision.repository.casefold(), str(decision.pr))
+            groups.setdefault(key, []).append(decision)
+        chosen_for_pr: dict[tuple[str, str], Decision] = {}
+        for key, candidates in groups.items():
+            chosen, skip_reason = _pick_best_for_pr(candidates, channels, gh_read)
+            if chosen is not None:
+                chosen_for_pr[key] = chosen
+            elif skip_reason is not None:
+                plan.setdefault("skipped", []).append(
+                    {
+                        "pr": int(key[1]),
+                        "channel_id": candidates[0].channel_id,
+                        "reason": skip_reason,
+                    }
+                )
+                if not plan.get("reason"):
+                    plan["reason"] = skip_reason
         for decision in ordered_ready:
             if len(selected) >= dispatch_limit:
                 break
+            key = (decision.repository.casefold(), str(decision.pr))
+            if decision is not chosen_for_pr.get(key):
+                continue  # не выбран для этого PR (дубль, несовпадение путей или отказ)
             # Лимит полосы: active runs + уже выбранные в этом цикле. При лимите
             # 2 второй dispatch в ту же lane допустим, но только на ДРУГОЙ
             # PR/head: exact-SHA гейт и последовательность внутри PR
@@ -5186,7 +5263,7 @@ def run_train(
             lane = decision.repository.casefold()
             if selected_lane_counts.get(lane, 0) >= lane_capacity.get(lane, 0):
                 continue
-            if (lane, str(decision.pr)) in selected_prs:
+            if key in selected_prs:
                 continue
             if (lane, decision.head_sha) in selected_heads:
                 continue
@@ -5203,7 +5280,7 @@ def run_train(
                 continue
             selected.append(decision)
             selected_lane_counts[lane] = selected_lane_counts.get(lane, 0) + 1
-            selected_prs.add((lane, str(decision.pr)))
+            selected_prs.add(key)
             selected_heads.add((lane, decision.head_sha))
 
         # Ограниченный self-retry: цикл ничего не диспатчил, но есть канал в

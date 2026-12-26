@@ -1918,6 +1918,145 @@ class LaneConcurrencyTest(MergeTrainTestCase):
         self.assertEqual(len(self.app.posts), 1)
         self.assertEqual(json.loads(stdout)["selected"], ["first"])
 
+    def test_duplicate_pr_picks_channel_matching_diff(self) -> None:
+        # Два enabled-канала на один PR. У первого нет ограничения путей
+        # (allowed_paths=None), у второго -- точное совпадение с файлами PR.
+        # Train должен выбрать второй, а не первый по порядку.
+        first = channel("first", repository=self.REPO, pr=1)
+        second = channel(
+            "second",
+            repository=self.REPO,
+            pr=1,
+            allowed_paths=("src/app.py", "lib/x.py"),
+        )
+        self.setup_channel(first)
+        self.setup_channel(second)
+        manifest = self.write_manifest(first, second)
+        code, stdout, stderr = self.run_apply(manifest)
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual(len(self.app.posts), 1)
+        path, data = self.app.posts[0]
+        self.assertEqual(data["inputs"]["channel_id"], "second")
+        plan = json.loads(stdout)
+        self.assertEqual(plan["selected"], ["second"])
+        self.assertEqual(plan["ready"], ["first", "second"])
+
+    def test_duplicate_pr_both_match_diff_is_fail_closed(self) -> None:
+        # Два канала на один PR, оба allowed_paths совпадают с diff PR --
+        # неопределённость: fail-closed skip с причиной, перечисляющей оба id.
+        first = channel(
+            "first", repository=self.REPO, pr=1, allowed_paths=("src/app.py", "lib/x.py")
+        )
+        second = channel(
+            "second",
+            repository=self.REPO,
+            pr=1,
+            allowed_paths=("src/app.py", "lib/x.py"),
+        )
+        self.setup_channel(first)
+        self.setup_channel(second)
+        manifest = self.write_manifest(first, second)
+        code, stdout, stderr = self.run_apply(manifest)
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual(self.app.posts, [])
+        plan = json.loads(stdout)
+        self.assertEqual(plan["selected"], [])
+        self.assertIn("duplicate channels for PR 1: first, second", plan["reason"])
+        self.assertTrue(
+            any(
+                entry["channel_id"] in ("first", "second")
+                and "duplicate channels for PR 1" in entry["reason"]
+                for entry in plan.get("skipped", [])
+            )
+        )
+
+    def test_duplicate_pr_no_channel_matches_diff_skip_path_reason(self) -> None:
+        # Ни один канал не совпадает с актуальным diff PR -- fail-closed skip
+        # с путевой причиной (проверяется логика дедупа напрямую).
+        decision_a = mt.Decision(
+            channel_id="a",
+            action="dispatch_merger",
+            reason="test",
+            repository=self.REPO,
+            pr=1,
+            head_sha=HEAD_SHA,
+            dispatch_ref="main",
+        )
+        decision_b = mt.Decision(
+            channel_id="b",
+            action="dispatch_merger",
+            reason="test",
+            repository=self.REPO,
+            pr=1,
+            head_sha=HEAD_SHA,
+            dispatch_ref="main",
+        )
+        policies = {
+            "a": channel("a", repository=self.REPO, pr=1, allowed_paths=("x",)),
+            "b": channel("b", repository=self.REPO, pr=1, allowed_paths=("y",)),
+        }
+        # Сначала файлы (иначе префикс /pulls/1 перехватит запрос /pulls/1/files).
+        self.reader.on_get(
+            f"/repos/{self.REPO}/pulls/1/files",
+            [file_entry("z")],
+        )
+        self.reader.on_get(
+            f"/repos/{self.REPO}/pulls/1",
+            pr_payload(policies["a"], sha=HEAD_SHA),
+        )
+        chosen, reason = mt._pick_best_for_pr(
+            [decision_a, decision_b], policies, self.reader
+        )
+        self.assertIsNone(chosen)
+        self.assertIsNotNone(reason)
+        self.assertIn("PR #1", reason)
+        self.assertIn("allowed_paths", reason)
+
+    def test_duplicate_pr_one_matching_wins_even_with_unrestricted(self) -> None:
+        # Ровно один канал совпадает с diff PR -- выбран он, второй
+        # неограниченный канал не мешает.
+        decision_a = mt.Decision(
+            channel_id="unrestricted",
+            action="dispatch_merger",
+            reason="test",
+            repository=self.REPO,
+            pr=1,
+            head_sha=HEAD_SHA,
+            dispatch_ref="main",
+        )
+        decision_b = mt.Decision(
+            channel_id="matching",
+            action="dispatch_merger",
+            reason="test",
+            repository=self.REPO,
+            pr=1,
+            head_sha=HEAD_SHA,
+            dispatch_ref="main",
+        )
+        policies = {
+            "unrestricted": channel(
+                "unrestricted", repository=self.REPO, pr=1, allowed_paths=None
+            ),
+            "matching": channel(
+                "matching", repository=self.REPO, pr=1, allowed_paths=("src/app.py",)
+            ),
+        }
+        # Сначала файлы (иначе префикс /pulls/1 перехватит запрос /pulls/1/files).
+        self.reader.on_get(
+            f"/repos/{self.REPO}/pulls/1/files",
+            [file_entry("src/app.py")],
+        )
+        self.reader.on_get(
+            f"/repos/{self.REPO}/pulls/1",
+            pr_payload(policies["matching"], sha=HEAD_SHA),
+        )
+        chosen, reason = mt._pick_best_for_pr(
+            [decision_a, decision_b], policies, self.reader
+        )
+        self.assertIsNotNone(chosen)
+        self.assertEqual(chosen.channel_id, "matching")
+        self.assertIsNone(reason)
+
     def test_invalid_env_falls_back_to_one_dispatch_with_warning(self) -> None:
         first, second = self.same_repo_channels()
         manifest = self.write_manifest(first, second)
