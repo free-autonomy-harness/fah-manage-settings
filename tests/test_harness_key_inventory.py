@@ -49,7 +49,7 @@ class ConfigLoadTest(unittest.TestCase):
         self.assertEqual(set(providers), {"nvidia", "subq"})
         self.assertEqual(providers["nvidia"]["secret"], "NVIDIA_API_KEY")
         self.assertEqual(providers["nvidia"]["numbered"], {"from": 1, "to": 16})
-        self.assertEqual(providers["nvidia"]["limit"], 1)
+        self.assertEqual(providers["nvidia"]["limit"], 5)
         self.assertEqual(providers["subq"]["secret"], "SUBQ_API_KEY")
         self.assertEqual(providers["subq"]["numbered"], {"from": 2, "to": 16})
         self.assertEqual(providers["subq"]["limit"], 5)
@@ -59,18 +59,18 @@ class ConfigLoadTest(unittest.TestCase):
             self.assertNotIn(forbidden, text)
 
     def test_canonical_config_models_snap_is_declarative(self) -> None:
-        # models.snap -- конфиг decision-клиента (Snap): только несекретные
-        # поля; key_env -- ИМЯ переменной, значения ключа в файле нет.
+        # models.snap -- конфиг decision-клиента (Nemotron): только
+        # несекретные поля; key_env -- ИМЯ переменной, значения ключа в файле нет.
         data = yaml.safe_load(CANONICAL.read_text(encoding="utf-8"))
         snap = data["models"]["snap"]
         self.assertEqual(
             set(snap),
-            {"provider", "base_url", "key_env", "model"},
+            {"provider", "base_url", "key_env", "model", "timeout", "queue"},
         )
-        self.assertEqual(snap["provider"], "subq")
+        self.assertEqual(snap["provider"], "nvidia")
         self.assertTrue(snap["base_url"].startswith("https://"))
-        self.assertEqual(snap["key_env"], "SUBQ_API_KEY")
-        self.assertTrue(snap["model"])
+        self.assertEqual(snap["key_env"], "NVIDIA_API_KEY")
+        self.assertEqual(snap["model"], "nvidia/nemotron-3.5-super-vl-120b-a12b")
         # Только имя переменной (UPPER_SNAKE), не значение ключа.
         self.assertRegex(snap["key_env"], r"^[A-Z][A-Z0-9_]*$")
         self.assertNotIn("api_key", snap)
@@ -268,19 +268,19 @@ class InventoryTest(unittest.TestCase):
             inventory.keys,
             ("NVIDIA_API_KEY", "NVIDIA_API_KEY_2", "NVIDIA_API_KEY_3"),
         )
-        self.assertEqual(inventory.slots, 3)
+        self.assertEqual(inventory.slots, 15)
         self.assertEqual(inventory.source, "inventory")
 
     def test_limits_come_from_config(self) -> None:
         inventory = ki.discover(
             self.providers, {"NVIDIA_API_KEY": "n", "SUBQ_API_KEY": "s"}
         )
-        self.assertEqual(self.provider(inventory, "nvidia").slots, 1)
+        self.assertEqual(self.provider(inventory, "nvidia").slots, 5)
         self.assertEqual(self.provider(inventory, "subq").slots, 5)
-        self.assertEqual(inventory.slots, 6)
+        self.assertEqual(inventory.slots, 10)
 
     def test_models_section_is_not_a_second_provider(self) -> None:
-        # models.snap.key_env = SUBQ_API_KEY не делает Snap отдельным
+        # models.snap.key_env не делает decision-клиента отдельным
         # провайдером: inventory считает только providers.<name>.
         inventory = ki.discover(self.providers, {"SUBQ_API_KEY": "s"})
         self.assertEqual(
@@ -416,7 +416,7 @@ class InventoryTest(unittest.TestCase):
             {"SUBQ_API_KEY": "s", "NVIDIA_API_KEY": "n", "HARNESS_KEY_LIMIT_SUBQ": "3"},
         )
         self.assertEqual(self.provider(inventory, "subq").limit, 3)
-        self.assertEqual(self.provider(inventory, "nvidia").limit, 1)
+        self.assertEqual(self.provider(inventory, "nvidia").limit, 5)
 
     def test_no_env_limit_keeps_config_behaviour(self) -> None:
         with warnings.catch_warnings(record=True) as caught:
@@ -426,8 +426,8 @@ class InventoryTest(unittest.TestCase):
             )
         self.assertEqual(caught, [])
         self.assertEqual(self.provider(inventory, "subq").limit, 5)
-        self.assertEqual(self.provider(inventory, "nvidia").limit, 1)
-        self.assertEqual(inventory.slots, 6)
+        self.assertEqual(self.provider(inventory, "nvidia").limit, 5)
+        self.assertEqual(inventory.slots, 10)
 
     def test_invalid_env_limit_falls_back_to_config_with_warning(self) -> None:
         for provider in ("SUBQ", "NVIDIA"):
@@ -442,7 +442,7 @@ class InventoryTest(unittest.TestCase):
                             ),
                             {f"HARNESS_KEY_LIMIT_{provider}": raw},
                         )
-                    expected = 5 if provider == "SUBQ" else 1
+                    expected = 5 if provider == "SUBQ" else 5
                     self.assertEqual(limit, expected)
                     message = str(ctx.warning)
                     self.assertIn(f"HARNESS_KEY_LIMIT_{provider}", message)

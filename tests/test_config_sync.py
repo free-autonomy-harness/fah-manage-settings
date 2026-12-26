@@ -1,0 +1,202 @@
+"""config_sync: копирование shared-карты manage -> остальные репо (A-39)."""
+from __future__ import annotations
+
+import hashlib
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+
+import config_sync  # noqa: E402
+
+OLD_DIGEST = "0" * 64
+
+
+def _shared(owner: str, manage_name: str) -> dict:
+    return {
+        "owner": owner,
+        "repos": {
+            "core": "fah-core",
+            "manage": manage_name,
+            "verify": "fah-verify",
+            "work": "fah-work",
+            "shell": "fah-shell",
+            "docs": "fah-docs",
+            "connection": "fah-connection",
+            "console": "fah-console",
+        },
+        "repo_aliases": {"old-owner/fah-manage-settings": "manage"},
+    }
+
+
+def _loader_text(owner: str, repos: dict[str, str], digest: str) -> str:
+    roles = "\n".join(f'        "{r}": "{n}",' for r, n in repos.items())
+    return (
+        'REPO_ANCHOR = {\n'
+        f'    "owner": "{owner}",\n'
+        '    "repos": {\n'
+        f"{roles}\n"
+        "    },\n"
+        "}\n"
+        "REPO_MAP_SHA256 = (\n"
+        f'    "{digest}"\n'
+        ")\n"
+    )
+
+
+def _make_target(base: Path, shared: dict, *, with_loader: bool = True) -> Path:
+    target = base / "target"
+    (target / "scripts").mkdir(parents=True)
+    (target / "tests").mkdir()
+    (target / "fah.config.yml").write_text(
+        config_sync.render_shared_block(shared) + "\nproviders:\n  nvidia:\n    limit: 5\n",
+        encoding="utf-8",
+    )
+    if with_loader:
+        (target / "scripts" / "common.py").write_text(
+            _loader_text(shared["owner"], shared["repos"], OLD_DIGEST), encoding="utf-8"
+        )
+        (target / "tests" / "test_repo_config.py").write_text(
+            _loader_text(shared["owner"], shared["repos"], OLD_DIGEST)
+            + f'self.assertEqual(x, "{shared["owner"]}/{shared["repos"]["manage"]}")\n',
+            encoding="utf-8",
+        )
+    return target
+
+
+class ConfigSyncTest(unittest.TestCase):
+    def test_apply_rewrites_config_pin_anchor_and_literals(self) -> None:
+        old = _shared("old-owner", "fah-manage-settings")
+        new = _shared("free-autonomy-harness", "fah-manage")
+        with tempfile.TemporaryDirectory() as tmp:
+            target = _make_target(Path(tmp), old)
+            self.assertTrue(config_sync.check_target(target, new, "core"))
+            changed = config_sync.apply_target(target, new, "core")
+            self.assertEqual(
+                changed,
+                ["fah.config.yml", "scripts/common.py", "tests/test_repo_config.py"],
+            )
+            self.assertEqual(config_sync.check_target(target, new, "core"), [])
+            text = (target / "fah.config.yml").read_text(encoding="utf-8")
+            self.assertIn("providers:\n  nvidia:\n    limit: 5\n", text)
+            self.assertIn("repo_aliases:\n  old-owner/fah-manage-settings: manage\n", text)
+            loader = (target / "scripts" / "common.py").read_text(encoding="utf-8")
+            expected = hashlib.sha256(
+                json.dumps(
+                    {"owner": new["owner"], "repos": new["repos"]},
+                    sort_keys=True,
+                    separators=(",", ":"),
+                ).encode()
+            ).hexdigest()
+            self.assertIn(f'"{expected}"', loader)
+            self.assertIn('"manage": "fah-manage"', loader)
+            test_text = (target / "tests" / "test_repo_config.py").read_text(encoding="utf-8")
+            self.assertIn('"free-autonomy-harness/fah-manage"', test_text)
+            self.assertNotIn("old-owner/fah-manage-settings\"", test_text)
+            # Идемпотентность: второй apply ничего не меняет.
+            self.assertEqual(config_sync.apply_target(target, new, "core"), [])
+
+    def test_anchor_replace_scoped_to_anchor_block(self) -> None:
+        # Регрессия: одноимённый ключ ДО якоря (TARGET_ALIAS_DRIFT в core)
+        # синк трогать не должен, а check — не считать дрейфом якоря.
+        old = _shared("old-owner", "fah-manage-settings")
+        new = _shared("free-autonomy-harness", "fah-manage")
+        with tempfile.TemporaryDirectory() as tmp:
+            target = _make_target(Path(tmp), old)
+            loader = target / "scripts" / "common.py"
+            loader.write_text(
+                'DRIFT = {"connection": "integrations"}\n' + loader.read_text(encoding="utf-8"),
+                encoding="utf-8",
+            )
+            config_sync.apply_target(target, new, "core")
+            text = loader.read_text(encoding="utf-8")
+            self.assertIn('DRIFT = {"connection": "integrations"}', text)
+            self.assertEqual(config_sync.check_target(target, new, "core"), [])
+
+    def test_scalar_extras_propagate_and_remove(self) -> None:
+        base = _shared("free-autonomy-harness", "fah-manage")
+        with_extras = dict(base, extras={"sync_test": 2})
+        with tempfile.TemporaryDirectory() as tmp:
+            target = _make_target(Path(tmp), base, with_loader=False)
+            config_sync.apply_target(target, with_extras, "console")
+            text = (target / "fah.config.yml").read_text(encoding="utf-8")
+            self.assertIn("sync_test: 2\n", text)
+            self.assertEqual(config_sync.check_target(target, with_extras, "console"), [])
+            config_sync.apply_target(target, base, "console")
+            text = (target / "fah.config.yml").read_text(encoding="utf-8")
+            self.assertNotIn("sync_test", text)
+            self.assertEqual(config_sync.check_target(target, base, "console"), [])
+
+    def test_api_keys_and_model_templates_propagate(self) -> None:
+        base = _shared("free-autonomy-harness", "fah-manage")
+        with_sections = dict(
+            base,
+            api_keys={
+                "NVIDIA_API_KEY": {"from": 1, "to": 16, "selection": "random"},
+            },
+            model_templates={
+                "nemotron": {
+                    "provider": "nvidia",
+                    "model": "nvidia/nemotron-3.5-super-vl-120b-a12b",
+                    "api_key_family": "NVIDIA_API_KEY",
+                }
+            },
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            target = _make_target(Path(tmp), base, with_loader=False)
+            config_sync.apply_target(target, with_sections, "console")
+            text = (target / "fah.config.yml").read_text(encoding="utf-8")
+            self.assertIn(
+                "api_keys:\n  NVIDIA_API_KEY:\n    from: 1\n    to: 16\n    selection: random\n",
+                text,
+            )
+            self.assertIn("model_templates:\n  nemotron:\n", text)
+            self.assertIn("    api_key_family: NVIDIA_API_KEY\n", text)
+            self.assertEqual(
+                config_sync.check_target(target, with_sections, "console"), []
+            )
+            config_sync.apply_target(target, base, "console")
+            text = (target / "fah.config.yml").read_text(encoding="utf-8")
+            self.assertNotIn("api_keys", text)
+            self.assertNotIn("model_templates", text)
+
+    def test_unmigrated_loader_is_skipped(self) -> None:
+        # Репо без REPO_ANCHOR в лоадере (A-39 ещё не смержен в его main):
+        # apply пропускает цель целиком, check докладывает проблемой.
+        old = _shared("old-owner", "fah-manage-settings")
+        new = _shared("free-autonomy-harness", "fah-manage")
+        with tempfile.TemporaryDirectory() as tmp:
+            target = _make_target(Path(tmp), old)
+            loader = target / "scripts" / "common.py"
+            loader.write_text("# старый лоадер без якоря\n", encoding="utf-8")
+            before = (target / "fah.config.yml").read_text(encoding="utf-8")
+            self.assertEqual(config_sync.apply_target(target, new, "core"), [])
+            self.assertEqual(
+                (target / "fah.config.yml").read_text(encoding="utf-8"), before
+            )
+            problems = config_sync.check_target(target, new, "core")
+            self.assertTrue(any("REPO_ANCHOR" in p for p in problems), problems)
+
+    def test_loader_less_role_only_config(self) -> None:
+        old = _shared("old-owner", "fah-manage-settings")
+        new = _shared("free-autonomy-harness", "fah-manage")
+        with tempfile.TemporaryDirectory() as tmp:
+            target = _make_target(Path(tmp), old, with_loader=False)
+            changed = config_sync.apply_target(target, new, "console")
+            self.assertEqual(changed, ["fah.config.yml"])
+            self.assertEqual(config_sync.check_target(target, new, "console"), [])
+
+    def test_load_shared_rejects_bad_roles(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "fah.config.yml"
+            path.write_text("owner: o\nrepos:\n  core: fah-core\n", encoding="utf-8")
+            with self.assertRaises(config_sync.ConfigSyncError):
+                config_sync.load_shared(path)
+
+
+if __name__ == "__main__":
+    unittest.main()

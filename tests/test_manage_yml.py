@@ -17,7 +17,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 MANAGE_YML = ROOT / ".github" / "workflows" / "manage.yml"
-VERIFY_REPO = "free-autonomy-harness/fah-verify"
+VERIFY_REPO = "${{ format('{0}/fah-verify', github.repository_owner) }}"
 
 
 def _steps():

@@ -1536,7 +1536,10 @@ class WorkflowYamlTest(unittest.TestCase):
                 if s.get("with", {}).get("path") == "core-checkout"]
         self.assertEqual(len(core), 1)
         with_ = core[0]["with"]
-        self.assertEqual(with_["repository"], "free-autonomy-harness/fah-core")
+        self.assertEqual(
+            with_["repository"],
+            "${{ format('{0}/fah-core', github.repository_owner) }}",
+        )
         self.assertIs(with_["persist-credentials"], False)
         self.assertEqual(core[0]["uses"], "actions/checkout@v4")
 

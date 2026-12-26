@@ -613,6 +613,17 @@ def _pr_number(item: Mapping[str, Any]) -> int | None:
     return number
 
 
+def _author_login(login: str) -> str:
+    """Нормализация bot-login для сравнения.
+
+    REST API отдаёт ``<app>[bot]``, а GraphQL (его использует
+    ``gh pr list --json author``) -- голый ``<app>`` без суффикса. Сравнение
+    обязано принимать обе формы, иначе lifecycle не узнаёт свои же PR.
+    """
+    value = login.removesuffix("[bot]")
+    return value[len("app/") :] if value.startswith("app/") else value
+
+
 def own_auto_pr(item: Mapping[str, Any]) -> bool:
     """Своя auto-channel PR: same-repo ветка auto/channel/*, settings bot, маркер.
 
@@ -629,7 +640,7 @@ def own_auto_pr(item: Mapping[str, Any]) -> bool:
         return False
     author = item.get("author")
     login = str(author.get("login") or "") if isinstance(author, dict) else ""
-    if login != GIT_IDENTITY_NAME:
+    if _author_login(login) != _author_login(GIT_IDENTITY_NAME):
         return False
     return channel_from_title(str(item.get("title") or "")) is not None
 
@@ -979,6 +990,15 @@ def _push_branch_force(
     )
 
 
+def _is_transient_refusal(detail: str) -> bool:
+    """Отказ channel_gen из-за ещё не посчитанного mergeable source-PR.
+
+    GitHub отдаёт ``mergeable=None`` / ``state=unknown`` транзиентно
+    после push или merge main; такой отказ — не приговор каналу,
+    следующий lifecycle-цикл повторит rebuild на свежем ответе."""
+    return "mergeable=None" in detail or "state=unknown" in detail
+
+
 def rebuild_auto_pr(
     item: Mapping[str, Any],
     *,
@@ -1041,6 +1061,15 @@ def rebuild_auto_pr(
             (a.detail for a in outcome.actions if a.action == "refused"), ""
         )
         _reset_to_remote(runner, root, head)
+        if _is_transient_refusal(detail):
+            # GitHub ещё не посчитал mergeable состояния source-PR
+            # (mergeable=None/unknown — транзиентно после push/merge).
+            # Закрывать живой auto-PR из-за этого нельзя: следующий цикл
+            # повторит rebuild на свежем ответе API (live-кейс #374).
+            return (
+                f"#{number}: skip -- channel_gen add refused transient "
+                f"(mergeable unknown): {detail}; PR не тронут, повтор в следующем цикле"
+            )
         _close_auto_pr(
             item,
             reason=f"{reason}; channel_gen add refused: {detail}",

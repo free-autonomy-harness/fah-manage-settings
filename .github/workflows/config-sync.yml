@@ -1,0 +1,160 @@
+name: manage / config-sync
+
+# A-39: разнос канонической identity-карты из магазинного репо в остальные.
+# Источник правды shared-блока (owner/repos/repo_aliases) — fah.config.yml
+# этого репо: его будет править консоль, поэтому меняется он часто.
+# Триггер: push в main по fah.config.yml (+ ручной dispatch, dry_run=true
+# по умолчанию — только check без записей).
+#
+# Workflow НЕ мержит и НЕ диспатчит merger: в каждый изменившийся репо
+# открывается/обновляется PR config-sync/<source-sha> обычным гейтом
+# (native CI + meta-review + trusted merger по exact SHA). Runtime-доступа
+# репо к этому репо нет: копии и хеш-пины дрейф ловит check-all ниже и
+# canonical_repo() лоадеров в самих репо (fail-closed).
+on:
+  push:
+    branches: [main]
+    paths: [fah.config.yml]
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "true = только check дрейфа; false = применить и открыть PR"
+        required: true
+        default: "true"
+        type: choice
+        options: ["true", "false"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: manage-config-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    # Dispatch с не-main ветки исполнял бы её код с App-токеном: только main.
+    if: github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main'
+    environment: merge-train
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      # Admin App token: owner без repositories = все репо установки
+      # (прецедент repo-new.yml); permission-* намеренно не заданы —
+      # токен берёт все фактически выданные App права. Токен не печатается.
+      - name: Admin App token
+        id: app
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ secrets.MANAGE_APP_ID }}
+          private-key: ${{ secrets.MANAGE_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          persist-credentials: false
+
+      # Цели: checkout с App-токеном, чтобы push веток шёл его
+      # credentials'ами (токен не в argv и не печатается). Manage —
+      # источник, его checkout выше; свои пин/тест PR конфига обновляет
+      # тем же изменением.
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ format('{0}/fah-core', github.repository_owner) }}
+          ref: main
+          token: ${{ steps.app.outputs.token }}
+          path: targets/core
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ format('{0}/fah-work', github.repository_owner) }}
+          ref: main
+          token: ${{ steps.app.outputs.token }}
+          path: targets/work
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ format('{0}/fah-verify', github.repository_owner) }}
+          ref: main
+          token: ${{ steps.app.outputs.token }}
+          path: targets/verify
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ format('{0}/fah-shell', github.repository_owner) }}
+          ref: main
+          token: ${{ steps.app.outputs.token }}
+          path: targets/shell
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ format('{0}/fah-console', github.repository_owner) }}
+          ref: main
+          token: ${{ steps.app.outputs.token }}
+          path: targets/console
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ format('{0}/fah-connection', github.repository_owner) }}
+          ref: main
+          token: ${{ steps.app.outputs.token }}
+          path: targets/connection
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ format('{0}/fah-docs', github.repository_owner) }}
+          ref: main
+          token: ${{ steps.app.outputs.token }}
+          path: targets/docs
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: python3 -m pip install -r requirements.txt
+
+      - name: Sync canonical config to target repos
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          OWNER: ${{ github.repository_owner }}
+          SOURCE_SHA: ${{ github.sha }}
+          HARNESS_PAUSED: ${{ vars.HARNESS_PAUSED }}
+          DRY_RUN_INPUT: ${{ inputs.dry_run }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          if [ "${HARNESS_PAUSED:-}" = "true" ]; then
+            echo "HARNESS_PAUSED=true: config-sync пропущен"
+            exit 0
+          fi
+          args=(--core targets/core --work targets/work --verify targets/verify \
+            --shell targets/shell --console targets/console \
+            --connection targets/connection --docs targets/docs)
+          echo "== дрейф до синка (manage — источник):"
+          python3 scripts/config_sync.py check-all "${args[@]}" || true
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "${DRY_RUN_INPUT:-true}" = "true" ]; then
+            echo "dry_run=true: только проверка, PR не создаются"
+            exit 0
+          fi
+          python3 scripts/config_sync.py apply-all "${args[@]}"
+          branch="config-sync/${SOURCE_SHA:0:12}"
+          for pair in "core:fah-core" "work:fah-work" "verify:fah-verify" \
+              "shell:fah-shell" "console:fah-console" \
+              "connection:fah-connection" "docs:fah-docs"; do
+            dir="${pair%%:*}"; bare="${pair##*:}"
+            target="targets/${dir}"
+            if git -C "$target" diff --quiet && git -C "$target" diff --cached --quiet; then
+              echo "config-sync: ${bare}: без изменений"
+              continue
+            fi
+            git -C "$target" checkout -q -B "$branch"
+            git -C "$target" add -A
+            git -C "$target" -c user.name="github-actions[bot]" \
+              -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+              commit -q -m "A-39: sync canonical repo config from manage@${SOURCE_SHA:0:12}"
+            git -C "$target" push -q --force-with-lease origin "$branch"
+            if gh pr view "$branch" --repo "${OWNER}/${bare}" --json number --jq .number >/dev/null 2>&1; then
+              echo "config-sync: ${bare}: PR ветки ${branch} обновлён"
+            else
+              gh pr create --repo "${OWNER}/${bare}" --head "$branch" --base main \
+                --title "A-39: sync canonical repo config from manage" \
+                --body "Автоматическая синхронизация shared-блока (owner/repos/repo_aliases) и REPO_MAP_SHA256-пина из fah-manage-settings@${SOURCE_SHA} (scripts/config_sync.py, workflow manage / config-sync). Merge — только штатный гейт по exact SHA."
+              echo "config-sync: ${bare}: PR создан"
+            fi
+          done

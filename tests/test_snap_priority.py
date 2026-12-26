@@ -8,6 +8,7 @@ policy-метаданные (без SHA/title/body/токенов).
 """
 from __future__ import annotations
 
+import io
 import json
 import os
 import sys
@@ -353,6 +354,8 @@ class LazyClientTest(unittest.TestCase):
     STUB = '''
 import json
 
+DEFAULT_PROVIDER = "nvidia"
+
 def decide(state, questions, timeout=None):
     with open({calls!r}, "w", encoding="utf-8") as handle:
         json.dump({{"state": state, "questions": questions,
@@ -425,6 +428,19 @@ def decide(state, questions, timeout=None):
         )
         with mock.patch.object(sp, "_core_script_dirs", return_value=[self.directory]):
             self.assertIsNone(sp.rank_ready(self.state, ["chan-a", "chan-b"]))
+
+    def test_legacy_subq_client_degrades_with_warning(self) -> None:
+        (self.directory / "decision_model.py").write_text(
+            "DEFAULT_PROVIDER = 'subq'\n", encoding="utf-8"
+        )
+        sp._LEGACY_WARNED = False
+        stderr = io.StringIO()
+        with mock.patch.object(
+            sp, "_core_script_dirs", return_value=[self.directory]
+        ), mock.patch("sys.stderr", stderr):
+            self.assertIsNone(sp.rank_ready(self.state, ["chan-a", "chan-b"]))
+        self.assertIn("not the Nemotron client", stderr.getvalue())
+        self.assertIn("Snap priority disabled", stderr.getvalue())
 
 
 if __name__ == "__main__":

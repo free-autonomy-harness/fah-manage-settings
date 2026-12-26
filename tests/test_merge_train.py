@@ -252,7 +252,16 @@ def runs_pages_handler(
     def handler(path: str) -> dict:
         query = parse_qs(urlparse(path).query)
         page = int((query.get("page") or ["1"])[0])
-        payload: dict = {"workflow_runs": pages.get(page, [])}
+        status = (query.get("status") or [None])[0]
+        if status:
+            flat = [run for runs in pages.values() for run in runs]
+            filtered = [r for r in flat if r.get("status") == status]
+            payload: dict = {
+                "workflow_runs": filtered if page == 1 else [],
+                "total_count": len(filtered),
+            }
+            return payload
+        payload = {"workflow_runs": pages.get(page, [])}
         if total_count is not None:
             payload["total_count"] = total_count
         return payload
@@ -947,6 +956,83 @@ class DispatchTest(MergeTrainTestCase):
             plan["reason"],
         )
 
+    def test_self_channel_stale_document_cancels_post(self) -> None:
+        # Своя запись в ветке идентична main, но ветка -- старый снимок:
+        # другого main-канала в ней нет. Merger сверяет документ целиком и
+        # отклонит policy_ref, поэтому train не диспатчит заведомо красный run.
+        policy = channel(
+            "manage-self",
+            repository=MANAGE_REPO,
+            pr=7,
+            head_ref="feat/policy-wave",
+            allowed_paths=("manual-dev-channels.yml",),
+        )
+        self.setup_channel(policy, file_names=["manual-dev-channels.yml"])
+        newer = channel("main-only", pr=11, head_ref="manual/main-only")
+
+        def contents(path: str) -> dict:
+            if f"ref={HEAD_SHA}" in path:
+                return contents_payload(policy_document(policy))
+            self.assertIn("ref=main", path)
+            return contents_payload(policy_document(policy, newer))
+
+        self.reader.on_get(
+            f"/repos/{MANAGE_REPO}/contents/manual-dev-channels.yml", contents
+        )
+        manifest = self.write_manifest(policy)
+        code, stdout, _ = self.run_cli(self.base_argv(manifest) + ["--apply"])
+        self.assertEqual(code, 0)
+        self.assertEqual(self.app.posts, [])
+        plan = json.loads(stdout)
+        self.assertIn("устаревший снимок main", plan["reason"])
+        self.assertIn("main-only", plan["reason"])
+        self.assertIn("отсутствует в policy ветки", plan["reason"])
+
+    def test_self_channel_disable_transition_checks_live_pr(self) -> None:
+        # enabled: true→false merger прощает только мёртвому live PR. Train
+        # повторяет ту же live-проверку: для живого PR dispatch не делается,
+        # для закрытого -- делается.
+        policy = channel(
+            "manage-self",
+            repository=MANAGE_REPO,
+            pr=7,
+            head_ref="feat/policy-wave",
+            allowed_paths=("manual-dev-channels.yml",),
+        )
+        self.setup_channel(policy, file_names=["manual-dev-channels.yml"])
+        other = channel("other", pr=11, head_ref="manual/other")
+        disabled_other = channel(
+            "other", pr=11, head_ref="manual/other", enabled=False
+        )
+
+        def contents(path: str) -> dict:
+            if f"ref={HEAD_SHA}" in path:
+                return contents_payload(policy_document(policy, disabled_other))
+            self.assertIn("ref=main", path)
+            return contents_payload(policy_document(policy, other))
+
+        self.reader.on_get(
+            f"/repos/{MANAGE_REPO}/contents/manual-dev-channels.yml", contents
+        )
+        manifest = self.write_manifest(policy)
+
+        self.reader.on_get(
+            f"/repos/{other.repository}/pulls/{other.pr}", {"state": "open"}
+        )
+        code, stdout, _ = self.run_cli(self.base_argv(manifest) + ["--apply"])
+        self.assertEqual(code, 0)
+        self.assertEqual(self.app.posts, [])
+        plan = json.loads(stdout)
+        self.assertIn("other", plan["reason"])
+        self.assertIn("ещё открыт", plan["reason"])
+
+        self.reader.on_get(
+            f"/repos/{other.repository}/pulls/{other.pr}", {"state": "closed"}
+        )
+        code, _, stderr = self.run_cli(self.base_argv(manifest) + ["--apply"])
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual(len(self.app.posts), 1)
+
     def test_self_channel_policy_unreadable_cancels_post(self) -> None:
         policy = channel(
             "manage-self",
@@ -1472,6 +1558,36 @@ class WorkflowRunsListingTest(MergeTrainTestCase):
         )
         self.assertEqual(len(runs), 10)
 
+    def test_active_listing_ignores_completed_history_overflow(self) -> None:
+        # Регрессия: >MAX_RUN_PAGES страниц completed-истории не должны
+        # блокировать lane -- occupancy нужны только active runs, и их
+        # status-список полон даже при огромной истории.
+        active = {
+            "id": 9999,
+            "status": "in_progress",
+            "conclusion": None,
+            "display_title": (
+                "manual-dev-merge free-autonomy-harness/fah-shell "
+                f"shell {HEAD_SHA}"
+            ),
+        }
+        self.reader.on_get(
+            self.URL,
+            runs_pages_handler(
+                {1: completed_runs(1, 100), 2: completed_runs(101, 100), 3: [active]},
+                total_count=201,
+            ),
+        )
+        with mock.patch.object(mt, "MAX_RUN_PAGES", 2):
+            runs, complete = mt.list_active_workflow_runs(
+                self.reader, MANAGE_REPO, mt.MERGER_WORKFLOW_FILE
+            )
+        self.assertTrue(complete)
+        self.assertEqual([run["id"] for run in runs], [9999])
+        self.assertTrue(
+            mt.lane_occupancy(runs).is_busy("free-autonomy-harness/fah-shell")
+        )
+
     def test_truncated_listing_blocks_every_lane(self) -> None:
         occupancy = mt.lane_occupancy([], truncated=True)
         self.assertTrue(occupancy.is_busy("free-autonomy-harness/fah-shell"))
@@ -1609,10 +1725,33 @@ class ParallelLanesTest(MergeTrainTestCase):
         )
         self.setup_channel(shell)
         self.setup_channel(docs)
+        def truncated_active_handler(path: str) -> dict:
+            query = parse_qs(urlparse(path).query)
+            page = int((query.get("page") or ["1"])[0])
+            status = (query.get("status") or [None])[0]
+            if status != "in_progress":
+                return {"workflow_runs": [], "total_count": 0}
+            runs = [
+                {
+                    "id": i,
+                    "status": "in_progress",
+                    "conclusion": None,
+                    "display_title": (
+                        "manual-dev-merge free-autonomy-harness/fah-shell "
+                        f"shell {HEAD_SHA}"
+                    ),
+                }
+                for i in range(1, 102)
+            ]
+            return {
+                "workflow_runs": runs[:100] if page == 1 else runs[100:],
+                "total_count": 101,
+            }
+
         self.reader.on_get(
             f"/repos/{MANAGE_REPO}/actions/workflows/"
             f"{mt.MERGER_WORKFLOW_FILE}/runs",
-            runs_pages_handler({1: completed_runs(1, 100)}),
+            truncated_active_handler,
         )
         manifest = self.write_manifest(shell, docs)
         with mock.patch.object(mt, "MAX_RUN_PAGES", 1):
@@ -2524,7 +2663,9 @@ class SkipTest(MergeTrainTestCase):
 
         def runs_payload(_path: str) -> dict:
             calls["n"] += 1
-            if calls["n"] == 1:
+            # Первый полный active-свип плана: по одному GET на каждый
+            # активный статус; active run появляется только к recheck.
+            if calls["n"] <= len(mt.ACTIVE_STATUSES):
                 return {"workflow_runs": []}
             return {
                 "workflow_runs": [
@@ -6067,6 +6208,112 @@ class PolicyPrBootstrapTest(MergeTrainTestCase):
         self.assertIsNone(plan["bootstrap"]["selected"])
         self.assertIn("policy main", json.dumps(plan["bootstrap"]))
 
+    def test_stale_branch_snapshot_is_skipped(self) -> None:
+        # Ветка -- снимок main на момент создания policy-PR: main успел
+        # получить канал, которого в ветке нет. Merger сверяет документ
+        # целиком и отклонит такой policy_ref, поэтому dispatch не делается:
+        # lifecycle обновит ветку, новый head начнёт заново.
+        newer = channel("main-only", pr=11, head_ref="manual/main-only")
+        manifest = self.setup_bootstrap(main_policies=(newer,))
+        code, stdout, stderr = self.run_bootstrap(manifest)
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual(self.app.posts, [])
+        plan = json.loads(stdout)
+        self.assertIsNone(plan["bootstrap"]["selected"])
+        skipped = plan["bootstrap"]["skipped"]
+        self.assertEqual([item["pr"] for item in skipped], [POLICY_PR_NUMBER])
+        self.assertIn("main-only", skipped[0]["reason"])
+        self.assertIn("отсутствует", skipped[0]["reason"])
+        self.assertIn("расходится с main", skipped[0]["reason"])
+
+    def test_branch_consistent_with_main_dispatches(self) -> None:
+        # Ветка содержит все main-записи без изменений (плюс свои новые):
+        # merger сможет провалидировать policy_ref -- dispatch разрешён.
+        ordinary = channel("main-channel", pr=12, head_ref="manual/main-channel")
+        manifest = self.setup_bootstrap(
+            branch_policies=(self.self_policy(), ordinary),
+            main_policies=(ordinary,),
+        )
+        code, stdout, stderr = self.run_bootstrap(manifest)
+        self.assertEqual(code, 0, stderr)
+        plan = json.loads(stdout)
+        self.assertEqual(plan["bootstrap"]["skipped"], [])
+        self.assertEqual(plan["bootstrap"]["selected"]["pr"], POLICY_PR_NUMBER)
+        self.assertTrue(plan["bootstrap"]["dispatched"]["dispatched"])
+        self.assertEqual(len(self.app.posts), 1)
+
+    def test_stale_policy_pr_does_not_block_fresh_one(self) -> None:
+        # Устаревший policy-PR не занимает bootstrap-слот: он пропускается с
+        # причиной, а свежий PR (ветка содержит актуальный main) диспатчится.
+        # Иначе один старый снимок вечно блокировал бы очередь.
+        fresh_sha = OTHER_SHA
+        fresh_branch = "auto/channel/fah-shell-78-def456"
+        fresh_title = (
+            "[auto-channel] fah-shell-78: policy для "
+            "free-autonomy-harness/fah-shell#78"
+        )
+        stale_pull = self.policy_pull()
+        fresh_pull = self.policy_pull(
+            number=301,
+            title=fresh_title,
+            head={
+                "ref": fresh_branch,
+                "sha": fresh_sha,
+                "repo": {"full_name": MANAGE_REPO},
+            },
+        )
+        fresh_self = self.self_policy(
+            channel_id="fah-manage-settings-301", pr=301, head_ref=fresh_branch
+        )
+        main_only = channel("main-only", pr=11, head_ref="manual/main-only")
+        ordinary = channel("ordinary", pr=2, head_ref="manual/ordinary")
+        self.setup_channel(ordinary, draft=True)
+        manifest = self.write_manifest(ordinary)
+        self.reader.on_get(
+            f"/repos/{MANAGE_REPO}/pulls?state=open&per_page=100&page=1",
+            [stale_pull, fresh_pull],
+        )
+        self.reader.on_get(
+            f"/repos/{MANAGE_REPO}/contents/manual-dev-channels.yml"
+            f"?ref={HEAD_SHA}",
+            contents_payload(policy_document(self.self_policy())),
+        )
+        self.reader.on_get(
+            f"/repos/{MANAGE_REPO}/contents/manual-dev-channels.yml"
+            f"?ref={fresh_sha}",
+            contents_payload(policy_document(fresh_self, main_only)),
+        )
+        self.reader.on_get(
+            f"/repos/{MANAGE_REPO}/contents/manual-dev-channels.yml?ref=main",
+            contents_payload(policy_document(main_only)),
+        )
+        self.reader.on_get(
+            f"/repos/{MANAGE_REPO}/pulls/301",
+            {
+                "number": 301,
+                "state": "open",
+                "merged": False,
+                "head": {"ref": fresh_branch, "sha": fresh_sha},
+            },
+        )
+        code, stdout, stderr = self.run_bootstrap(manifest)
+        self.assertEqual(code, 0, stderr)
+        plan = json.loads(stdout)
+        self.assertEqual(
+            [item["pr"] for item in plan["bootstrap"]["skipped"]],
+            [POLICY_PR_NUMBER],
+        )
+        self.assertEqual(plan["bootstrap"]["selected"]["pr"], 301)
+        self.assertEqual(
+            plan["bootstrap"]["selected"]["channel_id"],
+            "fah-manage-settings-301",
+        )
+        self.assertTrue(plan["bootstrap"]["dispatched"]["dispatched"])
+        self.assertEqual(len(self.app.posts), 1)
+        self.assertEqual(
+            self.app.posts[0][1]["inputs"]["policy_ref"], fresh_branch
+        )
+
 
 # -------------------------------------------------------------------- yaml
 class WorkflowTest(unittest.TestCase):
@@ -6090,7 +6337,9 @@ class WorkflowTest(unittest.TestCase):
 
     def test_concurrency_and_permissions(self) -> None:
         self.assertEqual(self.doc["concurrency"]["group"], "manage-merge-train")
-        self.assertTrue(self.doc["concurrency"]["cancel-in-progress"])
+        # false намеренно: heartbeat-события (ci/schedule) не должны отменять
+        # идущий train (self-retry до ~900s); GitHub держит один pending-run.
+        self.assertFalse(self.doc["concurrency"]["cancel-in-progress"])
         # Точный контракт: GITHUB_TOKEN читает ровно то, что нужно train'у,
         # и ничего не пишет; administration (branch protection) не запрошена.
         self.assertEqual(

@@ -150,7 +150,7 @@ merger одного канала взаимоисключающие, разны�
 лимите > 1, разные lane независимы.
 
 Snap-приоритизация порядка готовых каналов: decision-слой
-``scripts/snap_priority.py`` (SubQ Snap) может переставить ПОРЯДОК готовых
+``scripts/snap_priority.py`` (decision-слой; после перехода core на Nemotron) может переставить ПОРЯДОК готовых
 кандидатов (decisions с dispatch). Это только перестановка: множество
 кандидатов сохраняется, а лимиты lane/dispatch и дедуп PR/head применяются к
 его порядку независимо. Snap недоступен, ответ не прошёл пороги или
@@ -215,10 +215,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import channel_gen as cg  # noqa: E402
 import manual_dev_merge as mdm  # noqa: E402
 import snap_priority  # noqa: E402
+from fah_config import canonical_owner, canonical_repo, normalize_repo, same_repo  # noqa: E402
 from gh import GitHub, GitHubError  # noqa: E402
 
-OWNER = "free-autonomy-harness"
-MANAGE_REPO = "free-autonomy-harness/fah-manage-settings"
+OWNER = canonical_owner()
+MANAGE_REPO = canonical_repo("manage")
 DEFAULT_MANIFEST = ROOT / "manual-dev-channels.yml"
 
 MERGER_WORKFLOW_FILE = "manual-dev-merge.yml"
@@ -819,7 +820,7 @@ def load_channels(path: Path) -> dict[str, mdm.ChannelPolicy]:
 def is_self_channel(policy: mdm.ChannelPolicy) -> bool:
     """Self-канал policy-PR: меняет manual-dev-channels.yml в этом же репо."""
     return (
-        policy.repository.casefold() == MANAGE_REPO.casefold()
+        same_repo(policy.repository, MANAGE_REPO)
         and policy.allowed_paths is not None
         and POLICY_FILE in policy.allowed_paths
     )
@@ -933,17 +934,70 @@ def _policy_document(
     return doc["channels"]
 
 
-_POLICY_COMPARED_FIELDS = (
-    "enabled",
-    "repository",
-    "base_ref",
-    "head_ref",
-    "pr",
-    "native_checks",
-    "issue",
-    "issue_repo",
-    "allowed_paths",
-)
+# Единственный источник истины -- merger: локальная копия списка полей молча
+# разошлась бы с его сверкой при добавлении поля.
+_POLICY_COMPARED_FIELDS = mdm._POLICY_COMPARED_FIELDS
+
+
+def _policy_document_divergence(
+    gh_read: Any,
+    main_document: Mapping[str, Any],
+    branch_document: Mapping[str, Any],
+) -> list[str]:
+    """Расхождения policy-ветки с main, которые merger отклонит (TOCTOU).
+
+    Merger читает policy self-канала с exact SHA ветки и требует, чтобы
+    КАЖДАЯ main-запись существовала в ветке без изменений: пропавший канал
+    или другое значение поля -- отказ «расходится с main». Единственное
+    исключение merger'а -- ``enabled: true→false`` для канала с мёртвым live
+    PR; train повторяет и эту проверку через тот же ``_dead_pr_problem``
+    (кэш на канал за вызов), иначе диспатчил бы заведомо красный run.
+
+    Сверяются только main-записи. Каналы, существующие лишь в ветке
+    (extra), merger разрешает условно: policy_ref обязан указывать ровно на
+    head мерджащегося PR, и PR обязан менять policy-файл
+    (``_extra_new_channel_problems``). Train уже гарантирует пин
+    (``policy_ref`` = head_ref, читается по exact SHA), а проверку файлов PR
+    оставляет merger'у -- дублировать её здесь незачем.
+
+    Ветка -- снимок main на момент создания policy-PR: пока main движется,
+    снимок устаревает, и dispatch гарантированно завершится отказом. Поэтому
+    train сверяет документы до dispatch'а; lifecycle обновит ветку, новый
+    head начнёт заново.
+    """
+    problems: list[str] = []
+    dead_pr_cache: dict[tuple[str, int], str | None] = {}
+    for channel_id, main_entry in main_document.items():
+        branch_entry = branch_document.get(channel_id)
+        if branch_entry is None:
+            problems.append(f"{channel_id}: отсутствует в policy ветки")
+            continue
+        try:
+            main_policy = mdm._validate_channel(str(channel_id), main_entry)
+            branch_policy = mdm._validate_channel(str(channel_id), branch_entry)
+        except mdm.ManualDevMergeError as exc:
+            problems.append(f"{channel_id}: запись невалидна: {exc}")
+            continue
+        diffs = [
+            f"{name}: main={getattr(main_policy, name)!r} "
+            f"branch={getattr(branch_policy, name)!r}"
+            for name in _POLICY_COMPARED_FIELDS
+            if getattr(main_policy, name) != getattr(branch_policy, name)
+        ]
+        if not diffs:
+            continue
+        if mdm._is_disable_transition(main_policy, branch_policy):
+            # То же исключение, что у merger'а: отключить можно только канал
+            # с мёртвым live PR. Живой PR остаётся расхождением.
+            key = (main_policy.repository, main_policy.pr)
+            if key not in dead_pr_cache:
+                dead_pr_cache[key] = mdm._dead_pr_problem(gh_read, main_policy)
+            dead_problem = dead_pr_cache[key]
+            if dead_problem is None:
+                continue
+            diffs = diffs + [dead_problem]
+        problems.append(f"{channel_id}: " + "; ".join(diffs))
+    return problems
 
 
 def self_channel_policy_drift(
@@ -960,37 +1014,66 @@ def self_channel_policy_drift(
     только в ветке) пропускается к merger'у: он читает ветку как данные
     policy_ref и сам проверяет строгую форму новой записи (repo/base/head_ref/
     pr/native/paths) и номер открытого PR на exact head SHA до мутаций.
+
+    Дополнительно сверяется ВЕСЬ документ: merger отклонит policy_ref, если
+    любой main-канал отсутствует в ветке или отличается от main-записи.
+    Ветка -- снимок main на момент создания PR, поэтому старый снимок
+    гарантирует красный run; dispatch в таком состоянии не делается.
     """
     try:
-        branch = _policy_entry(gh_read, policy, head_sha)
-    except (GitHubError, MergeTrainError, mdm.ManualDevMergeError) as exc:
+        branch_document = _policy_document(gh_read, policy.repository, head_sha)
+    except (GitHubError, MergeTrainError) as exc:
         return f"self-channel: policy ветки не читается -- dispatch отменён: {exc}"
-    if branch is None:
+    branch_entry = branch_document.get(policy.channel_id)
+    if branch_entry is None:
         return (
             f"self-channel: канал {policy.channel_id!r} отсутствует в policy "
             "ветки -- dispatch отменён"
         )
     try:
-        main_entry = _policy_entry(gh_read, policy, DEFAULT_BRANCH)
-    except (GitHubError, MergeTrainError, mdm.ManualDevMergeError) as exc:
+        main_document = _policy_document(
+            gh_read, policy.repository, DEFAULT_BRANCH
+        )
+    except (GitHubError, MergeTrainError) as exc:
         return f"self-channel: policy main не читается -- dispatch отменён: {exc}"
-    if main_entry is None:
-        # Новый канал: merger получит policy_ref=ветка и валидирует запись
-        # строгой формой; train не блокирует и не сравнивает нечего.
-        return ""
-    problems = []
-    for name in _POLICY_COMPARED_FIELDS:
-        # Эталон -- live main-entry, а не frozen policy из checkout: main мог
-        # уехать между checkout и POST, и ветка, равная устаревшему main, не
-        # должна проходить guard.
-        main_value = getattr(main_entry, name)
-        branch_value = getattr(branch, name)
-        if main_value != branch_value:
-            problems.append(f"{name} main={main_value!r} branch={branch_value!r}")
-    if problems:
+    main_entry = main_document.get(policy.channel_id)
+    if main_entry is not None:
+        try:
+            main_policy = mdm._validate_channel(policy.channel_id, main_entry)
+            branch_policy = mdm._validate_channel(
+                policy.channel_id, branch_entry
+            )
+        except mdm.ManualDevMergeError as exc:
+            return (
+                f"self-channel: policy: запись {policy.channel_id!r} "
+                f"невалидна -- dispatch отменён: {exc}"
+            )
+        problems = []
+        for name in _POLICY_COMPARED_FIELDS:
+            # Эталон -- live main-entry, а не frozen policy из checkout: main
+            # мог уехать между checkout и POST, и ветка, равная устаревшему
+            # main, не должна проходить guard.
+            main_value = getattr(main_policy, name)
+            branch_value = getattr(branch_policy, name)
+            if main_value != branch_value:
+                problems.append(
+                    f"{name} main={main_value!r} branch={branch_value!r}"
+                )
+        if problems:
+            return (
+                "self-channel policy drift: merger читал бы policy, отличную "
+                "от main-записи -- dispatch отменён: " + "; ".join(problems)
+            )
+    divergence = _policy_document_divergence(
+        gh_read, main_document, branch_document
+    )
+    if divergence:
+        shown = "; ".join(divergence[:10])
+        if len(divergence) > 10:
+            shown += f"; ... ещё {len(divergence) - 10}"
         return (
-            "self-channel policy drift: merger читал бы policy, отличную от "
-            "main-записи -- dispatch отменён: " + "; ".join(problems)
+            "self-channel policy drift: ветка -- устаревший снимок main "
+            "(merger отклонит policy_ref) -- dispatch отменён: " + shown
         )
     return ""
 
@@ -1057,7 +1140,7 @@ def _fah_verify_producer_inputs(pr: int, head_sha: str) -> dict[str, str]:
     return {
         "mode": "ref",
         "target": "core",
-        "target_repo": "free-autonomy-harness/fah-verify",
+        "target_repo": canonical_repo("verify"),
         "head_sha": head_sha,
     }
 
@@ -1073,33 +1156,36 @@ def _fah_verify_producer_inputs(pr: int, head_sha: str) -> dict[str, str]:
 #     постит harness/verify, не найдено: mapping None, train это логирует
 #     и не выдумывает producer.
 PRODUCERS: dict[str, ProducerSpec | None] = {
-    "free-autonomy-harness/fah-core": ProducerSpec(
-        repository="free-autonomy-harness/fah-core",
+    canonical_repo("core"): ProducerSpec(
+        repository=canonical_repo("core"),
         workflow="verify-pr.yml",
         ref="main",
         produced_statuses=("harness/verify", "external/verify"),
         inputs=_fah_core_producer_inputs,
         note="core / verify-pr: trusted harness/verify + external verify dispatch",
     ),
-    "free-autonomy-harness/fah-verify": ProducerSpec(
-        repository="free-autonomy-harness/fah-verify",
+    canonical_repo("verify"): ProducerSpec(
+        repository=canonical_repo("verify"),
         workflow="verify.yml",
         ref="main",
         produced_statuses=("external/verify",),
         inputs=_fah_verify_producer_inputs,
         note="external / verify: ставит external/verify, harness/verify не производит",
     ),
-    "free-autonomy-harness/fah-work": None,
-    "free-autonomy-harness/fah-shell": None,
-    "free-autonomy-harness/fah-console": None,
-    "free-autonomy-harness/fah-connection": None,
-    "free-autonomy-harness/fah-manage-settings": None,
-    "free-autonomy-harness/fah-docs": None,
-    "free-autonomy-harness/dev-oauth": None,
+    canonical_repo("work"): None,
+    canonical_repo("shell"): None,
+    canonical_repo("console"): None,
+    canonical_repo("connection"): None,
+    canonical_repo("manage"): None,
+    canonical_repo("docs"): None,
+    f"{OWNER}/dev-oauth": None,
 }
 
 
 def producer_spec(repository: str) -> ProducerSpec | None:
+    normalized = normalize_repo(repository)
+    if normalized in PRODUCERS:
+        return PRODUCERS[normalized]
     return PRODUCERS.get(repository)
 
 
@@ -1306,6 +1392,7 @@ def list_workflow_runs(
     workflow_file: str,
     *,
     max_runs: int | None = None,
+    status: str | None = None,
 ) -> tuple[list[dict[str, Any]], bool]:
     """Runs workflow'а, новые первыми: ``(runs, complete)``.
 
@@ -1327,10 +1414,13 @@ def list_workflow_runs(
         if max_runs is not None and len(runs) >= max_runs:
             complete = total_count is not None and len(runs) >= total_count
             return runs[:max_runs], complete
-        data = gh_read.get(
+        url = (
             f"/repos/{repo}/actions/workflows/{workflow_file}/runs"
             f"?per_page=100&page={page}"
-        ) or {}
+        )
+        if status:
+            url += f"&status={status}"
+        data = gh_read.get(url) or {}
         if not isinstance(data, dict):
             raise MergeTrainError("GitHub вернул неожиданный payload workflow runs")
         page_runs = data.get("workflow_runs") or []
@@ -1344,6 +1434,38 @@ def list_workflow_runs(
             return runs, True
         page += 1
     complete = total_count is not None and len(runs) >= total_count
+    return runs, complete
+
+
+def list_active_workflow_runs(
+    gh_read: Any,
+    repo: str,
+    workflow_file: str,
+) -> tuple[list[dict[str, Any]], bool]:
+    """Только active runs выбранных статусов, полными списками по статусу.
+
+    Occupancy/dedup обязаны видеть все active runs, но не всю историю:
+    нефильтрованный список за MAX_RUN_PAGES страниц при >1000 runs
+    навсегда неполон, и консервативный block-all останавливал все
+    lane-диспатчи. Каждый status-список крошечный (активных runs единицы),
+    полнота доказуема по короткой последней странице. Неполнота любого
+    status-списка -- общий результат неполон (fail-closed, как прежде).
+    """
+    runs: list[dict[str, Any]] = []
+    complete = True
+    seen_ids: set[int] = set()
+    for status in sorted(ACTIVE_STATUSES):
+        part, part_complete = list_workflow_runs(
+            gh_read, repo, workflow_file, status=status
+        )
+        for run in part:
+            run_id = _run_int_id(run)
+            if run_id > 0:
+                if run_id in seen_ids:
+                    continue
+                seen_ids.add(run_id)
+            runs.append(run)
+        complete = complete and part_complete
     return runs, complete
 
 
@@ -3890,7 +4012,7 @@ def plan_auto_channels(
                 # existing/duplicate-head/stacked/draft/missing-native/
                 # not-mergeable/missing-context -- не готов к каналу.
                 continue
-            if candidate.repo == MANAGE_REPO and set(cg.POLICY_PR_PATHS) & set(
+            if same_repo(candidate.repo, MANAGE_REPO) and set(cg.POLICY_PR_PATHS) & set(
                 candidate.allowed_paths
             ):
                 # Policy-PR получает self-канал через ``channel_gen self``
@@ -4133,7 +4255,7 @@ def policy_pr_shape_problem(pull: Mapping[str, Any]) -> str:
     head = pull.get("head") if isinstance(pull.get("head"), dict) else {}
     head_repo = head.get("repo") if isinstance(head.get("repo"), dict) else {}
     full_name = str((head_repo or {}).get("full_name") or "")
-    if full_name.casefold() != MANAGE_REPO.casefold():
+    if not same_repo(full_name, MANAGE_REPO):
         return f"head repo {full_name or 'missing'!r} != {MANAGE_REPO}"
     branch = str(head.get("ref") or "")
     if not branch.startswith(POLICY_PR_BRANCH_PREFIX):
@@ -4163,7 +4285,7 @@ def self_channel_problems(
     репозитория (test) и два policy-файла в allowed_paths.
     """
     problems: list[str] = []
-    if policy.repository.casefold() != MANAGE_REPO.casefold():
+    if not same_repo(policy.repository, MANAGE_REPO):
         problems.append(f"repository={policy.repository!r}")
     if policy.pr != pr:
         problems.append(f"pr={policy.pr}")
@@ -4186,45 +4308,47 @@ def self_channel_problems(
 
 def policy_pr_self_channel(
     gh_read: Any, pull: Mapping[str, Any]
-) -> tuple[mdm.ChannelPolicy | None, str]:
+) -> tuple[mdm.ChannelPolicy | None, dict[str, Any], str]:
     """Единственный валидный self-канал policy-PR из ветки на exact head.
 
-    ``(None, reason)`` -- канал отсутствует/дублируется/невалиден: dispatch по
-    догадке запрещён (lifecycle #217 обновит ветку своим прогоном).
+    ``(policy, document, reason)``; документ возвращается, чтобы вызывающий
+    сверил ветку с main без повторного чтения. ``(None, {}, reason)`` --
+    канал отсутствует/дублируется/невалиден: dispatch по догадке запрещён
+    (lifecycle #217 обновит ветку своим прогоном).
     """
     number = pull.get("number")
     if isinstance(number, bool) or not isinstance(number, int) or number <= 0:
-        return None, "номер PR некорректен"
+        return None, {}, "номер PR некорректен"
     head = pull.get("head") if isinstance(pull.get("head"), dict) else {}
     branch = str(head.get("ref") or "")
     sha = str(head.get("sha") or "")
     if not mdm.SHA_RE.fullmatch(sha):
-        return None, "head SHA не exact 40-hex"
+        return None, {}, "head SHA не exact 40-hex"
     try:
         document = _policy_document(gh_read, MANAGE_REPO, sha)
     except (GitHubError, MergeTrainError) as exc:
-        return None, f"policy ветки не читается: {exc}"
+        return None, {}, f"policy ветки не читается: {exc}"
     matches: list[mdm.ChannelPolicy] = []
     for channel_id, entry in document.items():
         if not isinstance(entry, dict):
-            return None, f"policy ветки: запись {channel_id!r} не mapping"
+            return None, {}, f"policy ветки: запись {channel_id!r} не mapping"
         try:
             policy = mdm._validate_channel(str(channel_id), entry)
         except mdm.ManualDevMergeError as exc:
-            return None, f"policy ветки: запись {channel_id!r} невалидна: {exc}"
+            return None, {}, f"policy ветки: запись {channel_id!r} невалидна: {exc}"
         if (
-            policy.repository.casefold() == MANAGE_REPO.casefold()
+            same_repo(policy.repository, MANAGE_REPO)
             and policy.pr == number
         ):
             matches.append(policy)
     if not matches:
-        return None, "self-канал отсутствует в policy ветки"
+        return None, {}, "self-канал отсутствует в policy ветки"
     if len(matches) > 1:
-        return None, f"self-канал дублируется: {len(matches)} записей"
+        return None, {}, f"self-канал дублируется: {len(matches)} записей"
     problems = self_channel_problems(matches[0], pr=number, head_ref=branch)
     if problems:
-        return None, "self-канал невалиден: " + "; ".join(problems)
-    return matches[0], ""
+        return None, {}, "self-канал невалиден: " + "; ".join(problems)
+    return matches[0], document, ""
 
 
 def policy_pr_entry(document: Mapping[str, Any], pr: int) -> str | None:
@@ -4237,8 +4361,7 @@ def policy_pr_entry(document: Mapping[str, Any], pr: int) -> str | None:
         if not isinstance(entry, dict):
             continue
         if (
-            str(entry.get("repository") or "").casefold()
-            == MANAGE_REPO.casefold()
+            same_repo(str(entry.get("repository") or ""), MANAGE_REPO)
             and entry.get("pr") == pr
         ):
             return str(channel_id)
@@ -4349,7 +4472,7 @@ def plan_policy_pr_bootstrap(
             return BootstrapPlan(plan)
     for pull in sorted(policy_prs, key=lambda item: int(item["number"])):
         number = int(pull["number"])
-        policy, problem = policy_pr_self_channel(gh_read, pull)
+        policy, branch_document, problem = policy_pr_self_channel(gh_read, pull)
         if policy is None:
             plan["skipped"].append({"pr": number, "reason": problem})
             continue
@@ -4361,6 +4484,27 @@ def plan_policy_pr_bootstrap(
                 {
                     "pr": number,
                     "reason": "канал уже есть в policy main -- обычный путь",
+                }
+            )
+            continue
+        divergence = _policy_document_divergence(
+            gh_read, main_document, branch_document
+        )
+        if divergence:
+            # Ветка -- снимок main на момент создания PR. Merger сверяет
+            # документ целиком и отклонит устаревший снимок, поэтому dispatch
+            # только сжёг бы run: lifecycle обновит ветку, новый head начнёт
+            # заново. Не первый в очереди PR не должен занимать слот.
+            shown = "; ".join(divergence[:8])
+            if len(divergence) > 8:
+                shown += f"; ... ещё {len(divergence) - 8}"
+            plan["skipped"].append(
+                {
+                    "pr": number,
+                    "reason": (
+                        "policy ветки расходится с main (merger отклонит "
+                        "policy_ref): " + shown
+                    ),
                 }
             )
             continue
@@ -4431,7 +4575,7 @@ def dispatch_merger(
             "dispatched": False,
             "reason": "lane пуст: repository канала неизвестен — dispatch отменён",
         }
-    runs, complete = list_workflow_runs(
+    runs, complete = list_active_workflow_runs(
         gh_read, repo, MERGER_WORKFLOW_FILE
     )
     occupancy = lane_occupancy(runs, truncated=not complete)
@@ -4811,7 +4955,7 @@ def run_train(
         emit()
         return 2
 
-    runs, runs_complete = list_workflow_runs(
+    runs, runs_complete = list_active_workflow_runs(
         gh_read, args.repo, MERGER_WORKFLOW_FILE
     )
     occupancy = lane_occupancy(runs, truncated=not runs_complete)
@@ -5199,8 +5343,7 @@ def run_train(
     if bootstrap.decision is not None and bootstrap.policy is not None:
         manage_lane_used = any(
             chosen.action == "dispatch_merger"
-            and channels[chosen.channel_id].repository.casefold()
-            == MANAGE_REPO.casefold()
+            and same_repo(channels[chosen.channel_id].repository, MANAGE_REPO)
             for chosen in selected
         )
         if manage_lane_used or (wait_after_dispatch and results):

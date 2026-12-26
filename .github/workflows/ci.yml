@@ -124,7 +124,7 @@ jobs:
       - name: Checkout fah-verify (immunity tests)
         uses: actions/checkout@v4
         with:
-          repository: free-autonomy-harness/fah-verify
+          repository: ${{ format('{0}/fah-verify', github.repository_owner) }}
           path: verify
       - name: Unit tests
         run: python -m unittest discover -s tests -v

@@ -146,22 +146,21 @@ jobs:
           MANUAL_ISSUE_REPO: ${{ inputs.issue_repo }}
         run: |
           if [ "$EVENT_NAME" = "repository_dispatch" ]; then
-            repo="${DISPATCH_REPO:-free-autonomy-harness/fah-core}"
+            repo="${DISPATCH_REPO:-${GITHUB_REPOSITORY_OWNER}/fah-core}"
             pr="$DISPATCH_PR"
             sha="$DISPATCH_SHA"
             issue="$DISPATCH_ISSUE"
             issue_repo="$DISPATCH_ISSUE_REPO"
           else
-            repo="free-autonomy-harness/fah-core"
+            repo="${GITHUB_REPOSITORY_OWNER}/fah-core"
             pr="$MANUAL_PR"
             sha="$MANUAL_SHA"
             issue="$MANUAL_ISSUE"
             issue_repo="$MANUAL_ISSUE_REPO"
           fi
-          case "$repo" in
-            free-autonomy-harness/fah-core) ;;
-            *) echo "::error::kernel-merge работает только с free-autonomy-harness/fah-core, got '$repo'"; exit 1 ;;
-          esac
+          if [ "$repo" != "${GITHUB_REPOSITORY_OWNER}/fah-core" ]; then
+            echo "::error::kernel-merge работает только с core-репозиторием владельца, got '$repo'"; exit 1
+          fi
           case "$pr" in
             ''|*[!0-9]*) echo "::error::pr должен быть числом, got '$pr'"; exit 1 ;;
           esac
@@ -198,7 +197,7 @@ jobs:
           MANAGE_APP_ID: ${{ secrets.MANAGE_APP_ID }}
           # Сколько ждать свежий meta-review после rebase (секунды, default 1200).
           REVIEW_WAIT: ${{ vars.KERNEL_MERGE_REVIEW_WAIT_SECONDS || '1200' }}
-          VERIFY_REPO: ${{ vars.KERNEL_MERGE_VERIFY_REPO || 'free-autonomy-harness/fah-verify' }}
+          VERIFY_REPO: ${{ vars.KERNEL_MERGE_VERIFY_REPO || format('{0}/fah-verify', github.repository_owner) }}
         run: |
           args=(
             --repo "$MERGE_REPO"

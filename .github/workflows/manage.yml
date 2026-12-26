@@ -72,7 +72,7 @@ jobs:
       - name: Checkout fah-verify (immunity tests)
         uses: actions/checkout@v4
         with:
-          repository: free-autonomy-harness/fah-verify
+          repository: ${{ format('{0}/fah-verify', github.repository_owner) }}
           path: verify
 
       - name: Tests
@@ -113,7 +113,7 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.reconcile-token.outputs.token }}
           MODE: ${{ inputs.command }}
-          AUDIT_ISSUE: ${{ vars.HARNESS_AUDIT_ISSUE || 'free-autonomy-harness/fah-core#15' }}
+          AUDIT_ISSUE: ${{ vars.HARNESS_AUDIT_ISSUE || format('{0}/fah-core#15', github.repository_owner) }}
         run: |
           if [ -z "${GH_TOKEN:-}" ]; then
             echo "::error::reconcile-token did not mint a token; refusing to reconcile" >&2

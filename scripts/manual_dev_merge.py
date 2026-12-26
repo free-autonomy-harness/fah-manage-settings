@@ -118,16 +118,17 @@ sys.path.insert(0, str(ROOT / "scripts"))
 # Единственный redaction-хелпер manage-репо: masked-спека meta-review проходит
 # через него, поэтому значение секрета не попадает ни в artifact, ни в лог.
 from decision_model import _redact as redact_secret_value  # noqa: E402
+from fah_config import canonical_owner, canonical_repo, same_repo  # noqa: E402
 from gh import GitHub, GitHubError  # noqa: E402
 from review_stream_dispatch import (  # noqa: E402
     select_review_stream,
     stream_payload_fields,
 )
 
-OWNER = "free-autonomy-harness"
-VERIFY_REPO = "free-autonomy-harness/fah-verify"
-MANAGE_REPO = "free-autonomy-harness/fah-manage-settings"
-CORE_REPO = "free-autonomy-harness/fah-core"
+OWNER = canonical_owner()
+VERIFY_REPO = canonical_repo("verify")
+MANAGE_REPO = canonical_repo("manage")
+CORE_REPO = canonical_repo("core")
 REVIEW_CHECK_NAME = "meta-review"
 PAUSE_VARIABLE = "HARNESS_PAUSED"
 POLICY_FILE = "manual-dev-channels.yml"
@@ -690,7 +691,7 @@ def get_channel(
 def is_self_channel(policy: ChannelPolicy) -> bool:
     """Self-канал: policy-PR этого же manage-репо, меняющий policy-файл."""
     return (
-        policy.repository.casefold() == MANAGE_REPO.casefold()
+        same_repo(policy.repository, MANAGE_REPO)
         and policy.allowed_paths is not None
         and POLICY_FILE in policy.allowed_paths
     )
@@ -923,7 +924,7 @@ def _new_self_channel_shape_problems(
     тест.  allowed_paths сравнивается как множество (порядок нормализуется).
     """
     problems: list[str] = []
-    if policy.repository.casefold() != MANAGE_REPO.casefold():
+    if not same_repo(policy.repository, MANAGE_REPO):
         problems.append(
             f"repository: ожидается {MANAGE_REPO!r}, got {policy.repository!r}"
         )
@@ -1731,14 +1732,22 @@ def _validate_text_blob_contents(
             f"file {name!r}: contents size mismatch "
             f"(declared={declared_size}, decoded={len(raw)}) — merge запрещён"
         )
+    binary_image_ext = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".avif"}
+    ext = Path(name).suffix.casefold()
     if b"\x00" in raw:
-        raise ManualDevMergeError(
-            f"file {name!r}: contents blob содержит NUL и не является текстовым файлом "
-            "— merge запрещён"
-        )
+        if ext not in binary_image_ext:
+            raise ManualDevMergeError(
+                f"file {name!r}: contents blob содержит NUL и не является текстовым файлом "
+                "— merge запрещён"
+            )
+        return raw
     try:
         raw.decode("utf-8")  # strict: UnicodeDecodeError недопустим как текст
     except UnicodeDecodeError as exc:
+        if ext in binary_image_ext:
+            # Бинарный image-ассет (не текст): patch от GitHub отсутствует,
+            # но файл явно разрешён policy allowed_paths и имеет image-расширение.
+            return raw
         raise ManualDevMergeError(
             f"file {name!r}: contents blob не является строгим UTF-8 — merge запрещён"
         ) from exc
@@ -3041,6 +3050,33 @@ def _record_forward_failure(result: dict[str, Any], event: str) -> None:
     result["error_class"] = FORWARD_ERROR_CLASS
 
 
+def _live_pr_head(gh: Any, repo: str, pr: int) -> str | None:
+    """Live head SHA PR или None, если прочитать не удалось.
+
+    Stale-guard перед review-fix dispatch: спека несёт exact head, а ветка
+    могла уехать между reject и отправкой. Dispatch на устаревший head
+    гарантированно даёт красный прогон (workflow сверяет exact head), поэтому
+    лучше не отправлять вовсе: новый head получит собственное ревью.
+    Ошибка чтения не отменяет dispatch -- workflow всё равно сверит head сам.
+    """
+    try:
+        data = gh.get(f"/repos/{repo}/pulls/{pr}")
+    except Exception as exc:  # noqa: BLE001 - guard best-effort, решает workflow
+        print(
+            "manual_dev_merge: live head PR не прочитан "
+            f"({type(exc).__name__}) -- dispatch без stale-сверки",
+            file=sys.stderr,
+        )
+        return None
+    if not isinstance(data, dict):
+        return None
+    head = data.get("head") or {}
+    if not isinstance(head, dict):
+        return None
+    sha = head.get("sha")
+    return sha if isinstance(sha, str) and sha else None
+
+
 def forward_failure_events(gh: Any, result: dict[str, Any]) -> list[str]:
     """Best-effort отправка сигналов сбоя в fah-core (repository_dispatch).
 
@@ -3065,6 +3101,15 @@ def forward_failure_events(gh: Any, result: dict[str, Any]) -> list[str]:
             print(
                 "manual_dev_merge: review-fix spec без валидных координат "
                 "(repo/pr/head_sha/head_ref) -- dispatch пропущен",
+                file=sys.stderr,
+            )
+            return forwarded
+        live_head = _live_pr_head(gh, spec["repo"], spec["pr"])
+        if live_head is not None and live_head != spec["head_sha"]:
+            print(
+                "manual_dev_merge: review-fix dispatch пропущен: live head "
+                f"{live_head[:12]} != spec head {spec['head_sha'][:12]} "
+                "(ветка уехала; новый head ревьюится заново)",
                 file=sys.stderr,
             )
             return forwarded
