@@ -2184,8 +2184,17 @@ _PRODUCER_OWNER_MARKERS = (
     "403",
     "forbidden",
     "configuration",
-    "invalid",
+    "invalid token",
+    "invalid app",
+    "invalid app token",
 )
+
+# Структурированный суффикс класса в description, который ставит
+# verify_pr._failure_description: "… [infra]" | "… [content]".
+# Он авторитетнее текстовых маркеров: benign-текст («check result invalid»,
+# «plan invalid») больше не маскирует инфра-класс, а content-класс честно
+# объявляет, что повтор не поможет.
+_PRODUCER_FAILURE_CLASS_SUFFIX_RE = re.compile(r"\[(infra|content)\]\s*$")
 
 # Snap -- decision-слой для НЕОДНОЗНАЧНОГО producer-сбоя, а не замена
 # маркерам. Детерминированная классификация по тексту статуса авторитетна:
@@ -2236,7 +2245,18 @@ def _producer_failure_text(items: Mapping[str, dict[str, Any]]) -> str:
 def _producer_failure_class_markers(
     items: Mapping[str, dict[str, Any]]
 ) -> str:
-    """Детерминированный класс по маркерам: retryable | owner | unknown."""
+    """Детерминированный класс по маркерам: retryable | owner | unknown.
+
+    Приоритет: структурированный суффикс ``[infra]``/``[content]`` в
+    description (его пишет verify_pr._failure_description) -- ровно один раз
+    и авторитетно. Если суффикса нет, работают текстовые маркеры.
+    """
+    for item in items.values():
+        match = _PRODUCER_FAILURE_CLASS_SUFFIX_RE.search(
+            str(item.get("description") or "")
+        )
+        if match:
+            return "retryable" if match.group(1) == "infra" else "content"
     text = " ".join(
         f"{item.get('state') or ''} {item.get('description') or ''}"
         for item in items.values()
@@ -2452,6 +2472,66 @@ def run_age_minutes(
     return max(0.0, (current - created.timestamp()) / 60.0)
 
 
+def latest_main_push_age_minutes(
+    gh_read: Any, repository: str, *, now: float | None = None
+) -> float | None:
+    """Минуты с последнего push в default-ветку репозитория; None -- нет данных.
+
+    Используется stale-failure redispatch'ем: producer-failure, posted ДО
+    последнего обновления trusted-кода producer'а, мог быть вызван старым
+    багом, который в main уже исправлен -- ограниченный повтор оправдан.
+    """
+    try:
+        payload = gh_read.get(f"/repos/{repository}/commits?per_page=1")
+    except Exception:  # noqa: BLE001 - нет данных = старое поведение
+        return None
+    commits = payload if isinstance(payload, list) else []
+    if not commits:
+        return None
+    raw = str(
+        (commits[0].get("commit") or {}).get("committer", {}).get("date") or ""
+    ).strip()
+    if not raw:
+        return None
+    try:
+        pushed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    current = time.time() if now is None else now
+    return max(0.0, (current - pushed.timestamp()) / 60.0)
+
+
+def failure_posted_before_latest_main_push(
+    history: list[dict[str, Any]],
+    context: str,
+    latest_main_push_age_minutes: float | None,
+    *,
+    now: float | None = None,
+) -> bool | None:
+    """True, если последний failure-статус context старше последнего push в main.
+
+    Сравнение по timestamp'ам: дата failure-статуса против даты коммита.
+    False = failure свежее push (повтор тем же кодом вряд ли поможет).
+    None = недостаочно данных (нет дат) -- решение не принимать, старое
+    поведение.
+    """
+    if latest_main_push_age_minutes is None:
+        return None
+    latest = latest_status_items(history).get(context)
+    if not latest:
+        return None
+    raw = str(latest.get("updated_at") or "").strip()
+    if not raw:
+        return None
+    try:
+        posted = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    current = time.time() if now is None else now
+    failure_age_minutes = max(0.0, (current - posted.timestamp()) / 60.0)
+    return failure_age_minutes > latest_main_push_age_minutes
+
+
 
 def required_status_contexts(
     gh_read: Any,
@@ -2554,8 +2634,14 @@ def active_producer_run(
     return None
 
 
-def _status_verdict(
-    states: dict[str, str],
+def attempt_cap_allows_stale_failure(
+    retry: "RetryPolicy", attempts: int
+) -> bool:
+    """Stale-ретрай producer-failure укладывается в общий producer-cap."""
+    return attempts < retry.max_producer_attempts
+
+
+def _status_verdict(    states: dict[str, str],
     source: str,
     *,
     spec: ProducerSpec | None,
@@ -2672,6 +2758,31 @@ def producer_state(
             )
             if failure_class == "retryable":
                 kind = "failure_retryable"
+        if kind == "failure" and failure_class != "retryable" and spec is not None:
+            # Stale-failure redispatch (T133(3)): producer-failure, posted ДО
+            # последнего push в main producer-репо, мог быть вызван старым
+            # trusted-кодом; ограниченный повтор (cap) оправдан. Content/owner
+            # классы повтор не получают (fail-closed).
+            posted_before = failure_posted_before_latest_main_push(
+                history,
+                next(
+                    (
+                        context
+                        for context in verdict.statuses
+                        if verdict.statuses[context] in ("failure", "error")
+                    ),
+                    "",
+                ),
+                latest_main_push_age_minutes(gh_read, spec.repository),
+            )
+            if posted_before and attempt_cap_allows_stale_failure(retry, attempts):
+                kind = "failure_retryable"
+                reason = (
+                    f"{reason}; producer failure posted до последнего push "
+                    f"в main {spec.repository} (новый trusted-код) -- "
+                    "ограниченный stale-ретрай"
+                )
+                failure_class = "retryable"
         if kind == "pending" and spec is not None:
             # Pending мог зависнуть: active run старше TTL -- кандидат на
             # повтор, а не вечное ожидание.
