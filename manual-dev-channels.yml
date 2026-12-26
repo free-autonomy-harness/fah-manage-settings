@@ -14132,3 +14132,21 @@ channels:
     allowed_paths:
       - manual-dev-channels.yml
       - tests/test_manual_dev_merge.py
+
+  fah-console-61:
+    # Verified head 089c378ae263ffc8c41f2dc478488f3146dd6f05; native test=success
+    # mergeable_state=clean; added 2026-12-26 for free-autonomy-harness/fah-console#61
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-console
+    base_ref: main
+    head_ref: fix/console-oauth-keyvault-hardening
+    pr: 61
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - src/auth/oauth.test.ts
+      - src/auth/oauth.ts
+      - src/keyVault.test.ts
+      - src/keyVault.ts
