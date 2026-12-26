@@ -13234,3 +13234,34 @@ channels:
     allowed_paths:
       - manual-dev-channels.yml
       - tests/test_manual_dev_merge.py
+
+  fah-work-133:
+    # Verified head 22e738344114093a3e75cd5090af7515f4f367b1; native test=success
+    # mergeable_state=clean; added 2026-12-26 for free-autonomy-harness/fah-work#133
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-work
+    base_ref: main
+    head_ref: fix/test-user-memory-redact
+    pr: 133
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - scripts/test_user_memory.py
+      - tests/test_test_user_memory.py
+
+  fah-manage-settings-399:
+    # Self-channel for #399 policy/fah-work-133; generated_at 2026-12-26
+    # head/native/mergeable are validated live by the trusted merger; snapshot is not authoritative
+    enabled: true
+    repository: free-autonomy-harness/fah-manage-settings
+    base_ref: main
+    head_ref: policy/fah-work-133
+    pr: 399
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - manual-dev-channels.yml
+      - tests/test_manual_dev_merge.py
