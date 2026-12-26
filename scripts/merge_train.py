@@ -2514,6 +2514,11 @@ def failure_posted_before_latest_main_push(
     False = failure свежее push (повтор тем же кодом вряд ли поможет).
     None = недостаочно данных (нет дат) -- решение не принимать, старое
     поведение.
+
+    Примечание: время push аппроксимируется committer.date tip-коммита main
+    (PushEvent API недоступен read-клиенту без дополнительных scope).
+    Ребейз/бэкпорт старых коммитов в main даёт завышенный возраст -- ошибка
+    в консервативную сторону (пропуск ретрая), не в опасную.
     """
     if latest_main_push_age_minutes is None:
         return None
@@ -2641,7 +2646,8 @@ def attempt_cap_allows_stale_failure(
     return attempts < retry.max_producer_attempts
 
 
-def _status_verdict(    states: dict[str, str],
+def _status_verdict(
+    states: dict[str, str],
     source: str,
     *,
     spec: ProducerSpec | None,
@@ -2758,23 +2764,42 @@ def producer_state(
             )
             if failure_class == "retryable":
                 kind = "failure_retryable"
-        if kind == "failure" and failure_class != "retryable" and spec is not None:
+        if kind == "failure":
+            failure_class = producer_failure_class(
+                {
+                    context: latest_items[context]
+                    for context in verdict.statuses
+                    if context in latest_items
+                },
+                audit=snap_audit,
+            )
+            if failure_class == "retryable":
+                kind = "failure_retryable"
+        if kind == "failure" and failure_class == "unknown" and spec is not None:
             # Stale-failure redispatch (T133(3)): producer-failure, posted ДО
             # последнего push в main producer-репо, мог быть вызван старым
-            # trusted-кодом; ограниченный повтор (cap) оправдан. Content/owner
-            # классы повтор не получают (fail-closed).
-            posted_before = failure_posted_before_latest_main_push(
-                history,
-                next(
-                    (
-                        context
-                        for context in verdict.statuses
-                        if verdict.statuses[context] in ("failure", "error")
-                    ),
-                    "",
-                ),
-                latest_main_push_age_minutes(gh_read, spec.repository),
-            )
+            # trusted-кодом; ограниченный повтор (cap) оправдан. Контракт
+            # fail-closed: stale-ретрай получает ТОЛЬКО unknown-класс
+            # ("check result invalid" и пр. -- детерминированных маркеров нет);
+            # content/owner не ретраятся никогда, retryable уже обработан
+            # выше. Ретрай возможен ТОЛЬКО когда failure-статус КАЖДОГО
+            # failing-контекста posted до последнего push (свежий сбой любого
+            # гейта = новый код уже падает, повтор не оправдан). Исходный
+            # класс сохраняется (stale-флаг отдельный) -- наблюдаемость не
+            # искажается.
+            failing_contexts = [
+                context
+                for context, state in verdict.statuses.items()
+                if state in ("failure", "error")
+            ]
+            push_age = latest_main_push_age_minutes(gh_read, spec.repository)
+            posted_before = bool(failing_contexts) and push_age is not None
+            for context in failing_contexts:
+                if not failure_posted_before_latest_main_push(
+                    history, context, push_age
+                ):
+                    posted_before = False
+                    break
             if posted_before and attempt_cap_allows_stale_failure(retry, attempts):
                 kind = "failure_retryable"
                 reason = (
@@ -2782,7 +2807,7 @@ def producer_state(
                     f"в main {spec.repository} (новый trusted-код) -- "
                     "ограниченный stale-ретрай"
                 )
-                failure_class = "retryable"
+                snap_audit["stale_redispatch"] = True
         if kind == "pending" and spec is not None:
             # Pending мог зависнуть: active run старше TTL -- кандидат на
             # повтор, а не вечное ожидание.
