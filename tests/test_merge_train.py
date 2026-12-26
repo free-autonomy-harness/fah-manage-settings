@@ -3993,6 +3993,135 @@ class ProducerTest(MergeTrainTestCase):
         plan = json.loads(stdout)
         self.assertEqual(plan["decisions"][0]["producer"]["kind"], "failure")
 
+    def test_stale_failure_before_main_push_redispatches_producer(self) -> None:
+        # T133(3): producer-failure posted ДО последнего push в main
+        # producer-репо = stale; ограниченный retry producer'а разрешён.
+        # Даты: failure постарше коммита в main.
+        policy = self.core_channel()
+        self.setup_channel(policy)
+        self.set_protection(policy.repository, ["harness/verify"])
+        self.set_producer_runs(policy.repository, "verify-pr.yml")
+        old_ts = "2026-12-20T11:42:20Z"
+        new_ts = "2026-12-24T23:15:14Z"
+        self.set_statuses(
+            policy.repository,
+            HEAD_SHA,
+            [
+                (
+                    "harness/verify",
+                    "failure",
+                    "check result invalid",
+                    "https://example.test/runs/1",
+                )
+            ],
+        )
+        # Патчим даты: статус updated_at = old, main commit = new (свежее).
+        for known, value in self.reader._gets:
+            if known == f"/repos/{policy.repository}/commits/{HEAD_SHA}/statuses":
+                value[0]["updated_at"] = old_ts
+        self.reader.on_get(
+            f"/repos/{policy.repository}/commits?per_page=1",
+            [
+                {
+                    "commit": {
+                        "committer": {"date": new_ts},
+                    }
+                }
+            ],
+        )
+        manifest = self.write_manifest(policy)
+        code, stdout, stderr = self.run_cli(
+            self.base_argv(manifest) + ["--apply"]
+        )
+        self.assertEqual(code, 0, stderr)
+        plan = json.loads(stdout)
+        decision = plan["decisions"][0]
+        self.assertEqual(decision["action"], "dispatch_producer")
+        self.assertIn("stale-ретрай", decision["reason"])
+
+    def test_fresh_failure_after_main_push_still_skips(self) -> None:
+        # Failure posted ПОСЛЕ последнего push в main тем же кодом = content,
+        # повтор не оправдан: старое поведение skip.
+        policy = self.core_channel()
+        self.setup_channel(policy)
+        self.set_protection(policy.repository, ["harness/verify"])
+        self.set_producer_runs(policy.repository, "verify-pr.yml")
+        new_ts = "2026-12-24T23:15:14Z"
+        newer_ts = "2026-12-26T10:00:00Z"
+        self.set_statuses(
+            policy.repository,
+            HEAD_SHA,
+            [
+                (
+                    "harness/verify",
+                    "failure",
+                    "check result invalid",
+                    "https://example.test/runs/1",
+                )
+            ],
+        )
+        for known, value in self.reader._gets:
+            if known == f"/repos/{policy.repository}/commits/{HEAD_SHA}/statuses":
+                value[0]["updated_at"] = newer_ts
+        self.reader.on_get(
+            f"/repos/{policy.repository}/commits?per_page=1",
+            [
+                {
+                    "commit": {
+                        "committer": {"date": new_ts},
+                    }
+                }
+            ],
+        )
+        manifest = self.write_manifest(policy)
+        code, stdout, _ = self.run_cli(
+            self.base_argv(manifest) + ["--apply"]
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(self.app.posts, [])
+        plan = json.loads(stdout)
+        self.assertEqual(plan["decisions"][0]["producer"]["kind"], "failure")
+
+    def test_structured_infra_suffix_wins_over_invalid_marker(self) -> None:
+        # [infra]-суффикс авторитетнее текстового маркера 'invalid':
+        # 'check result invalid [infra]' = retryable, а не owner.
+        items = {
+            "harness/verify": {
+                "state": "failure",
+                "description": "check result invalid [infra]",
+            }
+        }
+        self.assertEqual(
+            mt._producer_failure_class_markers(items), "retryable"
+        )
+
+    def test_structured_content_suffix_stays_fail_closed(self) -> None:
+        items = {
+            "harness/verify": {
+                "state": "failure",
+                "description": "PR validation failed [content]",
+            }
+        }
+        self.assertEqual(
+            mt._producer_failure_class_markers(items), "content"
+        )
+
+    def test_plain_invalid_without_suffix_is_owner(self) -> None:
+        # 'invalid token' ловится суженным маркером; plain 'invalid' без
+        # суффикса и без явных маркеров = unknown (Snap-путь).
+        self.assertEqual(
+            mt._producer_failure_class_markers(
+                {"harness/verify": {"state": "failure", "description": "invalid token"}}
+            ),
+            "owner",
+        )
+        self.assertEqual(
+            mt._producer_failure_class_markers(
+                {"harness/verify": {"state": "failure", "description": "check result invalid"}}
+            ),
+            "unknown",
+        )
+
     def test_producer_success_dispatches_merger(self) -> None:
         policy = self.core_channel()
         self.setup_channel(policy)
