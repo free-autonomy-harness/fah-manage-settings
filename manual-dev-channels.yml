@@ -13348,3 +13348,18 @@ channels:
       - scripts/run_chain.py
       - tests/test_harness2.py
       - tests/test_harness2_candidates.py
+
+  fah-manage-settings-402:
+    # Self-channel for #402 policy/fah-work-140; generated_at 2026-12-26
+    # head/native/mergeable are validated live by the trusted merger; snapshot is not authoritative
+    enabled: true
+    repository: free-autonomy-harness/fah-manage-settings
+    base_ref: main
+    head_ref: policy/fah-work-140
+    pr: 402
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - manual-dev-channels.yml
+      - tests/test_manual_dev_merge.py
