@@ -14099,3 +14099,36 @@ channels:
     allowed_paths:
       - manual-dev-channels.yml
       - tests/test_manual_dev_merge.py
+
+  fah-verify-75:
+    # Verified head 0550a3560b3128388e761016e749bf961e073a32; native test=success,verify=success
+    # mergeable_state=clean; added 2026-12-26 for free-autonomy-harness/fah-verify#75
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-verify
+    base_ref: main
+    head_ref: fix/core-freellm-redact-scan
+    pr: 75
+    native_checks: [test, verify]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - .github/workflows/meta-review.yml
+      - scripts/freellmapi_redact.py
+      - tests/test_freellmapi_redact.py
+      - tests/test_meta_review_workflow.py
+
+  fah-manage-settings-423:
+    # Self-channel for #423 auto/channel/fah-verify-75-0550a3560b31; generated_at 2026-12-26
+    # head/native/mergeable are validated live by the trusted merger; snapshot is not authoritative
+    enabled: true
+    repository: free-autonomy-harness/fah-manage-settings
+    base_ref: main
+    head_ref: auto/channel/fah-verify-75-0550a3560b31
+    pr: 423
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - manual-dev-channels.yml
+      - tests/test_manual_dev_merge.py
