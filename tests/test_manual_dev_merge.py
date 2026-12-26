@@ -8315,6 +8315,58 @@ class PolicyRefTest(unittest.TestCase):
         self.assertEqual(gh.dispatches, [])
         self.assertEqual(gh.merge_calls, [])
 
+    def test_policy_ref_divergence_dispatches_signal_with_known_coords(self) -> None:
+        # Сбой ДО резолва PR: policy_ref разошёлся с main.  Координаты сигнала
+        # берутся из подтверждённого контекста merger'а (lane канала +
+        # однозначный channel_id + expected_head_sha), поэтому merge-failure
+        # dispatch идёт, а не теряется вместе с неразрешённым PR.
+        dead = self._wave_policy()
+        contents = {
+            ("manual-dev-channels.yml", self.POLICY_SHA): policy_document_bytes(
+                replace(dead, head_ref="manual/other"), SELF_POLICY
+            )
+        }
+        gh = self._gh(SELF_POLICY, contents=contents)
+        with tempfile.TemporaryDirectory() as tmp:
+            rc, data = self._run(
+                gh,
+                self._argv(
+                    self._manifest(tmp, dead, SELF_POLICY),
+                    SELF_POLICY.channel_id,
+                    "feat/policy-wave",
+                ),
+            )
+        self.assertEqual(rc, 1)
+        self.assertIn("расходится с main", data["reason"])
+        # Merge-гейт не изменился: ни review-dispatch, ни merge не было.
+        self.assertEqual(gh.dispatches, [])
+        self.assertEqual(gh.merge_calls, [])
+        self.assertEqual(len(gh.core_dispatches), 1)
+        _path, payload = gh.core_dispatches[0]
+        self.assertEqual(payload["event_type"], "merge-failure")
+        coords = payload["client_payload"]
+        self.assertEqual(coords["repo"], SELF_POLICY.repository)
+        self.assertEqual(coords["pr"], SELF_POLICY.pr)
+        self.assertEqual(coords["head_sha"], HEAD_SHA)
+
+    def test_unknown_channel_with_ambiguous_id_skips_signal_dispatch(self) -> None:
+        # Неизвестный канал с неоднозначным id: PR-номер не угадывается,
+        # сигнал без координат не отправляется -- прежний skip.
+        gh = self._gh(SELF_POLICY)
+        with tempfile.TemporaryDirectory() as tmp:
+            rc, data = self._run(
+                gh,
+                self._argv(
+                    self._manifest(tmp, SELF_POLICY),
+                    "core-docs-277",
+                    "main",
+                ),
+            )
+        self.assertEqual(rc, 1)
+        self.assertIn("unknown channel_id", data["reason"])
+        self.assertEqual(gh.core_dispatches, [])
+        self.assertEqual(gh.merge_calls, [])
+
     def test_policy_wave_disable_with_unreadable_pr_is_rejected(self) -> None:
         # Live GET PR не удался -- fail-closed, как раньше.
         dead = self._wave_policy()
