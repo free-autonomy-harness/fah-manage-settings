@@ -13841,3 +13841,19 @@ channels:
     allowed_paths:
       - manual-dev-channels.yml
       - tests/test_manual_dev_merge.py
+
+  core-440:
+    # Verified head 55dea7af8c7941cdf9c90f48b713eef72e53727c; native test=success
+    # mergeable_state=blocked; added 2026-12-26 for free-autonomy-harness/fah-core#440
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-core
+    base_ref: main
+    head_ref: fix/core-abbatch-redact
+    pr: 440
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - scripts/ab_batch.py
+      - tests/test_ab_batch_redact.py
