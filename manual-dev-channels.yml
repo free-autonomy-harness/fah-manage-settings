@@ -14560,3 +14560,18 @@ channels:
     allowed_paths:
       - scripts/subagent_monitor.py
       - tests/test_subagent.py
+
+  fah-manage-settings-480:
+    # Self-channel for #480 auto/channel/fah-work-161-f8c45ed3732e; generated_at 2026-12-27
+    # head/native/mergeable are validated live by the trusted merger; snapshot is not authoritative
+    enabled: true
+    repository: free-autonomy-harness/fah-manage-settings
+    base_ref: main
+    head_ref: auto/channel/fah-work-161-f8c45ed3732e
+    pr: 480
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - manual-dev-channels.yml
+      - tests/test_manual_dev_merge.py
