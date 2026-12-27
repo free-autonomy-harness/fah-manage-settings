@@ -15795,3 +15795,18 @@ channels:
     allowed_paths:
       - scripts/publish_lessons.py
       - tests/test_publish_lessons_redact.py
+
+  fah-manage-settings-497:
+    # Self-channel for #497 auto/channel/fah-shell-83-4bf16a46efbc; generated_at 2026-12-27
+    # head/native/mergeable are validated live by the trusted merger; snapshot is not authoritative
+    enabled: true
+    repository: free-autonomy-harness/fah-manage-settings
+    base_ref: main
+    head_ref: auto/channel/fah-shell-83-4bf16a46efbc
+    pr: 497
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - manual-dev-channels.yml
+      - tests/test_manual_dev_merge.py
