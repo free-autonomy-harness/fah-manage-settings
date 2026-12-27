@@ -14755,3 +14755,18 @@ channels:
       - src/auth/oauth.ts
       - src/keyVault.test.ts
       - src/keyVault.ts
+
+  fah-manage-settings-467:
+    # Self-channel for #467 auto/channel/fah-console-61-93ec2f39399c; generated_at 2026-12-27
+    # head/native/mergeable are validated live by the trusted merger; snapshot is not authoritative
+    enabled: true
+    repository: free-autonomy-harness/fah-manage-settings
+    base_ref: main
+    head_ref: auto/channel/fah-console-61-93ec2f39399c
+    pr: 467
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - manual-dev-channels.yml
+      - tests/test_manual_dev_merge.py
