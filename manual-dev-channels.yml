@@ -16226,3 +16226,18 @@ channels:
       - src/runs.ts
       - src/testUser.test.ts
       - src/testUser.ts
+
+  fah-manage-settings-526:
+    # Self-channel for #526 auto/channel/fah-console-68-e125b2482913; generated_at 2026-12-27
+    # head/native/mergeable are validated live by the trusted merger; snapshot is not authoritative
+    enabled: true
+    repository: free-autonomy-harness/fah-manage-settings
+    base_ref: main
+    head_ref: auto/channel/fah-console-68-e125b2482913
+    pr: 526
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - manual-dev-channels.yml
+      - tests/test_manual_dev_merge.py
