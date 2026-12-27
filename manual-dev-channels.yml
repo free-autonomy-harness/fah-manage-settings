@@ -14371,3 +14371,18 @@ channels:
     allowed_paths:
       - scripts/verify.py
       - tests/test_verify.py
+
+  fah-manage-settings-430:
+    # Self-channel for #430 auto/channel/fah-verify-76-b330e8213943; generated_at 2026-12-27
+    # head/native/mergeable are validated live by the trusted merger; snapshot is not authoritative
+    enabled: true
+    repository: free-autonomy-harness/fah-manage-settings
+    base_ref: main
+    head_ref: auto/channel/fah-verify-76-b330e8213943
+    pr: 430
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - manual-dev-channels.yml
+      - tests/test_manual_dev_merge.py
