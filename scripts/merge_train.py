@@ -4200,12 +4200,14 @@ def plan_auto_channels(
                 # existing/duplicate-head/stacked/draft/missing-native/
                 # not-mergeable/missing-context -- не готов к каналу.
                 continue
-            if same_repo(candidate.repo, MANAGE_REPO) and set(cg.POLICY_PR_PATHS) & set(
+            if same_repo(candidate.repo, MANAGE_REPO) and tuple(
                 candidate.allowed_paths
-            ):
+            ) == tuple(sorted(cg.POLICY_PR_PATHS)):
                 # Policy-PR получает self-канал через ``channel_gen self``
                 # (после создания PR), а не обычную add-запись: id совпал бы с
-                # self-каналом и сломал бы E-DUP-PR.
+                # self-каналом и сломал бы E-DUP-PR.  Точное равенство, как в
+                # channel_gen self_channel: PR, лишь затрагивающий один из
+                # policy-файлов (merger-code PR), — обычный кандидат add.
                 skip(
                     candidate.repo,
                     candidate.pr,

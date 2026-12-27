@@ -6381,6 +6381,51 @@ class AutoChannelsTest(MergeTrainTestCase):
             auto["skipped"],
         )
 
+    def test_merger_code_pr_touching_policy_files_is_a_candidate(self) -> None:
+        # Merger-code PR (fah-manage-settings) может затрагивать
+        # tests/test_manual_dev_merge.py, но он не policy-PR: policy-PR —
+        # ровно два policy-файла (как в channel_gen self_channel).  Раньше
+        # пересечение путей навсегда скипало такой PR (manage#461).
+        existing = channel(
+            "fah-manage-settings-1",
+            repository=MANAGE_REPO,
+            pr=1,
+            head_ref="feat/existing",
+            native_checks=("test",),
+        )
+        self.setup_channel(existing, draft=True)
+        target = channel(
+            "fah-manage-settings-461",
+            repository=MANAGE_REPO,
+            pr=461,
+            head_ref="fix/merger-code",
+            native_checks=("test",),
+        )
+        self.route_target_pull(
+            target,
+            review_runs=[success_run(sha=OTHER_SHA)],
+            file_names=[
+                "scripts/merge_train.py",
+                "tests/test_manual_dev_merge.py",
+                "tests/test_merge_train.py",
+            ],
+        )
+        self.route_open_pulls([{"number": 461}], repo=MANAGE_REPO)
+        manifest = self.write_manifest(existing)
+        guard = self.write_guard(
+            {"fah-manage-settings-1"}, {"fah-manage-settings-1"}
+        )
+        self.route_policy_main(existing)
+        code, stdout, _ = self.run_auto(manifest, guard, "--apply")
+        self.assertEqual(code, 0)
+        auto = json.loads(stdout)["auto_channels"]
+        self.assertEqual(len(auto["proposed"]), 1, auto["skipped"])
+        self.assertEqual(auto["proposed"][0]["channel_id"], "fah-manage-settings-461")
+        self.assertFalse(
+            any("self" in item["reason"] for item in auto["skipped"]),
+            auto["skipped"],
+        )
+
     def test_offline_gate_failure_skips_proposal(self) -> None:
         _existing, _target, manifest, guard = self.ready_scenario()
         with mock.patch.object(
