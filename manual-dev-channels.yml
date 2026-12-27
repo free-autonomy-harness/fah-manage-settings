@@ -15904,3 +15904,18 @@ channels:
       - src/issueTasks.test.ts
       - src/issueTasks.ts
       - src/repoSlug.ts
+
+  fah-manage-settings-522:
+    # Self-channel for #522 auto/channel/fah-console-65-debde5a1b1ec; generated_at 2026-12-27
+    # head/native/mergeable are validated live by the trusted merger; snapshot is not authoritative
+    enabled: true
+    repository: free-autonomy-harness/fah-manage-settings
+    base_ref: main
+    head_ref: auto/channel/fah-console-65-debde5a1b1ec
+    pr: 522
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - manual-dev-channels.yml
+      - tests/test_manual_dev_merge.py
