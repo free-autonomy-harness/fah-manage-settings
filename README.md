@@ -20,7 +20,8 @@
 | `settings.yml` | источник истины для `manage / settings`: защита веток, discovery, targets, Pages |
 | `harness.yml` | декларативный конфиг GitHub Actions Variables инфра-репо (единственный владелец variables-слоя) |
 | `harness.lock.yml` | managed index Variables (scope + per-copy repo/hash): авторизует `repo -> repo` и absent-удаление, value-free; пишет только PR-цикл |
-| `fah.config.yml` | декларативные провайдеры ключей: имена, диапазоны суффиксов и `limit` на ключ (без значений) |
+| `fah.config.yml` | каноническая identity-карта (owner/repos) + `api_keys`/`model_templates` + `providers`/`models`/`merge.retry` (значений секретов нет) |
+| `scripts/fah_config.py` | канонические имена репозиториев из `fah.config.yml` (`REPO_ANCHOR` + `REPO_MAP_SHA256`-пин, fail-closed `canonical_repo()`) |
 | `scripts/harness_config.py` | строгий YAML-loader + валидатор + CLI для `harness.yml` (без сети) |
 | `scripts/key_inventory.py` | динамический inventory имён ключей и числа слотов из окружения + `fah.config.yml` (значения не печатает) |
 | `scripts/reconcile.py` | reconcile GitHub Actions Variables из `harness.yml` (plan/apply/verify) + drift-отчёт одним комментарием |
@@ -31,15 +32,30 @@
 | `scripts/repo_bootstrap.py` | CLI создания и удаления репозиториев (`manage / repo-new`) |
 | `scripts/spec_merge.py` | доверенный merge SPEC PR (data-файл) |
 | `scripts/harness_edit_merge.py` | доверенный merge meta-edit PR (правка базового харнеса, P-H2.7c) |
+| `scripts/kernel_merge.py` | доверенный merge kernel PR в `fah-core` (meta-review + verify statuses + post-merge selftest/auto-revert) |
 | `scripts/manual_dev_merge.py` | доверенный merge по frozen manual-channel policy |
-| `manual-dev-channels.yml` | frozen repository/base/head/PR/native/path/issue policy manual-dev каналов |
+| `scripts/channel_gen.py` | аудит/проверка/генерация manual-dev каналов: `scan`/`check`/`add`/`self`/`cleanup` (по умолчанию dry-run, `--write` применяет) |
+| `scripts/merge_train.py` | автономный merge-train: выбирает готовые enabled-каналы и dispatch'ит `manage / manual-dev-merge` по lane (сам не мержит) |
+| `scripts/auto_channel.py` | исполняющая часть `manage / auto-channel`: proposals merge-train → policy-PR (`extract`/`apply`/`apply-all`/`lifecycle`) |
+| `scripts/channel_cleanup.py` | исполняющая часть `manage / channel-cleanup`: disable enabled-каналов на merged/closed PR → policy-PR (`run --dry-run`/`--write`) |
+| `scripts/config_sync.py` | разнос shared-блока `fah.config.yml` (owner/repos/repo_aliases + `REPO_MAP_SHA256`-пин) в остальные репо (`check-all`/`apply-all`) |
+| `scripts/decision_model.py` | decision-слой Snap (Nemotron): типизированные `noul`/`choice`/`score` через NVIDIA chat-completions |
+| `scripts/snap_priority.py` | Snap-приоритизация готовых каналов merge-train (fallback — детерминированный порядок `channel_id`) |
+| `scripts/review_stream_dispatch.py` | выбор свободного потока ревью для dispatch `meta-review` по lease-ам в `fah-verify` |
+| `manual-dev-channels.yml` | frozen repository/base/head/PR/native/path/issue policy manual-dev каналов (live-манифест и audit-записи) |
 | `scripts/gh.py` | минимальный REST-клиент GitHub, только stdlib |
 | `.github/workflows/manage.yml` | `manage / settings`: cron `*/30 * * * *` и `workflow_dispatch` с input `command` (default `verify`) |
 | `.github/workflows/app-permissions.yml` | `manage / app-permissions`: cron `17 5 * * *` (ежедневно) и `workflow_dispatch` |
 | `.github/workflows/repo-new.yml` | `manage / repo-new`: только `workflow_dispatch` |
 | `.github/workflows/spec-merge.yml` | `manage / spec-merge`: только `workflow_dispatch` |
 | `.github/workflows/harness-edit-merge.yml` | `manage / harness-edit-merge`: только `workflow_dispatch` |
-| `.github/workflows/manual-dev-merge.yml` | `manage / manual-dev-merge`: только `workflow_dispatch`, frozen channel + exact SHA |
+| `.github/workflows/kernel-merge.yml` | `manage / kernel-merge`: `repository_dispatch` (`kernel-merge` от `core/publish`) или `workflow_dispatch` |
+| `.github/workflows/manual-dev-merge.yml` | `manage / manual-dev-merge`: только `workflow_dispatch` + dispatch от merge-train, frozen channel + exact SHA + lane |
+| `.github/workflows/merge-train.yml` | `manage / merge-train`: `workflow_run` (`manual-dev-merge`, `ci`), `repository_dispatch` (`producer-complete`), cron `*/15 * * * *` и `workflow_dispatch` (`dry_run` default true) |
+| `.github/workflows/auto-channel.yml` | `manage / auto-channel`: `workflow_run` после `merge-train` — lifecycle открытых auto-PR + apply proposals (policy-PR) при `HARNESS_AUTO_CHANNELS=1` |
+| `.github/workflows/channel-cleanup.yml` | `manage / channel-cleanup`: cron `43 3 * * *` + `workflow_dispatch` (`dry_run` default true) — policy-PR на disable мёртвых каналов |
+| `.github/workflows/config-sync.yml` | `manage / config-sync`: push в `main` по `fah.config.yml` + `workflow_dispatch` (`dry_run` default true) — PR в target-репо |
+| `docs/agent-guide.md` | компактный справочник агента по этому репозиторию |
 | `tests/` | юнит-тесты без сети |
 
 ## Желаемое состояние
@@ -295,11 +311,16 @@ python3 scripts/app_permissions.py \
 права.
 
 `owner` без `repositories` означает токен на все репозитории установки, а не
-только на `manage-settings` (так в `repo-new`, `app-permissions` и
-`spec-merge`). Где scope надо сузить, `repositories` задан: `kernel-merge.yml`
-— `fah-core,fah-verify`, `harness-edit-merge.yml` — `fah-work`,
-`manual-dev-merge.yml` — замороженные репозитории каналов. Какие репозитории
-настраивать, ограничивает `settings.yml`, а не scope токена.
+только на `manage-settings` (так в `repo-new`, `app-permissions`,
+`spec-merge` и `config-sync`). Где scope надо сузить, `repositories` задан:
+`kernel-merge.yml` — `fah-core,fah-verify`, `harness-edit-merge.yml` —
+`fah-work`, `manual-dev-merge.yml` и `merge-train.yml` — репозитории каналов
+(`fah-core`, `fah-work`, `fah-console`, `fah-connection`, `fah-shell`,
+`fah-docs`, `fah-verify`, `dev-oauth`, `fah-manage-settings`, `fah-proxy`),
+`auto-channel.yml` и `channel-cleanup.yml` — только `fah-manage-settings`
+(с явными `permission-contents: write`, `permission-pull-requests: write`:
+это единственная запись этих workflow). Какие репозитории настраивать,
+ограничивает `settings.yml`, а не scope токена.
 
 `manage.yml` — осознанное исключение: его основной токен запрашивает явно
 `administration: write`, `contents: write`, `issues: read`. Pages вынесен в
@@ -394,7 +415,21 @@ PR, только если ВСЕ гейты зелёные:
    (в репозитории настроек И в целевом репозитории; fail-closed на ошибке
    чтения);
 5. PR не трогает immune-пути `manage-settings/` и `verify/`; multi-file PR
-   разрешены.
+   разрешены;
+6. terminal give-up: ни PR, ни связанная queue-issue (payload `issue`/
+   `issue_repo`, ветка `harness/issue-<N>`) не помечены лейблом
+   `harness:give-up`; проверка fail-closed повторяется перед merge, перед
+   dispatch свежего meta-review после rebase и перед повторным merge.
+
+Dispatch `meta-review` выбирает поток ревью через
+`scripts/review_stream_dispatch.py` (свободный lease-поток `fah-verify`,
+fail-closed capacity-ошибка при исчерпании). После успешного merge запускается
+post-merge selftest на merge-коммите (`core / selftest`, `mode=fast`,
+`ref=<merge SHA>`): failure → `HARNESS_PAUSED=true` + revert merge-коммита
+(revert-ветка → PR → admin merge); timeout/недоступность/неудавшийся revert →
+fail-closed: pause и exit 4. Target-register PR (`harness/target-register/<alias>`)
+идут отдельным строгим сценарием: native `test` + независимый `meta-review` +
+ровно один файл `targets/<alias>.yml`.
 
 Actor-гейт: автоматический `repository_dispatch` — только от App harness'а
 (`free-autonomy-harness-bot[bot]`, переопределяется переменной
@@ -468,40 +503,88 @@ issue close/delete или label mutation.
 
 ### Frozen channels
 
-| Channel | Repository | PR | Base / head | Native | Issue | Paths |
-|---|---|---:|---|---|---:|---|
-| `fah-shell-1` | `fah-shell` | 1 | `main` / `manual/harness2-extraction-231` | `unit` | null | весь PR |
-| `fah-shell-2` | `fah-shell` | 2 | `main` / `manual/ab-analysis-extraction-231` | `unit` | null | весь PR |
-| `fah-docs-1` | `fah-docs` | 1 | `main` / `manual/docs-migration-230` | `docs` | null | весь PR |
-| `harness-work-8` | `harness-work` | 8 | `main` / `feat/provider-smoke` | `test` | null | весь PR |
-| `harness-work-9` | `harness-work` | 9 | `main` / `fix/test-user-request-ledger` | `test` | — (PR body) | ровно 6 файлов test-user dedup ledger |
-| `core-233` | `fah-core` | 233 | `main` / `manual/leaf-verify-manifests-230-231` | `test` | — | ровно `targets/fah-docs.yml`, `targets/fah-shell.yml`, `tests/test_targets.py` |
-| `core-238` | `harness-core` | 238 | `main` / `harness/issue-223` | `test` | 223 | ровно шесть файлов active-queue repair |
-| `fah-verify-1` | `fah-verify` | 7 | `main` / `harness/issue-2-manual-rebased` | `test` | — | **disabled** (PR #7 merged) |
+`manual-dev-channels.yml` — не статическая таблица из нескольких записей, а
+живой frozen-манифест: на момент обновления (live main 27.12.2026) в нём
+**905 каналов** (372 `enabled: true`, 533 `enabled: false` audit-записей);
+число растёт автоматически по мере волн. Меняется он только
+policy-PR'ами (self-канал `fah-manage-settings-<N>` с `allowed_paths` ровно на
+`manual-dev-channels.yml` + `tests/test_manual_dev_merge.py`), обычные PR его
+не трогают.
 
-`fah-shell-2` намеренно требует `base_ref=main`: stacked PR на ветку PR #1
-должен быть сначала перестроен на `main`; после retarget нужен новый exact SHA
-и новый review.
+Как устроен enabled-набор:
 
-`harness-work-9` (test-user request ledger) не имеет owning issue: полный
-контекст задачи находится в PR body, поэтому title и body обязаны быть
-non-empty. Issue `#236` намеренно не используется — это blocked
-duplicate-quarantine marker, а не владелец задачи. Exact path-set проверен по
-фактическому diff `origin/main...085eb3149a8096d360844741b829acd9ab664f7b` и
-состоит ровно из:
+- id канала — `<репозиторий-без-owner>-<PR>` (self-каналы policy-PR —
+  `fah-manage-settings-<N>`); запись хранит repository, base/head ref, PR,
+  native checks, issue-контекст и `allowed_paths` (null = весь PR);
+- `enabled: true` — только каналы текущей открытой merge-волны: все они
+  указывают на открытые PR и на канонические репозитории `fah-*`. Инвариант
+  «enabled-множество = ровно текущая волна» и точный frozen-набор проверяет
+  guard-тест `tests/test_manual_dev_merge.py` (`--offline --strict` в CI-джобе
+  `channel-policy` для PR, меняющих policy-файлы);
+- `enabled: false` — audit-записи merged/closed/superseded каналов; они не
+  удаляются и не переписываются (история). 11 таких исторических записей
+  сохраняют старые литералы channel_id/`repository` (`harness-work-8/9`,
+  `core-238` с `harness-core`, ещё несколько `harness-*`-репо) — это
+  замороженный аудит, а не живые каналы; enabled-записей со старыми именами
+  нет. `manual-dev-channels.yml` — policy-файл: правится только через
+  policy-PR/автоматику, руками его не редактируют.
 
-- `scripts/test_user.py`;
-- `scripts/test_user_requests.py`;
-- `tests/test_test_user.py`;
-- `tests/test_test_user_requests.py`;
-- `.github/workflows/test-user.yml`;
-- `docs/agent-guide.md`.
+Как генерируется/сопровождается (скрипты — `scripts/`):
+
+- `channel_gen.py scan` — read-only кандидаты по открытым PR (exact Files API,
+  native checks на head SHA, mergeable); `channel_gen.py check` — live-аудит
+  манифеста против GitHub (дубли, enabled на merged/closed, drift, guard);
+  `check --offline --strict` — статический CI-гейт;
+- `channel_gen.py add --repo R --pr N ... --write` — добавить канал(ы) с
+  точным отсортированным `allowed_paths` и правкой guard-теста (батч
+  all-or-nothing, dry-run по умолчанию);
+- `channel_gen.py self --pr N --write` — self-канал policy-PR
+  (`fah-manage-settings-<N>`, ровно два policy-файла, `head_ref` = ветка PR);
+- `channel_gen.py cleanup --write` — выключить enabled-каналы на
+  merged/closed PR (`enabled: false` + audit-комментарий; backlog-маркер или
+  `--allow-backlog` оставляют канал enabled и видны как W-BACKLOG; ошибка API
+  не трактует канал как мёртвый; после записи — авто-revert из бэкапа при
+  любой ошибке);
+- `auto_channel.py` — `manage / auto-channel`: `extract`/`apply`/`apply-all`
+  proposal'ов merge-train (live head сверяется заново; ветка `auto/channel/*`,
+  PR, `channel_gen self` последним блоком, offline strict gate) и `lifecycle`
+  открытых auto-PR (dirty/behind → merge main/пересборка; нежизнеспособный
+  канал → закрыть с audit-комментарием);
+- `channel_cleanup.py` — `manage / channel-cleanup`: `run --dry-run`/`--write`,
+  pause-gate `HARNESS_PAUSED` (только явный `false` разрешает запись), ветка
+  `auto/channel-cleanup`, идемпотентность по набору каналов, PR с
+  audit-таблицей и machine-маркером; сам не мержит и не диспатчит;
+- `merge_train.py` — `manage / merge-train`: read-only обход enabled-каналов,
+  гейты (open, non-draft, native checks success на exact SHA, mergeable,
+  `HARNESS_PAUSED=false` в manage и target, path-set, отсутствие открытого
+  policy-PR на канал), затем `workflow_dispatch manage / manual-dev-merge` с
+  `channel_id` + `expected_head_sha` + `lane` (= repository канала) не больше
+  `HARNESS_MERGER_LANE_CONCURRENCY` (default 1) на lane; дедуп по active run;
+  self-retry внутри прогона (`HARNESS_TRAIN_RETRY_*`) из-за коалесинга cron;
+  порядок готовых каналов — `snap_priority.py` (Snap-приоритизация через
+  decision-слой, kill-switch `HARNESS_SNAP_DECISIONS=0`; при выключенном/
+  недоступном Snap — детерминированный порядок `channel_id`); при
+  `HARNESS_AUTO_CHANNELS=1` кладёт proposal новых каналов в artifact
+  `merge-train-plan.json` (`auto_channels.proposed`), который применяет
+  `manage / auto-channel`.
+
+Live-пример исторических заметок (audit-записи, все `enabled: false`):
+`fah-shell-2` намеренно требует `base_ref=main` (stacked PR на ветку PR #1
+должен быть перестроен на `main`, затем новый exact SHA и новый review);
+`harness-work-9` (test-user request ledger, ныне канонический `fah-work`) не
+имеет owning issue — полный контекст в PR body (title/body non-empty); issue
+`#236` намеренно не используется (blocked duplicate-quarantine marker, не
+владелец задачи); frozen path-set канала — ровно 6 файлов (`scripts/test_user.py`,
+`scripts/test_user_requests.py`, `tests/test_test_user.py`,
+`tests/test_test_user_requests.py`, `.github/workflows/test-user.yml`,
+`docs/agent-guide.md`); `fah-verify-1` (PR #7) выключен как merged.
 
 ### Операторские prerequisites / bootstrap limitations
 
-1. `fah-verify-1` disabled до тех пор, пока manual-channel bridge не merged и
-   reviewer в `fah-verify` не доступен live. Без этого любой active channel
-   завершится fail-closed на отсутствии fresh review.
+1. Исторический `fah-verify-1` (PR #7) — disabled audit-запись; manual-channel
+   bridge и reviewer в `fah-verify` live, поэтому gating по нему больше не
+   действует (для нового канала нужен свежий meta-review на exact SHA, иначе
+   merge fail-closed).
 2. В `fah-manage-settings` нужны secrets `MANAGE_APP_ID`,
    `MANAGE_APP_PRIVATE_KEY`, `REVIEWER_APP_ID`; reviewer и manager обязаны быть
    разными App. `REVIEWER_APP_ID` должен совпадать с App, которым `fah-verify`
@@ -522,6 +605,117 @@ duplicate-quarantine marker, а не владелец задачи. Exact path-s
 Live bootstrap и live merge не выполняются этой реализацией: workflow
 создаёт GitHub App installation token только на своём runner и не имеет права
 заменить UI-выдачу App permissions/secrets.
+
+## Автоматика каналов: `manage / merge-train`, `auto-channel`, `channel-cleanup`
+
+Три workflow вокруг `manual-dev-channels.yml`; ни один из них не мержит и не
+обходит гейты `manual-dev-merge`: все они только готовят policy-PR или
+dispatch'ат доверенный merger по exact SHA, а merge проходит обычным гейтом
+(native CI + meta-review + trusted merger).
+
+- **`manage / merge-train`** (`.github/workflows/merge-train.yml`,
+  `scripts/merge_train.py`). Триггеры: `workflow_run` завершения
+  `manage / manual-dev-merge` и `ci`, `repository_dispatch
+  producer-complete`, cron `*/15 * * * *`, ручной `workflow_dispatch`
+  (`dry_run` default `true`). Read-only оценивает enabled-каналы и делает
+  `workflow_dispatch` `manage / manual-dev-merge` (`channel_id`,
+  `expected_head_sha`, `lane` = repository канала, `policy_ref`) в свободные
+  полосы: не больше `HARNESS_MERGER_LANE_CONCURRENCY` (default 1) dispatch'ей
+  на lane за цикл, активные run'ы читаются по run-name, повторный dispatch по
+  active run дедуплицируется. Гейты train'а: open/non-draft, native checks =
+  success на exact SHA, mergeable/чистый path-set, `HARNESS_PAUSED` известен и
+  не `true` в manage и target-репо, нет открытого policy-PR на тот же канал
+  (иначе deadlock/дубль). Retry-политика декларативна: дефолты из
+  `fah.config.yml` (`merge.retry`) + env `HARNESS_MAX_*`/`HARNESS_RETRY_*`,
+  `HARNESS_TRAIN_RETRY_BUDGET_SECONDS`/`..._INTERVAL_SECONDS` (self-retry
+  внутри прогона, т.к. GitHub коалесит частый cron). Приоритет готовых
+  каналов — `scripts/snap_priority.py` (Snap через decision-слой, kill-switch
+  `HARNESS_SNAP_DECISIONS=0`; при недоступности Snap — детерминированный
+  порядок `channel_id`). Токены разделены: `GITHUB_TOKEN` — все чтения,
+  Admin App — только POST/dispatch, отдельный read-only App-токен
+  (`administration: read`) для branch protection. При `HARNESS_AUTO_CHANNELS=1`
+  кладёт proposal'ы новых каналов в artifact `merge-train-plan.json`.
+- **`manage / auto-channel`** (`.github/workflows/auto-channel.yml`,
+  `scripts/auto_channel.py`). Триггер: `workflow_run` завершения
+  `manage / merge-train` на `main`. Сначала `auto_channel.py lifecycle` по
+  открытым auto-PR (ветка `auto/channel/*`, маркер `[auto-channel]`):
+  свежий clean не трогается, dirty/behind — merge `main` или пересборка на
+  свежем `main`, self-канал перегенерируется, offline strict gate; канал
+  больше нельзя перенести — PR закрывается с audit-комментарием; дубликаты
+  закрываются. Затем `auto_channel.py apply-all --plan` по artifact
+  merge-train-plan: для каждого proposal заново сверяет live head, пропускает
+  открытый policy-PR на тот же канал, иначе ветка от `origin/main`, `channel_gen
+  add --write` + offline strict gate, commit/push, PR, `channel_gen self --pr N
+  --write` (self-канал — последним блоком), снова gate. Уважает
+  `HARNESS_PAUSED` (только явный `false` разрешает запись). Сам не мержит.
+- **`manage / channel-cleanup`** (`.github/workflows/channel-cleanup.yml`,
+  `scripts/channel_cleanup.py`). Триггеры: cron `43 3 * * *` (ежедневно) и
+  `workflow_dispatch` (`dry_run` default `true`). Владелец: харнес сам
+  выключает мёртвые каналы. Поток: pause gate `HARNESS_PAUSED` (true → no-op,
+  неизвестен → fail-closed), `channel_gen cleanup` dry-run (enabled-каналы на
+  merged/closed PR; backlog-маркер/disabled-записи не трогаются, 404 по
+  репозиторию = `E-STALE-REPO`, ошибка API не превращается в «мёртвый» канал),
+  нет целей → no-op (пустой PR не создаётся), открытый cleanup-PR с тем же
+  набором → no-op; иначе ветка `auto/channel-cleanup` от свежего
+  `origin/main`, `cleanup --write` (манифест + guard exact-set), offline strict
+  gate, PR с audit-таблицей и machine-маркером, `channel_gen self --pr N
+  --write` (ровно два policy-файла, head_ref = ветка PR). Не мержит.
+
+Оба policy-PR-контура (auto-channel и channel-cleanup) меняют только
+`manual-dev-channels.yml` + `tests/test_manual_dev_merge.py` и проходят
+штатный гейт; ручное редактирование policy-файла — не штатный путь.
+
+## Decision-слой и выбор потока ревью
+
+Служебные скрипты, на которые опираются merge-контуры:
+
+- `scripts/fah_config.py` — identity-карта репозиториев: `REPO_ANCHOR`
+  (`owner`/`repos`) и `REPO_MAP_SHA256`-пин для `fah.config.yml`; любой
+  потребитель имён идёт через `canonical_repo()` (дрейф = fail-closed
+  `RepoConfigError`). `config_sync.py` сверяет тот же shared-блок в остальных
+  репо.
+- `scripts/decision_model.py` — клиент decision-слоя Snap (NVIDIA Nemotron
+  через OpenAI-совместимый chat-completions): модель отвечает только на
+  объявленные вопросы (`noul`/`choice`/`score`) вероятностями, не свободным
+  текстом; конфиг — `fah.config.yml` (`models.snap`), env-override
+  `HARNESS_DECISION_BASE_URL`/`_MODEL`/`_TIMEOUT` (старые `SUBQ_*` —
+  deprecated-fallback с warning), значение ключа никогда не логируется.
+  Ретраи только 429/5xx в пределах timeout; `finish_reason=length` — явная
+  ошибка. Пороги и действия остаются за кодом; недоступность модели →
+  детерминированный fallback вызывающего.
+- `scripts/snap_priority.py` — ранжирование готовых каналов merge-train:
+  `rank_ready()` возвращает только перестановку `candidate_ids` либо `None`
+  (Snap выключен/недоступен/не прошёл пороги → merge-train сохраняет порядок
+  `channel_id`). Отправляет только policy-метаданные канала (без SHA/title/
+  body/токенов), kill-switch `HARNESS_SNAP_DECISIONS=0`, таймаут
+  `SNAP_PRIORITY_TIMEOUT` (default 15с).
+- `scripts/review_stream_dispatch.py` — выбор свободного потока ревью для
+  `repository_dispatch meta-review`: NVIDIA-потоки 1–4 и 6 (Nemotron 3.5
+  Super) и поток 5 (резерв FreeLLMAPI), источник правды —
+  `fah-verify: scripts/review_streams.py` (`review.streams` в
+  `fah.config.yml`). Занятость считается по фактическим lease check-run
+  `meta-review-stream-lease` на закреплённом anchor-коммите `fah-verify`
+  (не по count-аппроксимации); канон — lowest-numbered free stream.
+  Исчерпание всех потоков не маскируется: dispatch уходит без stream-полей, и
+  ревьюер даёт явную fail-closed capacity-ошибку. Ошибка API → `None`
+  (dispatch без stream, поток выберет ревьюер); мусорный payload —
+  `ReviewStreamPayloadError` (fail-closed). Используется
+  `kernel_merge.py` и `manual_dev_merge.py`.
+
+## Синхронизация identity-карты: `manage / config-sync`
+
+Workflow `.github/workflows/config-sync.yml` + `scripts/config_sync.py`
+разносит shared-блок `fah.config.yml` (owner/repos/repo_aliases +
+`REPO_MAP_SHA256`-пин и литералы в пин-тесте) из этого репо в остальные.
+Триггеры: push в `main` по `fah.config.yml` и ручной `workflow_dispatch`
+(`dry_run` default `true` — только `check-all` дрейфа). При apply
+(`apply-all`) в каждый изменившийся репо (core, work, verify, shell, console,
+connection, docs; manage — источник) открывается/обновляется PR с ветки
+`config-sync/<source-sha>` обычным гейтом (native CI + meta-review + trusted
+merger по exact SHA). Runtime-доступа к этому репо нет: дрейф ловит
+`check-all` и `canonical_repo()` лоадеров в самих репо (fail-closed).
+Уважает `HARNESS_PAUSED=true` (no-op). Workflow сам не мержит и не
+диспатчит merger.
 
 ## Создание репо под задачу: `manage / repo-new`
 
@@ -647,7 +841,9 @@ workflow; `repositories` задан только там, где scope надо �
 
 - Старые имена `harness-core` / `harness-work` / `harness-console` заменены на
   `fah-core` / `fah-work` / `fah-console` (CV156); в живых конфигах, коде и
-  документах их быть не должно.
+  документах их быть не должно. Исключение — 11 disabled audit-записей в
+  `manual-dev-channels.yml` (`enabled: false`, исторические литералы): они не
+  активны и не переписываются; enabled-записей со старыми именами нет.
 - sandbox/lab удалены 2026-12-09 (манифесты архивные, `enabled: false`).
 - Gemini заменён на одну `NVIDIA_API_KEY` (CV148).
 - Ручной merge не norma: авто-merge контуром AI-review + trusted merger;
@@ -656,8 +852,10 @@ workflow; `repositories` задан только там, где scope надо �
 ## Локальная проверка
 
 ```bash
-python3 -m py_compile scripts/gh.py scripts/apply.py scripts/app_permissions.py scripts/repo_bootstrap.py scripts/spec_merge.py scripts/harness_edit_merge.py scripts/manual_dev_merge.py scripts/harness_config.py scripts/reconcile.py bootstrap/manifest_url.py
+python3 -m py_compile scripts/*.py bootstrap/manifest_url.py
 python3 -m unittest discover -s tests
+python3 scripts/channel_gen.py check --offline --strict
+python3 scripts/harness_config.py harness.yml --owner free-autonomy-harness
 python3 - <<'PY'
 from pathlib import Path
 import yaml
