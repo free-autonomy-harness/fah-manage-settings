@@ -15150,3 +15150,34 @@ channels:
     allowed_paths:
       - manual-dev-channels.yml
       - tests/test_manual_dev_merge.py
+
+  fah-connection-29:
+    # Verified head c6b22d9dad7dd9c69f1ac935242c8a27689e96b6; native test=success
+    # mergeable_state=clean; added 2026-12-27 for free-autonomy-harness/fah-connection#29
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-connection
+    base_ref: main
+    head_ref: fix/conn-ds-bounded-reads
+    pr: 29
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - fah_connection/durable_store.py
+      - tests/test_durable_store.py
+
+  fah-manage-settings-485:
+    # Self-channel for #485 auto/channel/fah-connection-29-c6b22d9dad7d; generated_at 2026-12-27
+    # head/native/mergeable are validated live by the trusted merger; snapshot is not authoritative
+    enabled: true
+    repository: free-autonomy-harness/fah-manage-settings
+    base_ref: main
+    head_ref: auto/channel/fah-connection-29-c6b22d9dad7d
+    pr: 485
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - manual-dev-channels.yml
+      - tests/test_manual_dev_merge.py
