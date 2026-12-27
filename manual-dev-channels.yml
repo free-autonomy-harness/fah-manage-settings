@@ -14319,3 +14319,39 @@ channels:
     allowed_paths:
       - manual-dev-channels.yml
       - tests/test_manual_dev_merge.py
+
+  fah-work-155:
+    # Verified head 5b4d163fef0b8585826e1a2f743085ce983a52f2; native test=success
+    # mergeable_state=clean; added 2026-12-27 for free-autonomy-harness/fah-work#155
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-work
+    base_ref: main
+    head_ref: feat/harness2-assembler-own-version
+    pr: 155
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - scripts/assembler_layer.py
+      - scripts/harness2.py
+      - scripts/run_chain.py
+      - tests/test_assembler_layer.py
+      - tests/test_chain.py
+      - tests/test_harness2.py
+      - tests/test_harness2_candidates.py
+
+  fah-manage-settings-449:
+    # Self-channel for #449 auto/channel/fah-work-155-5b4d163fef0b; generated_at 2026-12-27
+    # head/native/mergeable are validated live by the trusted merger; snapshot is not authoritative
+    enabled: true
+    repository: free-autonomy-harness/fah-manage-settings
+    base_ref: main
+    head_ref: auto/channel/fah-work-155-5b4d163fef0b
+    pr: 449
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - manual-dev-channels.yml
+      - tests/test_manual_dev_merge.py
