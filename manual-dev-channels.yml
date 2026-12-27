@@ -15023,3 +15023,19 @@ channels:
     allowed_paths:
       - manual-dev-channels.yml
       - tests/test_manual_dev_merge.py
+
+  fah-work-154:
+    # Verified head 830a3ff468da02af76d4a2568accc8a38de77f1b; native test=success
+    # mergeable_state=clean; added 2026-12-27 for free-autonomy-harness/fah-work#154
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-work
+    base_ref: main
+    head_ref: fix/work-runchain-meta-redact
+    pr: 154
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - scripts/run_chain.py
+      - tests/test_chain.py
