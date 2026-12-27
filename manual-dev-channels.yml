@@ -15468,3 +15468,19 @@ channels:
     allowed_paths:
       - manual-dev-channels.yml
       - tests/test_manual_dev_merge.py
+
+  core-446:
+    # Verified head a9dd8c13a8fabd216ddb5eec89f788b558c9fe51; native test=success
+    # mergeable_state=blocked; added 2026-12-27 for free-autonomy-harness/fah-core#446
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-core
+    base_ref: main
+    head_ref: fix/core-chronicle-stderr-redact
+    pr: 446
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - scripts/chronicle.py
+      - tests/test_chronicle.py
