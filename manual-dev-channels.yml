@@ -15116,3 +15116,37 @@ channels:
     allowed_paths:
       - manual-dev-channels.yml
       - tests/test_manual_dev_merge.py
+
+  fah-shell-81:
+    # Verified head 2bb76c6742d5f2a59ebaab3162fbbdd8c1175e98; native unit=success,parity=success
+    # mergeable_state=clean; added 2026-12-27 for free-autonomy-harness/fah-shell#81
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-shell
+    base_ref: main
+    head_ref: feat/meta-review-harness2-report
+    pr: 81
+    native_checks: [unit, parity]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - README.md
+      - scripts/ab_report.py
+      - scripts/meta_review_report.py
+      - tests/test_ab_report.py
+      - tests/test_meta_review_report.py
+
+  fah-manage-settings-478:
+    # Self-channel for #478 auto/channel/fah-shell-81-2bb76c6742d5; generated_at 2026-12-27
+    # head/native/mergeable are validated live by the trusted merger; snapshot is not authoritative
+    enabled: true
+    repository: free-autonomy-harness/fah-manage-settings
+    base_ref: main
+    head_ref: auto/channel/fah-shell-81-2bb76c6742d5
+    pr: 478
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - manual-dev-channels.yml
+      - tests/test_manual_dev_merge.py
