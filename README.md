@@ -37,8 +37,8 @@
 | `scripts/channel_gen.py` | аудит/проверка/генерация manual-dev каналов: `scan`/`check`/`add`/`self`/`cleanup` (по умолчанию dry-run, `--write` применяет) |
 | `scripts/merge_train.py` | автономный merge-train: выбирает готовые enabled-каналы и dispatch'ит `manage / manual-dev-merge` по lane (сам не мержит) |
 | `scripts/auto_channel.py` | исполняющая часть `manage / auto-channel`: proposals merge-train → policy-PR (`extract`/`apply`/`apply-all`/`lifecycle`) |
-| `scripts/channel_cleanup.py` | исполняющая часть `manage / channel-cleanup`: disable enabled-каналов на merged/closed PR → policy-PR (`run --dry-run`/`--write`) |
-| `scripts/config_sync.py` | разнос shared-блока `fah.config.yml` (owner/repos/repo_aliases + `REPO_MAP_SHA256`-пин) в остальные репо (`check-all`/`apply-all`) |
+| `scripts/channel_cleanup.py` | исполняющая часть `manage / channel-cleanup`: disable enabled-каналов на merged/closed PR → policy-PR (CLI `run [--dry-run] [--json]`, запись по умолчанию) |
+| `scripts/config_sync.py` | разнос shared-блока `fah.config.yml` (owner/repos/repo_aliases + `REPO_MAP_SHA256`-пин + shared-секции `api_keys`/`model_templates`, `_SHARED_SECTIONS`) в остальные репо (`check-all`/`apply-all`) |
 | `scripts/decision_model.py` | decision-слой Snap (Nemotron): типизированные `noul`/`choice`/`score` через NVIDIA chat-completions |
 | `scripts/snap_priority.py` | Snap-приоритизация готовых каналов merge-train (fallback — детерминированный порядок `channel_id`) |
 | `scripts/review_stream_dispatch.py` | выбор свободного потока ревью для dispatch `meta-review` по lease-ам в `fah-verify` |
@@ -54,7 +54,8 @@
 | `.github/workflows/merge-train.yml` | `manage / merge-train`: `workflow_run` (`manual-dev-merge`, `ci`), `repository_dispatch` (`producer-complete`), cron `*/15 * * * *` и `workflow_dispatch` (`dry_run` default true) |
 | `.github/workflows/auto-channel.yml` | `manage / auto-channel`: `workflow_run` после `merge-train` — lifecycle открытых auto-PR + apply proposals (policy-PR) при `HARNESS_AUTO_CHANNELS=1` |
 | `.github/workflows/channel-cleanup.yml` | `manage / channel-cleanup`: cron `43 3 * * *` + `workflow_dispatch` (`dry_run` default true) — policy-PR на disable мёртвых каналов |
-| `.github/workflows/config-sync.yml` | `manage / config-sync`: push в `main` по `fah.config.yml` + `workflow_dispatch` (`dry_run` default true) — PR в target-репо |
+| `.github/workflows/config-sync.yml` | `manage / config-sync`: push в `main` по `fah.config.yml` + `workflow_dispatch` (`dry_run` default true) — PR в target-репо (ветка `config-sync/<source-sha-12>`) |
+| `.github/workflows/ci.yml` | `ci`: push в `main` + `pull_request` — gitleaks (added lines), unit tests, offline strict gate `channel-policy` для PR с policy-файлами |
 | `docs/agent-guide.md` | компактный справочник агента по этому репозиторию |
 | `tests/` | юнит-тесты без сети |
 
@@ -504,8 +505,8 @@ issue close/delete или label mutation.
 ### Frozen channels
 
 `manual-dev-channels.yml` — не статическая таблица из нескольких записей, а
-живой frozen-манифест: на момент обновления (live main 27.12.2026) в нём
-**905 каналов** (372 `enabled: true`, 533 `enabled: false` audit-записей);
+живой frozen-манифест: на момент обновления (live main 28.12.2026) в нём
+**911 каналов** (378 `enabled: true`, 533 `enabled: false` audit-записей);
 число растёт автоматически по мере волн. Меняется он только
 policy-PR'ами (self-канал `fah-manage-settings-<N>` с `allowed_paths` ровно на
 `manual-dev-channels.yml` + `tests/test_manual_dev_merge.py`), обычные PR его
@@ -522,11 +523,15 @@ policy-PR'ами (self-канал `fah-manage-settings-<N>` с `allowed_paths` �
   guard-тест `tests/test_manual_dev_merge.py` (`--offline --strict` в CI-джобе
   `channel-policy` для PR, меняющих policy-файлы);
 - `enabled: false` — audit-записи merged/closed/superseded каналов; они не
-  удаляются и не переписываются (история). 11 таких исторических записей
-  сохраняют старые литералы channel_id/`repository` (`harness-work-8/9`,
-  `core-238` с `harness-core`, ещё несколько `harness-*`-репо) — это
-  замороженный аудит, а не живые каналы; enabled-записей со старыми именами
-  нет. `manual-dev-channels.yml` — policy-файл: правится только через
+  удаляются и не переписываются (история). Старые имена `harness-*`
+  встречаются только в disabled audit-записях: 11 записей со старым
+  `repository` (`harness-core`/`harness-work`:
+  `core-238/240/241/253/254/255/261` + `harness-work-8/9/10/11`) и 11
+  записей с channel_id `harness-*`
+  (другой набор: `harness-work-8..17` + `harness-console-18/19`; пересечение
+  4 записи), объединение — 18 уникальных disabled-записей. Это замороженный
+  аудит, а не живые каналы; enabled-записей со старыми именами нет.
+  `manual-dev-channels.yml` — policy-файл: правится только через
   policy-PR/автоматику, руками его не редактируют.
 
 Как генерируется/сопровождается (скрипты — `scripts/`):
@@ -550,7 +555,8 @@ policy-PR'ами (self-канал `fah-manage-settings-<N>` с `allowed_paths` �
   PR, `channel_gen self` последним блоком, offline strict gate) и `lifecycle`
   открытых auto-PR (dirty/behind → merge main/пересборка; нежизнеспособный
   канал → закрыть с audit-комментарием);
-- `channel_cleanup.py` — `manage / channel-cleanup`: `run --dry-run`/`--write`,
+- `channel_cleanup.py` — `manage / channel-cleanup`: `run [--dry-run] [--json]`
+  (запись по умолчанию; `--dry-run` — только аудит),
   pause-gate `HARNESS_PAUSED` (только явный `false` разрешает запись), ветка
   `auto/channel-cleanup`, идемпотентность по набору каналов, PR с
   audit-таблицей и machine-маркером; сам не мержит и не диспатчит;
@@ -672,7 +678,8 @@ dispatch'ат доверенный merger по exact SHA, а merge проход�
 - `scripts/fah_config.py` — identity-карта репозиториев: `REPO_ANCHOR`
   (`owner`/`repos`) и `REPO_MAP_SHA256`-пин для `fah.config.yml`; любой
   потребитель имён идёт через `canonical_repo()` (дрейф = fail-closed
-  `RepoConfigError`). `config_sync.py` сверяет тот же shared-блок в остальных
+  `RepoConfigError`). `config_sync.py` сверяет тот же shared-блок (включая
+  shared-секции `api_keys`/`model_templates`, `_SHARED_SECTIONS`) в остальных
   репо.
 - `scripts/decision_model.py` — клиент decision-слоя Snap (NVIDIA Nemotron
   через OpenAI-совместимый chat-completions): модель отвечает только на
@@ -706,13 +713,14 @@ dispatch'ат доверенный merger по exact SHA, а merge проход�
 
 Workflow `.github/workflows/config-sync.yml` + `scripts/config_sync.py`
 разносит shared-блок `fah.config.yml` (owner/repos/repo_aliases +
-`REPO_MAP_SHA256`-пин и литералы в пин-тесте) из этого репо в остальные.
+`REPO_MAP_SHA256`-пин и литералы в пин-тесте, а также shared-секции
+`api_keys` и `model_templates`, `_SHARED_SECTIONS`) из этого репо в остальные.
 Триггеры: push в `main` по `fah.config.yml` и ручной `workflow_dispatch`
 (`dry_run` default `true` — только `check-all` дрейфа). При apply
 (`apply-all`) в каждый изменившийся репо (core, work, verify, shell, console,
 connection, docs; manage — источник) открывается/обновляется PR с ветки
-`config-sync/<source-sha>` обычным гейтом (native CI + meta-review + trusted
-merger по exact SHA). Runtime-доступа к этому репо нет: дрейф ловит
+`config-sync/<source-sha-12>` (12 символов `SOURCE_SHA`) обычным гейтом
+(native CI + meta-review + trusted merger по exact SHA). Runtime-доступа к этому репо нет: дрейф ловит
 `check-all` и `canonical_repo()` лоадеров в самих репо (fail-closed).
 Уважает `HARNESS_PAUSED=true` (no-op). Workflow сам не мержит и не
 диспатчит merger.
@@ -841,9 +849,11 @@ workflow; `repositories` задан только там, где scope надо �
 
 - Старые имена `harness-core` / `harness-work` / `harness-console` заменены на
   `fah-core` / `fah-work` / `fah-console` (CV156); в живых конфигах, коде и
-  документах их быть не должно. Исключение — 11 disabled audit-записей в
-  `manual-dev-channels.yml` (`enabled: false`, исторические литералы): они не
-  активны и не переписываются; enabled-записей со старыми именами нет.
+  документах их быть не должно. Исключение — disabled audit-записи в
+  `manual-dev-channels.yml` (`enabled: false`, исторические литералы): 11 со
+  старым `repository` (`harness-core`/`harness-work`), 11 с channel_id
+  `harness-*` (набор другой), объединение — 18 уникальных; они не активны и
+  не переписываются; enabled-записей со старыми именами нет.
 - sandbox/lab удалены 2026-12-09 (манифесты архивные, `enabled: false`).
 - Gemini заменён на одну `NVIDIA_API_KEY` (CV148).
 - Ручной merge не norma: авто-merge контуром AI-review + trusted merger;

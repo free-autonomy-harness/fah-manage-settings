@@ -29,12 +29,12 @@ GitHub `fah-manage-settings` (декларативная настройка ор
 | `scripts/channel_gen.py` | `scan`/`check`/`add`/`self`/`cleanup` manual-dev каналов (dry-run default, `--write`) |
 | `scripts/merge_train.py` | автономный merge-train: оценка enabled-каналов и dispatch `manual-dev-merge` по lane |
 | `scripts/auto_channel.py` | proposals merge-train → policy-PR (`extract`/`apply`/`apply-all`/`lifecycle`) |
-| `scripts/channel_cleanup.py` | disable мёртвых каналов → policy-PR (`run --dry-run`/`--write`) |
-| `scripts/config_sync.py` | разнос shared-блока `fah.config.yml` в остальные репо (`check-all`/`apply-all`) |
+| `scripts/channel_cleanup.py` | disable мёртвых каналов → policy-PR (CLI `run [--dry-run] [--json]`, запись по умолчанию) |
+| `scripts/config_sync.py` | разнос shared-блока `fah.config.yml` (identity + `api_keys`/`model_templates`, `_SHARED_SECTIONS`) в остальные репо (`check-all`/`apply-all`) |
 | `scripts/decision_model.py` | decision-слой Snap (Nemotron, NVIDIA chat-completions) |
 | `scripts/snap_priority.py` | Snap-приоритизация готовых каналов merge-train (fallback `channel_id`) |
 | `scripts/review_stream_dispatch.py` | выбор свободного потока ревью для `meta-review` по lease-ам `fah-verify` |
-| `manual-dev-channels.yml` | frozen policy manual-dev каналов (live main 27.12.2026: 905 записей — 372 enabled / 533 disabled audit-записей; растёт автоматически) |
+| `manual-dev-channels.yml` | frozen policy manual-dev каналов (live main 28.12.2026: 911 записей — 378 enabled / 533 disabled audit-записей; растёт автоматически) |
 | `scripts/gh.py` | минимальный REST-клиент GitHub (только stdlib) |
 | `.github/workflows/manage.yml` | `manage / settings`: cron `*/30 * * * *` + `workflow_dispatch` с input `command` (default `verify`) |
 | `.github/workflows/app-permissions.yml` | `manage / app-permissions`: cron `17 5 * * *` + ручной |
@@ -46,7 +46,8 @@ GitHub `fah-manage-settings` (декларативная настройка ор
 | `.github/workflows/merge-train.yml` | `manage / merge-train`: `workflow_run` (`manual-dev-merge`, `ci`) + `producer-complete` + cron `*/15 * * * *` |
 | `.github/workflows/auto-channel.yml` | `manage / auto-channel`: `workflow_run` после `merge-train` — lifecycle + apply proposals |
 | `.github/workflows/channel-cleanup.yml` | `manage / channel-cleanup`: cron `43 3 * * *` + `workflow_dispatch` (`dry_run` default true) |
-| `.github/workflows/config-sync.yml` | `manage / config-sync`: push по `fah.config.yml` + `workflow_dispatch` (`dry_run` default true) |
+| `.github/workflows/config-sync.yml` | `manage / config-sync`: push по `fah.config.yml` + `workflow_dispatch` (`dry_run` default true) — PR `config-sync/<source-sha-12>` |
+| `.github/workflows/ci.yml` | `ci`: push в `main` + `pull_request` — gitleaks, unit tests, `channel-policy` offline strict |
 | `tests/` | юнит-тесты без сети |
 
 ## Роли
@@ -156,19 +157,22 @@ python3 scripts/reconcile.py --config harness.yml --owner <owner> \
   merged/closed PR. Ни один сам не мержит: все правки policy идут PR'ом
   через штатный гейт (meta-review + trusted merger по exact SHA).
 - `manage / config-sync` — push по `fah.config.yml` разносит shared-блок
-  identity-карты (owner/repos/repo_aliases + `REPO_MAP_SHA256`) в core, work,
-  verify, shell, console, connection, docs PR'ом `config-sync/<sha>`; сам не
+  identity-карты (owner/repos/repo_aliases + `REPO_MAP_SHA256`) и shared-секции
+  `api_keys`/`model_templates` (`_SHARED_SECTIONS`) в core, work, verify,
+  shell, console, connection, docs PR'ом `config-sync/<source-sha-12>`; сам не
   мержит. `HARNESS_PAUSED=true` → no-op.
 - `channel_gen.py check --offline --strict` — CI-гейт `channel-policy` для PR,
   меняющих `manual-dev-channels.yml` или `tests/test_manual_dev_merge.py`:
   frozen-набор и enabled-множество (= ровно текущая открытая волна) должны
   совпасть; старые литералы (`harness-*`) допустимы только в disabled
-  audit-записях (таких 11 из 533 disabled).
+  audit-записях: 11 со старым `repository` (`harness-core`/`harness-work`),
+  11 с channel_id `harness-*` (набор другой), объединение — 18 уникальных из
+  533 disabled.
 
 `manual-dev-channels.yml` — policy-файл: правится только policy-PR'ами
 (self-канал `fah-manage-settings-<N>`, ровно `manual-dev-channels.yml` +
 `tests/test_manual_dev_merge.py`) и автоматикой; руками его не редактируют.
-Live-состояние на 27.12.2026: 905 записей (372
+Live-состояние на 28.12.2026: 911 записей (378
 `enabled: true`, 533 `enabled: false` audit-записи); все enabled — на
 канонических репо `fah-*` (больше всего self-каналов
 `fah-manage-settings`, затем `fah-work`, `fah-core`, `fah-shell`). Набор
@@ -184,9 +188,11 @@ Live-состояние на 27.12.2026: 905 записей (372
 
 - Старые имена `harness-core` / `harness-work` / `harness-console` заменены на
   `fah-core` / `fah-work` / `fah-console` (CV156); в живых конфигах, коде и
-  документах их быть не должно. Исключение — 11 disabled audit-записей в
-  `manual-dev-channels.yml` (`enabled: false`, исторические литералы,
-  не переписываются); enabled-записей со старыми именами нет.
+  документах их быть не должно. Исключение — disabled audit-записи в
+  `manual-dev-channels.yml` (`enabled: false`, исторические литералы, не
+  переписываются): 11 со старым `repository` (`harness-core`/`harness-work`),
+  11 с channel_id `harness-*` (другой набор), объединение — 18 уникальных;
+  enabled-записей со старыми именами нет.
 - sandbox/lab удалены 2026-12-09 (манифесты архивные, `enabled: false`).
 - Gemini заменён на одну `NVIDIA_API_KEY` (CV148).
 - Ручной merge не norma: авто-merge контуром AI-review + trusted merger.
