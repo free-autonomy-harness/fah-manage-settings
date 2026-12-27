@@ -15308,3 +15308,19 @@ channels:
     allowed_paths:
       - manual-dev-channels.yml
       - tests/test_manual_dev_merge.py
+
+  fah-verify-82:
+    # Verified head b26d52cdb91c1f5497b3f76b843038c205896ac6; native test=success,verify=success
+    # mergeable_state=clean; added 2026-12-27 for free-autonomy-harness/fah-verify#82
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-verify
+    base_ref: main
+    head_ref: fix/verify-bot-secrets-ere
+    pr: 82
+    native_checks: [test, verify]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - scripts/profiles.py
+      - tests/test_profiles.py
