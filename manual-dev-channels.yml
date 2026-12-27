@@ -15370,3 +15370,35 @@ channels:
     allowed_paths:
       - manual-dev-channels.yml
       - tests/test_manual_dev_merge.py
+
+  fah-console-64:
+    # Verified head ac6cdfd99cc094ab5c054a223057513a476cb578; native test=success
+    # mergeable_state=clean; added 2026-12-27 for free-autonomy-harness/fah-console#64
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-console
+    base_ref: main
+    head_ref: fix/console-testuser-repo-allowlist
+    pr: 64
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - src/components/TestUserResults.tsx
+      - src/testUser.test.ts
+      - src/testUser.ts
+
+  fah-manage-settings-488:
+    # Self-channel for #488 auto/channel/fah-console-64-ac6cdfd99cc0; generated_at 2026-12-27
+    # head/native/mergeable are validated live by the trusted merger; snapshot is not authoritative
+    enabled: true
+    repository: free-autonomy-harness/fah-manage-settings
+    base_ref: main
+    head_ref: auto/channel/fah-console-64-ac6cdfd99cc0
+    pr: 488
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - manual-dev-channels.yml
+      - tests/test_manual_dev_merge.py
