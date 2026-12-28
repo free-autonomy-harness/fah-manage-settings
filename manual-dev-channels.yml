@@ -16784,3 +16784,21 @@ channels:
     allowed_paths:
       - manual-dev-channels.yml
       - tests/test_manual_dev_merge.py
+
+  core-460:
+    # Verified head 2eab9db427bf286ec72c730be2af5c4d9f14b66c; native test=success
+    # mergeable_state=blocked; added 2026-12-28 for free-autonomy-harness/fah-core#460
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-core
+    base_ref: main
+    head_ref: feat/unconfirmed-triage-wiring
+    pr: 460
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - .github/workflows/unconfirmed.yml
+      - fah.config.yml
+      - scripts/unconfirmed_wiring.py
+      - tests/test_unconfirmed_wiring.py
