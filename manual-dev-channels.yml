@@ -17348,3 +17348,18 @@ channels:
     allowed_paths:
       - src/dashboard.test.ts
       - src/dashboard.ts
+
+  fah-manage-settings-550:
+    # Self-channel for #550 auto/channel/fah-console-71-fc95dbce7c01; generated_at 2026-12-28
+    # head/native/mergeable are validated live by the trusted merger; snapshot is not authoritative
+    enabled: true
+    repository: free-autonomy-harness/fah-manage-settings
+    base_ref: main
+    head_ref: auto/channel/fah-console-71-fc95dbce7c01
+    pr: 550
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - manual-dev-channels.yml
+      - tests/test_manual_dev_merge.py
