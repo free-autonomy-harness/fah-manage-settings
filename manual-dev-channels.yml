@@ -17082,3 +17082,19 @@ channels:
     allowed_paths:
       - manual-dev-channels.yml
       - tests/test_manual_dev_merge.py
+
+  core-461:
+    # Verified head 70a7c882ff413e058dffa2fc0fc2fba97c9dca21; native test=success
+    # mergeable_state=blocked; added 2026-12-28 for free-autonomy-harness/fah-core#461
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-core
+    base_ref: main
+    head_ref: feat/daily-testuser-scheme
+    pr: 461
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - .github/workflows/daily.yml
+      - tests/test_daily.py
