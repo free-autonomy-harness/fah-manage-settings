@@ -144,8 +144,10 @@ def pr_payload(
     mergeable: bool = True,
     mergeable_state: str = "clean",
     changed_files: int = 1,
+    labels: list[dict] | None = None,
 ) -> dict:
     return {
+        "labels": list(labels or []),
         "number": policy.pr,
         "state": state,
         "draft": draft,
@@ -370,6 +372,7 @@ class MergeTrainTestCase(unittest.TestCase):
                 # незаметно включать scan/API-вызовы в чужих тестах.
                 mt.AUTO_CHANNELS_ENV: "",
                 mt.POLICY_PR_BOOTSTRAP_ENV: "",
+                mdm.PR_UNCONFIRMED_LABEL_ENV: "",
             },
         )
         patcher.start()
@@ -445,6 +448,7 @@ class MergeTrainTestCase(unittest.TestCase):
         merged: bool = False,
         mergeable: bool = True,
         mergeable_state: str = "clean",
+        labels: list[dict] | None = None,
     ) -> None:
         repo = policy.repository
         if file_names is None:
@@ -468,6 +472,7 @@ class MergeTrainTestCase(unittest.TestCase):
                 mergeable=mergeable,
                 mergeable_state=mergeable_state,
                 changed_files=len(entries),
+                labels=labels,
             ),
         )
         runs_by_name: dict[str, list[dict]] = {}
@@ -6038,6 +6043,7 @@ class AutoChannelsTest(MergeTrainTestCase):
         native_runs: dict[str, list[dict]] | None = None,
         file_names: list[str] | None = None,
         meta_review_error: int = 0,
+        labels: list[dict] | None = None,
     ) -> None:
         repo = policy.repository
         names = file_names or ["src/a.py", "src/b.py"]
@@ -6047,7 +6053,9 @@ class AutoChannelsTest(MergeTrainTestCase):
         self.reader.on_get(f"/repos/{repo}/pulls/{policy.pr}/files", entries)
         self.reader.on_get(
             f"/repos/{repo}/pulls/{policy.pr}",
-            pr_payload(policy, sha=sha, changed_files=len(entries)),
+            pr_payload(
+                policy, sha=sha, changed_files=len(entries), labels=labels
+            ),
         )
         runs_by_name: dict[str, list[dict]] = {}
         for name in policy.native_checks:
@@ -6122,6 +6130,25 @@ class AutoChannelsTest(MergeTrainTestCase):
         return existing, target, manifest, guard
 
     # ---------------------------------------------------------------- tests
+    def test_unconfirmed_label_skips_auto_channel_proposal(self) -> None:
+        existing, target, manifest, guard = self.ready_scenario()
+        self.route_target_pull(
+            target,
+            review_runs=[success_run(sha=OTHER_SHA)],
+            labels=[{"name": mdm.DEFAULT_PR_UNCONFIRMED_LABEL}],
+        )
+        code, stdout, _ = self.run_auto(manifest, guard, "--dry-run")
+        self.assertEqual(code, 0)
+        plan = json.loads(stdout)
+        auto = plan["auto_channels"]
+        self.assertEqual(auto["proposed"], [])
+        self.assertTrue(
+            any(
+                mdm.DEFAULT_PR_UNCONFIRMED_LABEL in str(item.get("reason"))
+                for item in auto["skipped"]
+            )
+        )
+
     def test_flag_off_makes_no_scan_calls(self) -> None:
         existing = channel(
             "shell-1", repository=self.REPO, pr=1, head_ref="feat/existing"
@@ -7021,6 +7048,119 @@ class PolicyPrBootstrapTest(MergeTrainTestCase):
 
 
 # -------------------------------------------------------------------- yaml
+class UnconfirmedLabelSkipTest(MergeTrainTestCase):
+    """План 1.2: PR с unconfirmed-лейблом снимается с очереди НЕ терминально."""
+
+    def test_labeled_pr_is_skipped_non_terminal(self) -> None:
+        policy = channel()
+        self.setup_channel(
+            policy, labels=[{"name": mdm.DEFAULT_PR_UNCONFIRMED_LABEL}]
+        )
+        decision = self.evaluate(policy)
+        self.assertFalse(decision.dispatch)
+        self.assertEqual(decision.action, "skip")
+        self.assertFalse(decision.terminal)
+        self.assertIn(mdm.DEFAULT_PR_UNCONFIRMED_LABEL, decision.reason)
+        self.assertIn("отложен", decision.reason)
+
+    def test_unlabeled_pr_still_dispatches(self) -> None:
+        policy = channel()
+        self.setup_channel(policy, labels=[{"name": "harness:task"}])
+        decision = self.evaluate(policy)
+        self.assertTrue(decision.dispatch)
+
+    def test_labeled_pr_blocks_reject_review_fix_dispatch(self) -> None:
+        # Cached reject тоже не диспатчит merger, пока висит лейбл.
+        policy = channel()
+        self.setup_channel(
+            policy,
+            review_runs=[review_run()],
+            labels=[{"name": mdm.DEFAULT_PR_UNCONFIRMED_LABEL}],
+        )
+        decision = self.evaluate(policy)
+        self.assertFalse(decision.dispatch)
+        self.assertFalse(decision.terminal)
+
+    def test_labeled_pr_not_dispatched_via_cli_apply(self) -> None:
+        policy = channel()
+        self.setup_channel(
+            policy, labels=[{"name": mdm.DEFAULT_PR_UNCONFIRMED_LABEL}]
+        )
+        manifest = self.write_manifest(policy)
+        code, stdout, _ = self.run_cli(self.base_argv(manifest) + ["--apply"])
+        self.assertEqual(code, 0)
+        self.assertEqual(self.app.posts, [])
+        plan = json.loads(stdout)
+        self.assertEqual(plan["selected"], [])
+        decision = next(
+            d for d in plan["decisions"] if d["channel_id"] == policy.channel_id
+        )
+        self.assertIn(mdm.DEFAULT_PR_UNCONFIRMED_LABEL, decision["reason"])
+
+    def test_custom_label_from_env_is_respected(self) -> None:
+        policy = channel()
+        self.setup_channel(policy, labels=[{"name": "custom:hold"}])
+        with mock.patch.dict(
+            os.environ, {mdm.PR_UNCONFIRMED_LABEL_ENV: "custom:hold"}
+        ):
+            decision = self.evaluate(policy)
+        self.assertFalse(decision.dispatch)
+        self.assertIn("custom:hold", decision.reason)
+
+    def test_broken_labels_shape_is_fail_closed_non_terminal(self) -> None:
+        policy = channel()
+        self.setup_channel(policy)
+        base_pr = pr_payload(policy, changed_files=1)
+        base_pr["labels"] = "broken"
+        self.reader.on_get(
+            f"/repos/{policy.repository}/pulls/{policy.pr}", base_pr
+        )
+        decision = self.evaluate(policy)
+        self.assertFalse(decision.dispatch)
+        self.assertFalse(decision.terminal)
+        self.assertIn("labels", decision.reason)
+
+    def test_deferred_run_from_history_is_not_a_spent_attempt(self) -> None:
+        policy = channel()
+        self.setup_channel(policy)
+        artifact_url = (
+            f"https://api.github.com/repos/{MANAGE_REPO}/actions/artifacts/940/zip"
+        )
+        self.reader.on_get(
+            f"/repos/{MANAGE_REPO}/actions/runs/940/artifacts",
+            {
+                "artifacts": [
+                    {
+                        "name": mt.RESULT_ARTIFACT,
+                        "expired": False,
+                        "archive_download_url": artifact_url,
+                    }
+                ]
+            },
+        )
+        self.reader.downloads[artifact_url] = artifact_zip(
+            {
+                "expected_head_sha": HEAD_SHA,
+                "merged": False,
+                "deferred": True,
+                "channel_id": policy.channel_id,
+                "pr": policy.pr,
+            }
+        )
+        self.set_runs(
+            [
+                {
+                    "id": 940,
+                    "status": "completed",
+                    "conclusion": "failure",
+                    "event": "workflow_dispatch",
+                }
+            ]
+        )
+        decision = self.evaluate(policy, runs=self._runs_payload())
+        self.assertTrue(decision.dispatch)
+
+
 class WorkflowTest(unittest.TestCase):
     def setUp(self) -> None:
         self.doc = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8")) or {}
@@ -7174,6 +7314,17 @@ class WorkflowTest(unittest.TestCase):
         )
         self.assertIn('dispatch_actor="${APP_SLUG}[bot]"', step["run"])
         self.assertNotIn("${{ github.actor }}", step["run"])
+
+    def test_unconfirmed_label_is_passed_from_repository_variable(self) -> None:
+        steps = {
+            str(step.get("name") or ""): step
+            for step in self.doc["jobs"]["train"]["steps"]
+        }
+        env = steps["Run merge train"]["env"]
+        self.assertEqual(
+            env[mdm.PR_UNCONFIRMED_LABEL_ENV],
+            "${{ vars." + mdm.PR_UNCONFIRMED_LABEL_ENV + " }}",
+        )
 
     def test_lane_concurrency_is_passed_from_repository_variable(self) -> None:        # Лимит полосы -- декларативная переменная репозитория, не константа
         # workflow: пусто -> default 1 в scripts/merge_train.py.

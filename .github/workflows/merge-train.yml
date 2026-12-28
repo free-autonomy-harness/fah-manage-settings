@@ -210,6 +210,10 @@ jobs:
           HARNESS_REVIEW_FIX_DONE_STATES: ${{ vars.HARNESS_REVIEW_FIX_DONE_STATES }}
           HARNESS_REVIEW_FIX_ACTIVE_TTL_MINUTES: ${{ vars.HARNESS_REVIEW_FIX_ACTIVE_TTL_MINUTES }}
           HARNESS_REVIEW_FIX_REBUILD_FRESH_MINUTES: ${{ vars.HARNESS_REVIEW_FIX_REBUILD_FRESH_MINUTES }}
+          # Unconfirmed-лейбл PR (план 1.2): пока лейбл на PR, merge
+          # отложен (не терминально). Имя env и дефолт -- fah.config.yml
+          # (unconfirmed); пусто -> дефолт, мусор -> дефолт + warning.
+          HARNESS_UNCONFIRMED_PR_LABEL: ${{ vars.HARNESS_UNCONFIRMED_PR_LABEL }}
           # Ограниченный self-retry skip-only цикла (см. шапку workflow):
           # бюджет ожидания и пауза между раундами, секунды. Пусто ->
           # default'ы scripts/merge_train.py (900/120); 0 -> выключено.

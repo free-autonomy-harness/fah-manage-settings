@@ -411,6 +411,132 @@ class PauseUnknownError(ManualDevMergeError):
         self.status = status
 
 
+# Лейбл PR, пока merge-failure unconfirmed issue не разобран (план 1.2):
+# merge-кандидат снимается с очереди до снятия лейбла, но PR не закрывается
+# и не reject'ится навсегда. Имя совпадает с дефолтом fah-core
+# (unconfirmed.labels.pr_unconfirmed); переопределяется env
+# HARNESS_UNCONFIRMED_PR_LABEL или секцией unconfirmed fah.config.yml.
+PR_UNCONFIRMED_LABEL_ENV = "HARNESS_UNCONFIRMED_PR_LABEL"
+DEFAULT_PR_UNCONFIRMED_LABEL = "harness:unconfirmed"
+PR_LABEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,99}$")
+CONFIG_PATH = ROOT / "fah.config.yml"
+
+
+class UnconfirmedLabelError(ManualDevMergeError):
+    """PR помечен unconfirmed-лейблом: merge отложен до снятия, не reject.
+
+    ``deferred=True``: это не merge-failure и не content reject -- сигнал в
+    fah-core не отправляется, train не считает прогон потраченной попыткой
+    (после снятия лейбла канал снова оценивается штатно).
+    """
+
+    deferred: bool = True
+
+
+def _unconfirmed_section(config_path: str | Path | None = None) -> dict[str, Any]:
+    path = CONFIG_PATH if config_path is None else Path(config_path)
+    try:
+        doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    except (OSError, yaml.YAMLError) as exc:
+        print(
+            f"manual_dev_merge: WARNING {path}: {exc} -- unconfirmed label "
+            "использует встроенный default",
+            file=sys.stderr,
+        )
+        return {}
+    section = doc.get("unconfirmed") if isinstance(doc, dict) else None
+    return dict(section) if isinstance(section, dict) else {}
+
+
+def pr_unconfirmed_label(
+    env: Mapping[str, str] | None = None,
+    *,
+    config_path: str | Path | None = None,
+    prefix: str = "manual_dev_merge",
+) -> str:
+    """Имя unconfirmed-лейбла PR: env -> секция unconfirmed -> дефолт.
+
+    Стиль merge.retry/review_fix: в fah.config.yml только имя env-переменной
+    и дефолт; пусто/мусор -> встроенный default с warning (fail-safe).
+    """
+    source: Mapping[str, str] = os.environ if env is None else env
+    section = _unconfirmed_section(config_path)
+    raw = source.get(PR_UNCONFIRMED_LABEL_ENV)
+    if raw is None or (isinstance(raw, str) and not raw.strip()):
+        raw = section.get(PR_UNCONFIRMED_LABEL_ENV)
+    if raw is None:
+        return DEFAULT_PR_UNCONFIRMED_LABEL
+    if not isinstance(raw, str):
+        print(
+            f"{prefix}: WARNING {PR_UNCONFIRMED_LABEL_ENV}={raw!r} "
+            f"некорректен (нужна строка-имя label) -- используется default "
+            f"{DEFAULT_PR_UNCONFIRMED_LABEL!r}",
+            file=sys.stderr,
+        )
+        return DEFAULT_PR_UNCONFIRMED_LABEL
+    text = raw.strip()
+    if not text:
+        return DEFAULT_PR_UNCONFIRMED_LABEL
+    if not PR_LABEL_RE.fullmatch(text):
+        print(
+            f"{prefix}: WARNING {PR_UNCONFIRMED_LABEL_ENV}={raw!r} "
+            f"некорректен (нужно имя label {PR_LABEL_RE.pattern}) -- "
+            f"используется default {DEFAULT_PR_UNCONFIRMED_LABEL!r}",
+            file=sys.stderr,
+        )
+        return DEFAULT_PR_UNCONFIRMED_LABEL
+    return text
+
+
+def pr_label_names(pr: Any) -> set[str] | None:
+    """Имена labels PR; None -- поле есть, но не распознано (fail-closed)."""
+    if not isinstance(pr, dict):
+        return None
+    raw = pr.get("labels")
+    if raw is None:
+        return set()
+    if not isinstance(raw, list):
+        return None
+    names: set[str] = set()
+    for item in raw:
+        if isinstance(item, dict):
+            name = item.get("name")
+            if not isinstance(name, str) or not name.strip():
+                return None
+            names.add(name.strip())
+        elif isinstance(item, str) and item.strip():
+            names.add(item.strip())
+        else:
+            return None
+    return names
+
+
+def pr_has_unconfirmed_label(pr: Any, label: str) -> bool | None:
+    """True/False по labels PR; None -- labels не прочитаны (fail-closed)."""
+    names = pr_label_names(pr)
+    if names is None:
+        return None
+    wanted = str(label or "").strip().casefold()
+    if not wanted:
+        return False
+    return any(name.casefold() == wanted for name in names)
+
+
+def require_pr_not_unconfirmed(pr: Any, *, label: str) -> None:
+    """Defense-in-depth гейт merger'а: лейбл есть -> merge отложен (не reject)."""
+    has = pr_has_unconfirmed_label(pr, label)
+    if has is None:
+        raise ManualDevMergeError(
+            "PR labels не распознаны -- merge запрещён (fail-closed)"
+        )
+    if has:
+        raise UnconfirmedLabelError(
+            f"PR помечен {label}: merge отложен до снятия (unconfirmed issue)"
+        )
+
+
 class StaleHeadError(ManualDevMergeError):
     """PR head больше не равен ожидаемому exact SHA.
 
@@ -2719,6 +2845,10 @@ def build_merge_failure_signal(
     """
     if _content_reject(error, result):
         return None
+    if getattr(error, "deferred", False):
+        # Отложенный merge (unconfirmed-лейбл на PR): это не merge-failure,
+        # отдельный unconfirmed issue не нужен -- лейбл уже стоит.
+        return None
     raw_reason = str(result.get("reason") or error or type(error).__name__)
     reason_masked = _truncate_review_text(
         _mask_review_text(raw_reason, list(secrets or [])).strip(),
@@ -3535,6 +3665,9 @@ def merge_manual_dev_pr(
     result["base_sha"] = base_sha
     result["base_ref"] = policy.base_ref
     result["head_ref"] = policy.head_ref
+    # Defense-in-depth: PR с unconfirmed-лейблом не мержится и не получает
+    # meta-review dispatch, пока лейбл не снят (train обычно скипает раньше).
+    require_pr_not_unconfirmed(pr, label=pr_unconfirmed_label())
 
     paused, pause_source = pause_state(
         gh, policy, explicit_value=pause_value
@@ -3833,6 +3966,8 @@ def merge_manual_dev_pr(
             f"review-fix прогон стартовал во время review: "
             f"{ledger_recheck['reason']} -- merge отложен (retryable)"
         )
+    # TOCTOU: лейбл мог появиться между первым снимком и PUT merge.
+    require_pr_not_unconfirmed(final_pr, label=pr_unconfirmed_label())
 
     payload = {
         "sha": expected_head_sha,
@@ -4001,6 +4136,8 @@ def main(argv: list[str] | None = None) -> int:
     except ManualDevMergeError as exc:
         result["merged"] = False
         result["reason"] = str(exc)
+        if getattr(exc, "deferred", False):
+            result["deferred"] = True
         # Спека собрана в merge-функции, чей локальный result потерян из-за
         # исключения: переносим её в итоговый artifact.
         if exc.review_fix_spec is not None:

@@ -196,6 +196,8 @@ class Candidate:
     # context) независимо от ``existing``: для PR с дрейфовавшим каналом
     # merge-train решает, можно ли предложить superseded-канал с суффиксом.
     gate_verdict: str = ""
+    # Имена labels PR (для гейтов вроде unconfirmed-лейбла); as_json прежний.
+    labels: tuple[str, ...] = ()
 
     def as_json(self) -> dict[str, Any]:
         return {
@@ -1901,6 +1903,16 @@ class ChannelGen:
         state = str(pr.get("state") or "")
         issue = pr.get("issue")
         has_issue = issue not in (None, "")
+        raw_labels = pr.get("labels")
+        labels = (
+            tuple(
+                str(item.get("name")).strip()
+                for item in raw_labels
+                if isinstance(item, dict) and str(item.get("name") or "").strip()
+            )
+            if isinstance(raw_labels, list)
+            else ()
+        )
 
         warnings: list[str] = []
         if mergeable_state == "blocked":
@@ -1977,6 +1989,7 @@ class ChannelGen:
             warnings=tuple(warnings),
             detail=detail,
             gate_verdict=gate_verdict,
+            labels=labels,
         )
 
     def scan(
