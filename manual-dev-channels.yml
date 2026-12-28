@@ -17021,3 +17021,18 @@ channels:
     allowed_paths:
       - manual-dev-channels.yml
       - tests/test_manual_dev_merge.py
+
+  fah-docs-60:
+    # Verified head 2e37842fb2b87d2510858183e3344d7a3856b54e; native docs=success
+    # mergeable_state=clean; added 2026-12-28 for free-autonomy-harness/fah-docs#60
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-docs
+    base_ref: main
+    head_ref: fix/docs-cv219-update
+    pr: 60
+    native_checks: [docs]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - guides/CAPABILITIES.md
