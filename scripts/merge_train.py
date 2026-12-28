@@ -128,6 +128,17 @@ approve на exact head, запись отсутствует в live main и о�
 лимит ``AUTO_REVIEW_DISPATCH_LIMIT`` за цикл) — оператор для этого не
 нужен; proposal канала появится следующим циклом при approve.
 
+Superseded-канал (дрейф ``allowed_paths`` существующего канала): если у PR
+уже есть enabled-канал в манифесте, но его ``allowed_paths`` не совпадает с
+live file-set PR (Files API), merger с exact-match ``check_path_policy``
+никогда не сматчит старую запись.  Политика допускает вторую запись того же
+PR с ДРУГИМ набором путей (W-DUP, ``channel_gen._duplicate_finding``); train
+при тех же merge-гейтах (open/non-draft/base main/mergeable/native success,
+meta-review approve на exact head) предлагает новый канал с суффикс-id
+``<slug>-<pr>b`` (прецедент ``fah-core-366b``) и точными live-путями; старая
+запись остаётся как audit (I6).  Proposal блокируется, если live-набор уже
+покрыт каким-либо каналом в live main или открытой policy-PR.
+
 Bootstrap policy-PR (``HARNESS_POLICY_PR_BOOTSTRAP=1``, default off):
 auto-channel открывает policy-PR, но self-канал живёт только в ветке, а
 main-манифест его не содержит -- обычная оценка каналов не строит для него
@@ -205,7 +216,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Sequence
 
 import yaml
 
@@ -4268,6 +4279,14 @@ class AutoChannelProposal:
         }
 
 
+def _policy_path_set(raw: Mapping[str, Any]) -> frozenset[str] | None:
+    """Валидный непустой allowed_paths записи policy (иначе None)."""
+    paths = raw.get("allowed_paths")
+    if isinstance(paths, list) and paths and all(isinstance(p, str) for p in paths):
+        return frozenset(paths)
+    return None
+
+
 def _policy_coverage(
     channels: Mapping[str, Any],
     *,
@@ -4276,17 +4295,38 @@ def _policy_coverage(
     head_ref: str,
     channel_id: str,
     where: str,
+    allowed_paths: Sequence[str] | None = None,
 ) -> str:
-    """Причина, почему запись для PR уже существует (или "")."""
+    """Причина, почему запись для PR уже существует (или "").
+
+    ``allowed_paths`` (live file-set кандидата) включает семантику
+    superseded-каналов (``_duplicate_finding``/W-DUP): запись того же PR с
+    ДРУГИМ валидным набором путей не блокирует новый канал с суффиксом id
+    (merger сравнивает file-set точно, сматчится максимум одна запись).
+    Запись с тем же набором, null/битым allowed_paths или чужой head_ref
+    по-прежнему блокирует (иначе E-DUP-PR/HEAD или дубль dispatch'а).
+    """
     if channel_id in channels:
         return f"канал {channel_id} уже есть в {where}"
+    live = frozenset(allowed_paths) if allowed_paths is not None else None
     for other, raw in sorted(channels.items()):
         if not isinstance(raw, dict):
             continue
-        if raw.get("repository") == repository and raw.get("pr") == pr:
+        same_pr = raw.get("repository") == repository and raw.get("pr") == pr
+        same_head = (
+            raw.get("repository") == repository and raw.get("head_ref") == head_ref
+        )
+        if not (same_pr or same_head):
+            continue
+        if live is not None and same_pr:
+            recorded = _policy_path_set(raw)
+            if recorded is not None and recorded != live:
+                # drifted-запись того же PR: новый канал с live-набором и
+                # отличным id допустим (W-DUP), старую не переписываем.
+                continue
+        if same_pr:
             return f"канал {other} уже покрывает {repository}#{pr} в {where}"
-        if raw.get("repository") == repository and raw.get("head_ref") == head_ref:
-            return f"head_ref {head_ref!r} уже занят каналом {other} в {where}"
+        return f"head_ref {head_ref!r} уже занят каналом {other} в {where}"
     return ""
 
 
@@ -4362,7 +4402,13 @@ class PolicyDraftIndex:
         return docs
 
     def blocking_reason(
-        self, *, repository: str, pr: int, head_ref: str, channel_id: str
+        self,
+        *,
+        repository: str,
+        pr: int,
+        head_ref: str,
+        channel_id: str,
+        allowed_paths: Sequence[str] | None = None,
     ) -> str:
         reason = _policy_coverage(
             self.main_channels(),
@@ -4371,6 +4417,7 @@ class PolicyDraftIndex:
             head_ref=head_ref,
             channel_id=channel_id,
             where=f"policy {DEFAULT_BRANCH}",
+            allowed_paths=allowed_paths,
         )
         if reason:
             return reason
@@ -4382,10 +4429,18 @@ class PolicyDraftIndex:
                 head_ref=head_ref,
                 channel_id=channel_id,
                 where=f"открытой policy-PR #{number}",
+                allowed_paths=allowed_paths,
             )
             if reason:
                 return reason
         return ""
+
+    def taken_channel_ids(self) -> set[str]:
+        """Все занятые channel_id: live main + открытые policy-PR."""
+        ids = set(self.main_channels())
+        for doc in self.open_policy_channels().values():
+            ids.update(doc)
+        return ids
 
 
 def offline_channel_gate(manifest_text: str, guard_text: str) -> list[str]:
@@ -4411,20 +4466,41 @@ def offline_channel_gate(manifest_text: str, guard_text: str) -> list[str]:
         ]
 
 
-def _proposal_body(candidate: cg.Candidate, review: ReviewState) -> str:
+def _proposal_body(
+    candidate: cg.Candidate,
+    review: ReviewState,
+    *,
+    superseded_of: str = "",
+) -> str:
     native = ", ".join(
         f"{name}={candidate.native.get(name, 'missing')}"
         for name in candidate.native_checks
     )
-    return "\n".join(
+    lines = [
+        f"Авто-канал (T133(2)): policy-запись для {candidate.repo}#{candidate.pr}.",
+        "",
+        f"- канал: `{candidate.channel_id}`",
+        f"- exact head: `{candidate.head_sha}`",
+        f"- native checks: {native}",
+        f"- независимый meta-review: `approve` на exact head (check id={review.run_id})",
+        f"- allowed_paths: {len(candidate.allowed_paths)} файл(ов) из Files API",
+    ]
+    if superseded_of:
+        lines.extend(
+            [
+                "",
+                f"Superseded-канал: у {candidate.repo}#{candidate.pr} уже есть "
+                f"enabled-канал `{superseded_of}` с другим `allowed_paths` "
+                "(дрейф file-set PR). Старая запись остаётся как audit (I6), "
+                "merger сравнивает file-set точно (`check_path_policy`), "
+                f"поэтому новый канал `{candidate.channel_id}` получает "
+                "суффикс-id и точные live-пути. Дубликат repo+PR/head_ref с "
+                "разными наборами путей -- advisory W-DUP "
+                "(`channel_gen._duplicate_finding`), не E-DUP.",
+            ]
+        )
+    lines.extend(
         [
-            f"Авто-канал (T133(2)): policy-запись для {candidate.repo}#{candidate.pr}.",
-            "",
-            f"- канал: `{candidate.channel_id}`",
-            f"- exact head: `{candidate.head_sha}`",
-            f"- native checks: {native}",
-            f"- независимый meta-review: `approve` на exact head (check id={review.run_id})",
-            f"- allowed_paths: {len(candidate.allowed_paths)} файл(ов) из Files API",
             "",
             "Запись и guard-множества сгенерированы `channel_gen add`; self-канал "
             "этого policy-PR добавляется `channel_gen self` после создания PR.",
@@ -4436,6 +4512,7 @@ def _proposal_body(candidate: cg.Candidate, review: ReviewState) -> str:
             "`.github/workflows/auto-channel.yml`.",
         ]
     )
+    return "\n".join(lines)
 
 
 def plan_auto_channels(
@@ -4502,9 +4579,35 @@ def plan_auto_channels(
             # ответить 403/404. Это не повод валить train -- пропускаем.
             skip(repository, 0, "", f"scan: {exc}")
             continue
+        lenient_now = generator.manifest.lenient_channels()
         for candidate in candidates:
-            if candidate.verdict != "candidate":
-                # existing/duplicate-head/stacked/draft/missing-native/
+            superseded_of = ""
+            if candidate.verdict == "existing":
+                # Superseded-путь: enabled-канал того же PR дрейфовал по
+                # allowed_paths (live file-set изменился с момента записи).
+                # Merger сравнивает file-set точно (check_path_policy:
+                # actual != expected -> отказ), поэтому старый канал не
+                # сматчится никогда.  Политика допускает второй канал того
+                # же PR с другим набором путей (W-DUP, _duplicate_finding);
+                # его id -- суффикс (<slug>-<pr>b, прецедент fah-core-366b).
+                # Остальные гейты -- те же, что у обычного кандидата:
+                # open/non-draft/base main/mergeable/native success.
+                superseded_of = cg.superseded_drift_existing(
+                    candidate, lenient_now
+                )
+                if not superseded_of:
+                    continue
+                if candidate.gate_verdict != "candidate":
+                    skip(
+                        candidate.repo,
+                        candidate.pr,
+                        candidate.channel_id,
+                        f"existing channel {superseded_of} drifted, but PR not "
+                        f"merge-ready: gate_verdict={candidate.gate_verdict}",
+                    )
+                    continue
+            elif candidate.verdict != "candidate":
+                # duplicate-head/stacked/draft/missing-native/
                 # not-mergeable/missing-context -- не готов к каналу.
                 continue
             if same_repo(candidate.repo, MANAGE_REPO) and tuple(
@@ -4522,8 +4625,24 @@ def plan_auto_channels(
                     "policy-PR: канал добавляется channel_gen self, не auto add",
                 )
                 continue
+            proposed_id = candidate.channel_id
+            if superseded_of:
+                try:
+                    proposed_id = cg.next_superseded_channel_id(
+                        candidate.repo,
+                        candidate.pr,
+                        set(lenient_now) | drafts.taken_channel_ids(),
+                    )
+                except (GitHubError, MergeTrainError, cg.ChannelGenError) as exc:
+                    skip(
+                        candidate.repo,
+                        candidate.pr,
+                        candidate.channel_id,
+                        f"superseded channel id: {exc}",
+                    )
+                    continue
             probe = mdm.ChannelPolicy(
-                channel_id=candidate.channel_id,
+                channel_id=proposed_id,
                 enabled=False,
                 repository=candidate.repo,
                 base_ref=candidate.base_ref or DEFAULT_BRANCH,
@@ -4544,7 +4663,7 @@ def plan_auto_channels(
                 skip(
                     candidate.repo,
                     candidate.pr,
-                    candidate.channel_id,
+                    proposed_id,
                     f"meta-review недоступен: HTTP {exc.status}",
                 )
                 continue
@@ -4559,7 +4678,7 @@ def plan_auto_channels(
                         {
                             "repository": candidate.repo,
                             "pr": candidate.pr,
-                            "channel_id": candidate.channel_id,
+                            "channel_id": proposed_id,
                             "head_sha": candidate.head_sha,
                             "head_ref": candidate.head_ref,
                         }
@@ -4568,7 +4687,7 @@ def plan_auto_channels(
                     skip(
                         candidate.repo,
                         candidate.pr,
-                        candidate.channel_id,
+                        proposed_id,
                         "meta-review: none (лимит review-dispatch'ей за цикл)",
                     )
                 continue
@@ -4576,7 +4695,7 @@ def plan_auto_channels(
                 skip(
                     candidate.repo,
                     candidate.pr,
-                    candidate.channel_id,
+                    proposed_id,
                     f"meta-review: {review.kind} ({review.reason})",
                 )
                 continue
@@ -4585,27 +4704,33 @@ def plan_auto_channels(
                     repository=candidate.repo,
                     pr=candidate.pr,
                     head_ref=candidate.head_ref,
-                    channel_id=candidate.channel_id,
+                    channel_id=proposed_id,
+                    allowed_paths=candidate.allowed_paths,
                 )
             except (GitHubError, MergeTrainError, cg.ChannelGenError) as exc:
                 blocked = f"policy draft index: {exc} -- proposal отменён (fail-closed)"
             if blocked:
-                skip(candidate.repo, candidate.pr, candidate.channel_id, blocked)
+                skip(candidate.repo, candidate.pr, proposed_id, blocked)
                 continue
             try:
-                outcome = generator.add(repository, [candidate.pr], write=False)
+                outcome = generator.add(
+                    repository,
+                    [candidate.pr],
+                    write=False,
+                    superseded_id=proposed_id if superseded_of else None,
+                )
             except GitHubError as exc:
                 if exc.status not in (403, 404):
                     raise
                 skip(
                     candidate.repo,
                     candidate.pr,
-                    candidate.channel_id,
+                    proposed_id,
                     f"channel_gen add: GitHub HTTP {exc.status}",
                 )
                 continue
             except cg.ChannelGenError as exc:
-                skip(candidate.repo, candidate.pr, candidate.channel_id, f"channel_gen add: {exc}")
+                skip(candidate.repo, candidate.pr, proposed_id, f"channel_gen add: {exc}")
                 continue
             if outcome.refused:
                 detail = next(
@@ -4619,7 +4744,7 @@ def plan_auto_channels(
                 skip(
                     candidate.repo,
                     candidate.pr,
-                    candidate.channel_id,
+                    proposed_id,
                     f"channel_gen add refused: {detail}",
                 )
                 continue
@@ -4627,7 +4752,7 @@ def plan_auto_channels(
                 skip(
                     candidate.repo,
                     candidate.pr,
-                    candidate.channel_id,
+                    proposed_id,
                     "channel_gen add: no changes (канал уже есть)",
                 )
                 continue
@@ -4638,13 +4763,18 @@ def plan_auto_channels(
                 skip(
                     candidate.repo,
                     candidate.pr,
-                    candidate.channel_id,
+                    proposed_id,
                     "offline gate: " + "; ".join(gate_errors[:5]),
                 )
                 continue
+            proposed_candidate = (
+                replace(candidate, channel_id=proposed_id)
+                if proposed_id != candidate.channel_id
+                else candidate
+            )
             plan["proposed"].append(
                 AutoChannelProposal(
-                    channel_id=candidate.channel_id,
+                    channel_id=proposed_id,
                     repository=candidate.repo,
                     pr=candidate.pr,
                     head_ref=candidate.head_ref,
@@ -4655,10 +4785,14 @@ def plan_auto_channels(
                     manifest_text=outcome.manifest_text,
                     guard_text=outcome.guard_text,
                     pr_title=(
-                        f"{AUTO_CHANNEL_MARKER} {candidate.channel_id}: "
+                        f"{AUTO_CHANNEL_MARKER} {proposed_id}: "
                         f"policy для {candidate.repo}#{candidate.pr}"
                     ),
-                    pr_body=_proposal_body(candidate, review),
+                    pr_body=_proposal_body(
+                        proposed_candidate,
+                        review,
+                        superseded_of=superseded_of,
+                    ),
                 ).as_dict()
             )
     plan["reason"] = (

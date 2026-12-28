@@ -429,7 +429,19 @@ def open_policy_pr(
     pr_created = False
     try:
         generator = _generator(read_client, root)
-        outcome = generator.add(repository, [source_pr], write=True)
+        # channel_id из proposal -- авторитетный id: для обычного кандидата
+        # он совпадает с базовым <slug>-<pr>, для superseded (дрейф
+        # allowed_paths у существующего enabled-канала того же PR) несёт
+        # суффикс (<slug>-<pr>b). channel_gen.add без superseded_id отказал
+        # бы по drift, поэтому передаём явный id.
+        superseded_id = (
+            channel_id
+            if cg.is_superseded_channel_id(repository, source_pr, channel_id)
+            else None
+        )
+        outcome = generator.add(
+            repository, [source_pr], write=True, superseded_id=superseded_id
+        )
         if outcome.refused:
             detail = next(
                 (a.detail for a in outcome.actions if a.action == "refused"), ""
@@ -1068,7 +1080,16 @@ def rebuild_auto_pr(
     _git(runner, root, "fetch", "origin", head)
     expected = _git(runner, root, "rev-parse", f"origin/{head}").stdout.strip()
     _git(runner, root, "checkout", "-B", head, "origin/main")
-    outcome = _generator(read_client, root).add(repository, [source_pr], write=True)
+    outcome = _generator(read_client, root).add(
+        repository,
+        [source_pr],
+        write=True,
+        superseded_id=(
+            channel_id
+            if cg.is_superseded_channel_id(repository, source_pr, channel_id)
+            else None
+        ),
+    )
     if outcome.refused:
         detail = next(
             (a.detail for a in outcome.actions if a.action == "refused"), ""

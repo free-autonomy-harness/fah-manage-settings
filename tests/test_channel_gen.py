@@ -1619,6 +1619,217 @@ class AddTest(ChannelGenCase):
         self.assertIn("E-DUP-ID", str(ctx.exception))
         self.assertEqual(manifest_path.read_text(encoding="utf-8"), manifest)
 
+    def test_add_superseded_id_appends_suffixed_channel_for_drifted(self) -> None:
+        # Дрейф allowed_paths у enabled-канала: старая запись остаётся как
+        # audit (I6), новый канал с суффиксом id получает точные live-пути.
+        gh = FakeGH()
+        manifest = manifest_text(
+            channel_yaml(
+                "core-10", pr=10, head_ref="feat/pr-10", paths=["src/a.py"]
+            )
+        )
+        gen, manifest_path, guard_path = self.setup_gen(
+            gh,
+            manifest=manifest,
+            guard=guard_text({"core-10"}, {"core-10"}),
+        )
+        route_pr(
+            gh,
+            CORE,
+            pull(10, head_ref="feat/pr-10"),
+            files=["src/a.py", "src/b.py"],
+        )
+        outcome = gen.add(CORE, [10], write=True, superseded_id="core-10b")
+        self.assertFalse(outcome.refused, outcome.actions)
+        self.assertTrue(outcome.changed)
+        self.assertEqual(
+            [(a.action, a.channel) for a in outcome.actions],
+            [("append", "core-10b")],
+        )
+        final = cg.PolicyManifest(manifest_path)
+        self.assertEqual(final.raw_ids(), ["core-10", "core-10b"])
+        policies = mdm.load_policy(manifest_path)
+        self.assertEqual(policies["core-10"].allowed_paths, ("src/a.py",))
+        self.assertEqual(
+            policies["core-10b"].allowed_paths, ("src/a.py", "src/b.py")
+        )
+        self.assertEqual(policies["core-10b"].head_ref, "feat/pr-10")
+        self.assertEqual(policies["core-10b"].pr, 10)
+        self.assertTrue(policies["core-10b"].enabled)
+        guard_after = cg.GuardTest(guard_path)
+        self.assertEqual(
+            guard_after.literal_ids(cg.ID_GUARD_TEST), {"core-10", "core-10b"}
+        )
+        self.assertEqual(
+            guard_after.literal_ids(cg.ENABLED_GUARD_TEST), {"core-10", "core-10b"}
+        )
+        # Offline strict gate: пара каналов одного PR с разными наборами
+        # путей -- advisory W-DUP (не E-DUP), strict exit 0.
+        check = cg.ChannelGen(
+            None,
+            cg.PolicyManifest(manifest_path),
+            cg.GuardTest(guard_path),
+        ).check(offline=True, strict=True, require_guard=True)
+        codes = [finding.code for finding in check.findings]
+        self.assertIn("W-DUP-PR", codes)
+        self.assertIn("W-DUP-HEAD", codes)
+        self.assertNotIn("E-DUP-PR", codes)
+        self.assertNotIn("E-DUP-HEAD", codes)
+        self.assertEqual(check.exit_code(), 0)
+        # Повторный superseded-add идемпотентен (noop, не отказ).
+        again = gen.add(CORE, [10], write=True, superseded_id="core-10b")
+        self.assertFalse(again.refused, again.actions)
+        self.assertFalse(again.changed)
+        self.assertEqual(again.actions[0].action, "noop")
+
+    def test_add_superseded_id_refuses_when_live_paths_already_covered(self) -> None:
+        gh = FakeGH()
+        manifest = manifest_text(
+            channel_yaml(
+                "core-10", pr=10, head_ref="feat/pr-10", paths=["src/a.py"]
+            ),
+            channel_yaml(
+                "core-10b",
+                pr=10,
+                head_ref="feat/pr-10",
+                paths=["src/a.py", "src/b.py"],
+            ),
+        )
+        gen, manifest_path, _ = self.setup_gen(
+            gh,
+            manifest=manifest,
+            guard=guard_text({"core-10", "core-10b"}, {"core-10", "core-10b"}),
+        )
+        route_pr(
+            gh,
+            CORE,
+            pull(10, head_ref="feat/pr-10"),
+            files=["src/a.py", "src/b.py"],
+        )
+        outcome = gen.add(CORE, [10], superseded_id="core-10c")
+        self.assertTrue(outcome.refused)
+        self.assertIn("already covered", outcome.actions[0].detail)
+        self.assertIn("core-10b", outcome.actions[0].detail)
+        self.assertEqual(manifest_path.read_text(encoding="utf-8"), manifest)
+
+    def test_add_superseded_id_refuses_when_pr_not_merge_ready(self) -> None:
+        gh = FakeGH()
+        manifest = manifest_text(
+            channel_yaml(
+                "core-10", pr=10, head_ref="feat/pr-10", paths=["src/a.py"]
+            )
+        )
+        gen, manifest_path, _ = self.setup_gen(
+            gh,
+            manifest=manifest,
+            guard=guard_text({"core-10"}, {"core-10"}),
+        )
+        route_pr(
+            gh,
+            CORE,
+            pull(10, head_ref="feat/pr-10", draft=True),
+            files=["src/a.py", "src/b.py"],
+        )
+        outcome = gen.add(CORE, [10], superseded_id="core-10b")
+        self.assertTrue(outcome.refused)
+        self.assertIn("verdict=draft", outcome.actions[0].detail)
+        self.assertEqual(manifest_path.read_text(encoding="utf-8"), manifest)
+
+    def test_add_superseded_id_refuses_id_owned_by_other_pr(self) -> None:
+        gh = FakeGH()
+        manifest = manifest_text(
+            channel_yaml(
+                "core-10", pr=10, head_ref="feat/pr-10", paths=["src/a.py"]
+            ),
+            channel_yaml(
+                "core-10b", pr=77, head_ref="feat/other", paths=["src/x.py"]
+            ),
+        )
+        gen, manifest_path, _ = self.setup_gen(
+            gh,
+            manifest=manifest,
+            guard=guard_text({"core-10", "core-10b"}, {"core-10", "core-10b"}),
+        )
+        route_pr(
+            gh,
+            CORE,
+            pull(10, head_ref="feat/pr-10"),
+            files=["src/a.py", "src/b.py"],
+        )
+        outcome = gen.add(CORE, [10], superseded_id="core-10b")
+        self.assertTrue(outcome.refused)
+        self.assertIn("already used by", outcome.actions[0].detail)
+        self.assertIn("#77", outcome.actions[0].detail)
+        self.assertEqual(manifest_path.read_text(encoding="utf-8"), manifest)
+
+    def test_add_superseded_id_refuses_when_no_drift(self) -> None:
+        # Superseded-id с недрейфовавшим PR (live-пути совпали с базовым
+        # каналом): второй канал с тем же набором был бы E-DUP -- отказ,
+        # а не тихое добавление.
+        gh = FakeGH()
+        manifest = manifest_text(
+            channel_yaml(
+                "core-10", pr=10, head_ref="feat/pr-10", paths=["src/a.py"]
+            )
+        )
+        gen, manifest_path, _ = self.setup_gen(
+            gh,
+            manifest=manifest,
+            guard=guard_text({"core-10"}, {"core-10"}),
+        )
+        route_pr(
+            gh,
+            CORE,
+            pull(10, head_ref="feat/pr-10"),
+            files=["src/a.py"],
+        )
+        outcome = gen.add(CORE, [10], superseded_id="core-10b")
+        self.assertTrue(outcome.refused)
+        self.assertIn("no allowed_paths drift", outcome.actions[0].detail)
+        self.assertIn("core-10", outcome.actions[0].detail)
+        self.assertEqual(manifest_path.read_text(encoding="utf-8"), manifest)
+
+        # PR с другим head_ref, чем у записи (переименование ветки): это не
+        # дрейф путей, прежний контракт отказа сохраняется.
+        gh2 = FakeGH()
+        manifest2 = manifest_text(
+            channel_yaml(
+                "core-10", pr=10, head_ref="feat/old-name", paths=["src/a.py"]
+            )
+        )
+        gen2, manifest_path2, _ = self.setup_gen(
+            gh2,
+            manifest=manifest2,
+            guard=guard_text({"core-10"}, {"core-10"}),
+        )
+        route_pr(
+            gh2,
+            CORE,
+            pull(10, head_ref="feat/new-name"),
+            files=["src/a.py", "src/b.py"],
+        )
+        outcome2 = gen2.add(CORE, [10], superseded_id="core-10b")
+        self.assertTrue(outcome2.refused)
+        self.assertIn("no allowed_paths drift", outcome2.actions[0].detail)
+        self.assertEqual(manifest_path2.read_text(encoding="utf-8"), manifest2)
+
+    def test_superseded_id_helpers(self) -> None:
+        self.assertIn("b", cg.SUPERSEDED_SUFFIXES)
+        self.assertEqual(
+            cg.next_superseded_channel_id(CORE, 309, {"core-309"}), "core-309b"
+        )
+        self.assertEqual(
+            cg.next_superseded_channel_id(
+                CORE, 309, {"core-309", "core-309b"}
+            ),
+            "core-309c",
+        )
+        self.assertTrue(cg.is_superseded_channel_id(CORE, 309, "core-309b"))
+        self.assertTrue(cg.is_superseded_channel_id(CORE, 309, "core-309bc"))
+        self.assertFalse(cg.is_superseded_channel_id(CORE, 309, "core-309"))
+        self.assertFalse(cg.is_superseded_channel_id(CORE, 309, "core-3090"))
+        self.assertFalse(cg.is_superseded_channel_id(CORE, 309, "core-309-b"))
+
     def test_add_channel_id_override_collision_with_other_pr_refuses(self) -> None:
         # --channel-id указывает на существующий канал другого PR с тем же
         # head_ref и путями: без сверки (repository, pr) это был бы ложный noop.

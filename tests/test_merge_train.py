@@ -6431,6 +6431,188 @@ class AutoChannelsTest(MergeTrainTestCase):
             auto["skipped"],
         )
 
+    def drifted_scenario(
+        self,
+        *,
+        gate_fails: bool = False,
+    ) -> tuple[mdm.ChannelPolicy, mdm.ChannelPolicy, str, str]:
+        """Enabled-канал с дрейфом allowed_paths + merge-ready PR (fah-verify#65)."""
+        drifted = channel(
+            "fah-shell-5",
+            repository=self.REPO,
+            pr=5,
+            head_ref="feat/new",
+            native_checks=("unit", "parity"),
+            allowed_paths=("src/old.py", "src/old2.py"),
+        )
+        self.setup_channel(drifted, draft=True)
+        target = channel(
+            "fah-shell-5",
+            repository=self.REPO,
+            pr=5,
+            head_ref="feat/new",
+            native_checks=("unit", "parity"),
+            allowed_paths=("src/a.py", "src/b.py"),
+        )
+        native_runs = (
+            {
+                "unit": [
+                    native_run(name="unit", sha=OTHER_SHA, conclusion="failure")
+                ]
+            }
+            if gate_fails
+            else None
+        )
+        self.route_target_pull(
+            target,
+            review_runs=[success_run(sha=OTHER_SHA)],
+            native_runs=native_runs,
+        )
+        self.route_open_pulls([{"number": 5}])
+        manifest = self.write_manifest(drifted)
+        guard = self.write_guard({"fah-shell-5"}, {"fah-shell-5"})
+        self.route_policy_main(drifted)
+        self.route_manage_open_pulls([])
+        return drifted, target, manifest, guard
+
+    def test_drifted_existing_channel_gets_superseded_suffix_proposal(self) -> None:
+        drifted, _target, manifest, guard = self.drifted_scenario()
+        code, stdout, stderr = self.run_auto(manifest, guard, "--apply")
+        self.assertEqual(code, 0, stderr)
+        auto = json.loads(stdout)["auto_channels"]
+        self.assertEqual(len(auto["proposed"]), 1, auto["skipped"])
+        proposal = auto["proposed"][0]
+        self.assertEqual(proposal["channel_id"], "fah-shell-5b")
+        self.assertEqual(proposal["repository"], self.REPO)
+        self.assertEqual(proposal["pr"], 5)
+        self.assertEqual(proposal["head_ref"], "feat/new")
+        self.assertEqual(proposal["head_sha"], OTHER_SHA)
+        self.assertEqual(proposal["allowed_paths"], ["src/a.py", "src/b.py"])
+        self.assertTrue(
+            proposal["pr_title"].startswith("[auto-channel] fah-shell-5b")
+        )
+        self.assertIn("fah-shell-5b: policy", proposal["pr_title"])
+        # В манифесте оба блока: старая запись нетронута (audit, I6),
+        # новая -- суффикс-id с точными live-путями.
+        manifest_text = proposal["manifest_text"]
+        self.assertIn("  fah-shell-5:\n", manifest_text)
+        self.assertIn("  fah-shell-5b:\n", manifest_text)
+        old_block, new_block = manifest_text.split("  fah-shell-5b:\n", 1)
+        self.assertIn("- src/old.py\n", old_block)
+        self.assertIn("- src/old2.py\n", old_block)
+        self.assertNotIn("src/a.py", old_block)
+        self.assertIn("      - src/a.py\n", new_block)
+        self.assertIn("      - src/b.py\n", new_block)
+        self.assertNotIn("src/old.py", new_block)
+        self.assertIn('"fah-shell-5b"', proposal["guard_text"])
+        self.assertIn('"fah-shell-5"', proposal["guard_text"])
+        self.assertIn("fah-shell-5", proposal["pr_body"])
+        # Исходный манифест на диске train не меняет (read-only).
+        self.assertEqual(Path(manifest).read_text(encoding="utf-8").count("fah-shell-5b"), 0)
+        self.assertFalse(json.loads(stdout)["auto_channels"]["skipped"])
+        self.assertEqual(self.app.posts, [])
+
+    def test_drifted_channel_proposal_skips_when_pr_not_merge_ready(self) -> None:
+        _drifted, _target, manifest, guard = self.drifted_scenario(
+            gate_fails=True
+        )
+        code, stdout, _ = self.run_auto(manifest, guard, "--apply")
+        self.assertEqual(code, 0)
+        auto = json.loads(stdout)["auto_channels"]
+        self.assertEqual(auto["proposed"], [])
+        self.assertTrue(
+            any(
+                "drifted" in item["reason"] and "missing-native" in item["reason"]
+                for item in auto["skipped"]
+            ),
+            auto["skipped"],
+        )
+
+    def test_drifted_channel_blocked_when_fresh_channel_already_in_main(self) -> None:
+        drifted, target, manifest, guard = self.drifted_scenario()
+        fresh = channel(
+            "fah-shell-5b",
+            repository=self.REPO,
+            pr=5,
+            head_ref="feat/new",
+            native_checks=("unit", "parity"),
+            allowed_paths=("src/a.py", "src/b.py"),
+        )
+        # live main уже содержит свежий канал с тем же набором путей: proposal
+        # не нужен (повторный create дал бы E-DUP-PR/HEAD).
+        self.route_policy_main(drifted, fresh)
+        code, stdout, _ = self.run_auto(manifest, guard, "--apply")
+        self.assertEqual(code, 0)
+        auto = json.loads(stdout)["auto_channels"]
+        self.assertEqual(auto["proposed"], [])
+        self.assertTrue(
+            any("fah-shell-5b" in item["reason"] for item in auto["skipped"]),
+            auto["skipped"],
+        )
+
+    def test_drifted_channel_blocked_when_fresh_channel_in_open_policy_pr(self) -> None:
+        drifted, target, manifest, guard = self.drifted_scenario()
+        fresh = channel(
+            "fah-shell-5b",
+            repository=self.REPO,
+            pr=5,
+            head_ref="feat/new",
+            native_checks=("unit", "parity"),
+            allowed_paths=("src/a.py", "src/b.py"),
+        )
+        draft_sha = "d" * 40
+        self.route_manage_open_pulls([{"number": 9, "head": {"sha": draft_sha}}])
+        self.route_policy_at(draft_sha, drifted, fresh)
+        code, stdout, _ = self.run_auto(manifest, guard, "--apply")
+        self.assertEqual(code, 0)
+        auto = json.loads(stdout)["auto_channels"]
+        self.assertEqual(auto["proposed"], [])
+        self.assertTrue(
+            any(
+                "policy-PR #9" in item["reason"] for item in auto["skipped"]
+            ),
+            auto["skipped"],
+        )
+
+    def test_drifted_channel_not_proposed_when_local_second_channel_covers_live(self) -> None:
+        drifted, target, _manifest, guard = self.drifted_scenario()
+        fresh = channel(
+            "fah-shell-5b",
+            repository=self.REPO,
+            pr=5,
+            head_ref="feat/new",
+            native_checks=("unit", "parity"),
+            allowed_paths=("src/a.py", "src/b.py"),
+        )
+        manifest = self.write_manifest(drifted, fresh)
+        guard = self.write_guard(
+            {"fah-shell-5", "fah-shell-5b"}, {"fah-shell-5", "fah-shell-5b"}
+        )
+        self.route_policy_main(drifted, fresh)
+        code, stdout, _ = self.run_auto(manifest, guard, "--apply")
+        self.assertEqual(code, 0)
+        auto = json.loads(stdout)["auto_channels"]
+        self.assertEqual(auto["proposed"], [])
+
+    def test_drifted_channel_suffix_skips_already_taken_id(self) -> None:
+        drifted, target, manifest, guard = self.drifted_scenario()
+        # Чужой канал с id-суффиксом b (другой PR) занят в main: новый
+        # получает следующий свободный суффикс c.
+        foreign = channel(
+            "fah-shell-5b",
+            repository=self.REPO,
+            pr=77,
+            head_ref="feat/other",
+            native_checks=("unit", "parity"),
+            allowed_paths=("src/x.py",),
+        )
+        self.route_policy_main(drifted, foreign)
+        code, stdout, stderr = self.run_auto(manifest, guard, "--apply")
+        self.assertEqual(code, 0, stderr)
+        auto = json.loads(stdout)["auto_channels"]
+        self.assertEqual(len(auto["proposed"]), 1, auto["skipped"])
+        self.assertEqual(auto["proposed"][0]["channel_id"], "fah-shell-5c")
+
     def test_offline_gate_failure_skips_proposal(self) -> None:
         _existing, _target, manifest, guard = self.ready_scenario()
         with mock.patch.object(

@@ -487,6 +487,72 @@ class ApplyTest(unittest.TestCase):
         self.assertIn("Self-канал этого policy-PR", edit_body)
         self.assertIn(f"fah-manage-settings-{SELF_PR}", edit_body)
 
+    def test_apply_superseded_suffixed_channel_for_drifted_existing(self) -> None:
+        # Proposal merge-train для PR с дрейфовавшим allowed_paths: channel_id
+        # с суффиксом (fah-shell-5b), в main уже есть дрейфовавший fah-shell-5.
+        # apply добавляет НОВЫЙ канал (старый не переписывается), затем self.
+        drifted = channel_block(
+            "fah-shell-5",
+            repo=SOURCE_REPO,
+            pr=SOURCE_PR,
+            head_ref="feat/new",
+            paths=("src/old.py",),
+        )
+        (self.root / "manual-dev-channels.yml").write_text(
+            manifest_text(
+                channel_block(
+                    "fah-shell-1",
+                    repo=SOURCE_REPO,
+                    pr=1,
+                    head_ref="feat/existing",
+                ),
+                drifted,
+            ),
+            encoding="utf-8",
+        )
+        (self.root / "tests" / "test_manual_dev_merge.py").write_text(
+            guard_fixture(
+                {"fah-shell-1", "fah-shell-5"}, {"fah-shell-1", "fah-shell-5"}
+            ),
+            encoding="utf-8",
+        )
+        self.git("add", ".")
+        self.git("commit", "-q", "-m", "add drifted channel")
+        self.git("push", "-q", "origin", "main")
+        proposal = proposal_dict(
+            channel_id="fah-shell-5b",
+            allowed_paths=["src/a.py", "src/b.py"],
+            pr_title=(
+                "[auto-channel] fah-shell-5b: policy для "
+                "free-autonomy-harness/fah-shell#5"
+            ),
+        )
+        outcome, runner = self.apply(proposal=proposal)
+        self.assertTrue(outcome.startswith("opened"), outcome)
+        manifest = cg.PolicyManifest(self.root / "manual-dev-channels.yml")
+        ids = [block.channel_id for block in manifest.blocks]
+        self.assertIn("fah-shell-5", ids)
+        self.assertIn("fah-shell-5b", ids)
+        self.assertEqual(ids[-1], f"fah-manage-settings-{SELF_PR}")
+        self.assertLess(ids.index("fah-shell-5b"), ids.index(f"fah-manage-settings-{SELF_PR}"))
+        policies = mdm.load_policy(self.root / "manual-dev-channels.yml")
+        self.assertEqual(policies["fah-shell-5"].allowed_paths, ("src/old.py",))
+        self.assertEqual(
+            policies["fah-shell-5b"].allowed_paths, ("src/a.py", "src/b.py")
+        )
+        self.assertEqual(policies["fah-shell-5b"].head_ref, "feat/new")
+        guard = (self.root / "tests" / "test_manual_dev_merge.py").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn('"fah-shell-5b"', guard)
+        self.assertIn(f'"fah-manage-settings-{SELF_PR}"', guard)
+        # Ветка policy-PR запушена и несёт новый блок поверх дрейфовавшего.
+        branch_manifest = self.git(
+            "show", f"origin/{self.branch}:manual-dev-channels.yml"
+        ).stdout
+        self.assertIn("  fah-shell-5b:\n", branch_manifest)
+        self.assertIn("  fah-shell-5:\n", branch_manifest)
+
     def test_live_head_mismatch_skips_without_git_writes(self) -> None:
         self.route_source_pull(head_sha=OTHER_SHA)
         outcome, runner = self.apply()
