@@ -16562,3 +16562,19 @@ channels:
     allowed_paths:
       - manual-dev-channels.yml
       - tests/test_manual_dev_merge.py
+
+  fah-console-69:
+    # Verified head 1bd69f0486a245f62877b3ee0253086a61c45335; native test=success
+    # mergeable_state=clean; added 2026-12-28 for free-autonomy-harness/fah-console#69
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-console
+    base_ref: main
+    head_ref: fix/console-ghdash-timeout
+    pr: 69
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - src/githubDashboard.test.ts
+      - src/githubDashboard.ts
