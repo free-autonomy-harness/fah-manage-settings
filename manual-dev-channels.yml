@@ -16337,3 +16337,36 @@ channels:
     allowed_paths:
       - manual-dev-channels.yml
       - tests/test_manual_dev_merge.py
+
+  fah-verify-87:
+    # Verified head aad2e74299f199c5cda650d5d8f9a965dd6ac6ab; native test=success,verify=success
+    # mergeable_state=clean; added 2026-12-28 for free-autonomy-harness/fah-verify#87
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-verify
+    base_ref: main
+    head_ref: fix/verify-p4-vite-key
+    pr: 87
+    native_checks: [test, verify]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - scripts/node_vite_smoke.cjs
+      - scripts/nvidia_key.py
+      - tests/test_node_vite_smoke.py
+      - tests/test_nvidia_key.py
+
+  fah-manage-settings-520:
+    # Self-channel for #520 auto/channel/fah-verify-87-aad2e74299f1; generated_at 2026-12-28
+    # head/native/mergeable are validated live by the trusted merger; snapshot is not authoritative
+    enabled: true
+    repository: free-autonomy-harness/fah-manage-settings
+    base_ref: main
+    head_ref: auto/channel/fah-verify-87-aad2e74299f1
+    pr: 520
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - manual-dev-channels.yml
+      - tests/test_manual_dev_merge.py
