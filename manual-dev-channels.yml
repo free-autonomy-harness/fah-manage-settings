@@ -16274,3 +16274,35 @@ channels:
     allowed_paths:
       - manual-dev-channels.yml
       - tests/test_manual_dev_merge.py
+
+  fah-verify-84:
+    # Verified head 975e5fbcfe1d2c2fc7d9933f24aa257b73037887; native test=success,verify=success
+    # mergeable_state=clean; added 2026-12-28 for free-autonomy-harness/fah-verify#84
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-verify
+    base_ref: main
+    head_ref: fix/verify-profiles-p3
+    pr: 84
+    native_checks: [test, verify]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - scripts/profiles.py
+      - tests/fixtures/profiles_vocabulary.json
+      - tests/test_profiles.py
+
+  fah-manage-settings-503:
+    # Self-channel for #503 auto/channel/fah-verify-84-975e5fbcfe1d; generated_at 2026-12-28
+    # head/native/mergeable are validated live by the trusted merger; snapshot is not authoritative
+    enabled: true
+    repository: free-autonomy-harness/fah-manage-settings
+    base_ref: main
+    head_ref: auto/channel/fah-verify-84-975e5fbcfe1d
+    pr: 503
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - manual-dev-channels.yml
+      - tests/test_manual_dev_merge.py
