@@ -83,6 +83,14 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           APP_TOKEN: ${{ steps.app.outputs.token }}
           HARNESS_PAUSED: ${{ vars.HARNESS_PAUSED }}
+          # Review-fix ledger-гейт (гонка 26.12): активный прогон на head
+          # source-PR -- lifecycle не пересобирает ветку. Дефолты и имена --
+          # fah.config.yml (review_fix); пусто -> дефолт.
+          HARNESS_REVIEW_FIX_MARKER: ${{ vars.HARNESS_REVIEW_FIX_MARKER }}
+          HARNESS_REVIEW_FIX_ACTIVE_STATES: ${{ vars.HARNESS_REVIEW_FIX_ACTIVE_STATES }}
+          HARNESS_REVIEW_FIX_DONE_STATES: ${{ vars.HARNESS_REVIEW_FIX_DONE_STATES }}
+          HARNESS_REVIEW_FIX_ACTIVE_TTL_MINUTES: ${{ vars.HARNESS_REVIEW_FIX_ACTIVE_TTL_MINUTES }}
+          HARNESS_REVIEW_FIX_REBUILD_FRESH_MINUTES: ${{ vars.HARNESS_REVIEW_FIX_REBUILD_FRESH_MINUTES }}
         run: |
           set -euo pipefail
           python3 scripts/auto_channel.py lifecycle

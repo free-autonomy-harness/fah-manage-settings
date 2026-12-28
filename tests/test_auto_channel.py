@@ -47,6 +47,9 @@ class FakeReadGH:
     def __init__(self) -> None:
         self._routes: list[tuple[str, object]] = []
         self.calls: list[str] = []
+        # Review-fix ledger-комментарии исходных PR: без явного маршрута --
+        # пусто (прогонов review-fix нет, гейт не блокирует).
+        self.issue_comments: list[dict] = []
 
     def route(self, prefix: str, payload: object) -> "FakeReadGH":
         self._routes = [(p, v) for p, v in self._routes if p != prefix]
@@ -55,6 +58,8 @@ class FakeReadGH:
 
     def get(self, path: str):
         self.calls.append(path)
+        if path.endswith("/comments"):
+            return list(self.issue_comments)
         for prefix, payload in self._routes:
             if path.startswith(prefix):
                 return payload(path) if callable(payload) else payload

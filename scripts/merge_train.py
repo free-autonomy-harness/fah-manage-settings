@@ -332,6 +332,36 @@ PRODUCER_DISPATCH_LIMIT_ENV = "HARNESS_PRODUCER_DISPATCH_LIMIT"
 RETRY_BACKOFF_ENV = "HARNESS_RETRY_BACKOFF_SECONDS"
 TRAIN_WAIT_AFTER_DISPATCH_ENV = "HARNESS_TRAIN_WAIT_AFTER_DISPATCH"
 
+# Review-fix ledger-гейт (гонка 26.12): review-fix прогон живёт в fah-work
+# дольше, чем train-тик, и целевой auto-channel PR мог быть пересобран и
+# смержен, пока прогон шёл. Ledger-комментарий ведёт fah-core
+# (scripts/dispatch.py: handle_review_fix, маркер <!-- harness-review-fix v1 -->,
+# состояния dispatching/launched/failed/done). Train читает его read-only и
+# откладывает merge/dispatch, пока прогон на этом head ещё активен: merge на
+# устаревающий head убивает 26-минутный прогон впустую. Все имена/пороги --
+# конфиг (fah.config.yml: review_fix), не константы в коде.
+REVIEW_FIX_MARKER_ENV = "HARNESS_REVIEW_FIX_MARKER"
+REVIEW_FIX_ACTIVE_STATES_ENV = "HARNESS_REVIEW_FIX_ACTIVE_STATES"
+REVIEW_FIX_DONE_STATES_ENV = "HARNESS_REVIEW_FIX_DONE_STATES"
+REVIEW_FIX_ACTIVE_TTL_ENV = "HARNESS_REVIEW_FIX_ACTIVE_TTL_MINUTES"
+REVIEW_FIX_REBUILD_FRESH_ENV = "HARNESS_REVIEW_FIX_REBUILD_FRESH_MINUTES"
+
+DEFAULT_REVIEW_FIX_MARKER = "<!-- harness-review-fix v1 -->"
+DEFAULT_REVIEW_FIX_ACTIVE_STATES = ("dispatching", "launched")
+# done -- легаси-имя завершённого прогона; completed/success -- настоящие.
+DEFAULT_REVIEW_FIX_DONE_STATES = ("completed", "success", "failure", "done")
+# TTL launched-записи: потерянный done не должен запирать merge навсегда.
+DEFAULT_REVIEW_FIX_ACTIVE_TTL_MINUTES = 45.0
+# Окно свежести rebuild-коммита для гейта review-fix-диспатча.
+DEFAULT_REVIEW_FIX_REBUILD_FRESH_MINUTES = 10.0
+# Максимальный cap TTL (минут): конфиг может сдвинуть TTL только вниз/в
+# разумный верх, бесконечное запирание очереди через конфиг запрещён.
+MAX_REVIEW_FIX_ACTIVE_TTL_MINUTES = 24 * 60.0
+MAX_REVIEW_FIX_REBUILD_FRESH_MINUTES = 24 * 60.0
+# Штатный возраст записи с пустым/битым at -- за TTL не считается
+# «потерянным done» и держит fail-closed гейт.
+REVIEW_FIX_MAX_AT_LENGTH = 32
+
 DEFAULT_MAX_MERGER_ATTEMPTS = 2
 DEFAULT_MAX_PRE_REVIEW_RETRIES = 2
 DEFAULT_MAX_MERGE_FAILURE_RETRIES = 1
@@ -3081,6 +3111,252 @@ def _skip(
 _RUN_URL_RE = re.compile(r"/actions/runs/(\d+)")
 
 
+def review_fix_settings(
+    env: Mapping[str, str] | None = None,
+    *,
+    config_path: str | Path | None = None,
+) -> dict[str, Any]:
+    """Гейты review-fix ledger: конфиг (fah.config.yml: review_fix) -> env.
+
+    Стиль ``merge.retry``: в конфиге только имена env-переменных и дефолты;
+    значения задаются repository variables в workflow или остаются дефолтом.
+    Мусорное значение не роняет train -- действует безопасный дефолт
+    (active/done-наборы вычищаются от незнакомых состояний, TTL cap'ится).
+    """
+    source: Mapping[str, str] = os.environ if env is None else env
+    config_path_obj = CONFIG_PATH if config_path is None else Path(config_path)
+    try:
+        doc = yaml.safe_load(config_path_obj.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        doc = {}
+    except (OSError, yaml.YAMLError) as exc:
+        print(
+            f"merge_train: WARNING {config_path_obj}: {exc} -- review_fix "
+            "гейты используют встроенные дефолты",
+            file=sys.stderr,
+        )
+        doc = {}
+    section = doc.get("review_fix") if isinstance(doc, dict) else None
+    config: dict[str, Any] = dict(section) if isinstance(section, dict) else {}
+
+    def _name_setting(name: str, default: str) -> str:
+        raw = _setting_raw(source, config, name)
+        if raw is None:
+            return default
+        text = str(raw).strip()
+        return text or default
+
+    def _states_setting(name: str, default: tuple[str, ...]) -> tuple[str, ...]:
+        raw = _setting_raw(source, config, name)
+        if raw is None:
+            return default
+        items = raw if isinstance(raw, (list, tuple)) else str(raw).split(",")
+        cleaned = tuple(
+            dict.fromkeys(
+                str(item).strip().lower()
+                for item in items
+                if str(item).strip()
+            )
+        )
+        return cleaned or default
+
+    ttl = min(
+        _float_setting(
+            source,
+            config,
+            REVIEW_FIX_ACTIVE_TTL_ENV,
+            DEFAULT_REVIEW_FIX_ACTIVE_TTL_MINUTES,
+        ),
+        MAX_REVIEW_FIX_ACTIVE_TTL_MINUTES,
+    )
+    return {
+        "marker": _name_setting(REVIEW_FIX_MARKER_ENV, DEFAULT_REVIEW_FIX_MARKER),
+        "active_states": _states_setting(
+            REVIEW_FIX_ACTIVE_STATES_ENV, DEFAULT_REVIEW_FIX_ACTIVE_STATES
+        ),
+        "done_states": _states_setting(
+            REVIEW_FIX_DONE_STATES_ENV, DEFAULT_REVIEW_FIX_DONE_STATES
+        ),
+        "active_ttl_minutes": ttl,
+        "rebuild_fresh_minutes": min(
+            _float_setting(
+                source,
+                config,
+                REVIEW_FIX_REBUILD_FRESH_ENV,
+                DEFAULT_REVIEW_FIX_REBUILD_FRESH_MINUTES,
+            ),
+            MAX_REVIEW_FIX_REBUILD_FRESH_MINUTES,
+        ),
+    }
+
+
+def review_fix_ledger_state(
+    gh_read: Any,
+    policy: mdm.ChannelPolicy,
+    head_sha: str,
+    *,
+    settings: Mapping[str, Any] | None = None,
+    now: float | None = None,
+) -> dict[str, Any]:
+    """{active, done, reason} по ledger-комментарию review-fix в PR.
+
+    Единственный GET ``/repos/{repo}/issues/{pr}/comments``: берётся
+    последний комментарий с маркером, из него -- JSON ``{runs: [...]}``
+    (формат fah-core scripts/dispatch.py: review_fix_comment_body).
+    ``active`` -- есть запись текущего head в не-терминальном состоянии
+    (active_states) с неистёкшим TTL; ``done`` -- прогон на этом head
+    завершился (done_states). Ошибка чтения/битый JSON = fail-closed
+    (active=True, merge отложен до чистого чтения), поэтому потерянный
+    done не даёт смержить head под живым прогоном.
+    """
+    cfg = dict(settings) if settings is not None else review_fix_settings()
+    marker = str(cfg.get("marker") or "")
+    active_states = {
+        str(state).strip().lower()
+        for state in (cfg.get("active_states") or ())
+        if str(state).strip()
+    }
+    done_states = {
+        str(state).strip().lower()
+        for state in (cfg.get("done_states") or ())
+        if str(state).strip()
+    }
+    ttl_minutes = float(cfg.get("active_ttl_minutes") or 0.0)
+    result: dict[str, Any] = {
+        "active": False,
+        "done": False,
+        "reason": "",
+    }
+    if not marker or not head_sha or not active_states:
+        return result
+    try:
+        comments = gh_read.get(
+            f"/repos/{policy.repository}/issues/{policy.pr}/comments"
+        )
+    except Exception as exc:  # noqa: BLE001 -- fail-closed на любом сбое чтения
+        result["active"] = True
+        result["reason"] = (
+            f"review-fix ledger не прочитан ({type(exc).__name__}) -- "
+            "merge отложен (fail-closed)"
+        )
+        return result
+    if not isinstance(comments, list):
+        result["active"] = True
+        result["reason"] = (
+            "review-fix ledger: неожиданный ответ API -- merge отложен"
+        )
+        return result
+    ledger_comment = None
+    for comment in reversed(comments):
+        if not isinstance(comment, dict):
+            continue
+        if marker in str(comment.get("body") or ""):
+            ledger_comment = comment
+            break
+    if ledger_comment is None:
+        return result
+    body = str(ledger_comment.get("body") or "")
+    payload_text = body.split(marker, 1)[1]
+    match = re.search(r"```json\s*(.*?)\s*```", payload_text, re.DOTALL)
+    json_text = match.group(1) if match else payload_text
+    start, end = json_text.find("{"), json_text.rfind("}")
+    if start < 0 or end <= start:
+        result["active"] = True
+        result["reason"] = (
+            "review-fix ledger: битый JSON-блок -- merge отложен (fail-closed)"
+        )
+        return result
+    try:
+        data = json.loads(json_text[start : end + 1])
+    except ValueError:
+        result["active"] = True
+        result["reason"] = (
+            "review-fix ledger: битый JSON-блок -- merge отложен (fail-closed)"
+        )
+        return result
+    if not isinstance(data, dict) or not isinstance(data.get("runs"), list):
+        result["active"] = True
+        result["reason"] = (
+            "review-fix ledger: неожиданная структура -- merge отложен (fail-closed)"
+        )
+        return result
+    current = time.time() if now is None else now
+    head_done = False
+    for item in data["runs"]:
+        if not isinstance(item, dict):
+            continue
+        if str(item.get("head_sha") or "") != head_sha:
+            continue
+        state = str(item.get("state") or "").strip().lower()
+        if state in done_states:
+            head_done = True
+            continue
+        if state not in active_states:
+            continue
+        raw_at = str(item.get("at") or "")[:REVIEW_FIX_MAX_AT_LENGTH]
+        age_minutes: float | None = None
+        if raw_at:
+            try:
+                stamp = datetime.fromisoformat(raw_at.replace("Z", "+00:00"))
+                age_minutes = max(0.0, (current - stamp.timestamp()) / 60.0)
+            except ValueError:
+                age_minutes = None
+        if age_minutes is not None and age_minutes > ttl_minutes:
+            # TTL fallback: запись launched старше окна -- прогон считается
+            # завершённым (потерянный done не запирает очередь навсегда).
+            continue
+        result["active"] = True
+        age_note = (
+            f"возраст {age_minutes:.0f}m"
+            if age_minutes is not None
+            else "возраст неизвестен"
+        )
+        result["reason"] = (
+            f"review-fix прогон на этом head активен (state={state or '?'}, "
+            f"{age_note}) -- merge/dispatch отложен до завершения"
+        )
+        return result
+    if head_done:
+        result["done"] = True
+        result["reason"] = (
+            "review-fix прогон на этом head завершён; train повторит действие"
+        )
+    return result
+
+
+def review_fix_commit_is_fresh(
+    gh_read: Any,
+    repository: str,
+    head_sha: str,
+    *,
+    window_minutes: float,
+    now: float | None = None,
+) -> bool | None:
+    """True, если committer date head-коммита моложе окна (минут).
+
+    None -- дата не читается: отсутствие даты не даёт права блокировать
+    dispatch, решение о пропуске принимает вызывающий гейт.
+    """
+    if window_minutes <= 0 or not head_sha:
+        return None
+    try:
+        data = gh_read.get(f"/repos/{repository}/commits/{head_sha}")
+    except Exception:  # noqa: BLE001 -- гейт best-effort, решает workflow
+        return None
+    commit = (data or {}).get("commit") if isinstance(data, dict) else None
+    committer = (commit or {}).get("committer") if isinstance(commit, dict) else None
+    raw = str((committer or {}).get("date") or "").strip()
+    if not raw:
+        return None
+    try:
+        stamp = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    current = time.time() if now is None else now
+    age_minutes = max(0.0, (current - stamp.timestamp()) / 60.0)
+    return age_minutes <= window_minutes
+
+
 def workflow_run_id(run: dict[str, Any]) -> int:
     """Workflow run id из details_url check run'а (0 -- не распознан)."""
     match = _RUN_URL_RE.search(str(run.get("details_url") or ""))
@@ -3350,6 +3626,30 @@ def evaluate_channel(
             retryable_failure and latest is not None and latest.forward_failed
         )
         review_fix_retry = delivery_retry
+        # Review-fix ledger-гейт (reject-ветка): активный прогон на этом SHA
+        # -- повторный dispatch review-fix не отправляется, train отложит
+        # решение до завершения прогона (ledger-состояние читается
+        # fail-closed: ошибка чтения = active).
+        ledger = review_fix_ledger_state(gh_read, policy, head_sha)
+        if ledger["active"]:
+            log_retry_decision(
+                channel_id=policy.channel_id,
+                pr=policy.pr,
+                head_sha=head_sha,
+                stage=STAGE_META_REVIEW,
+                attempt=len(prior),
+                cap=0,
+                retry_class="reject",
+                action="stop",
+            )
+            return _skip(
+                policy,
+                review.reason + "; " + ledger["reason"],
+                head_sha,
+                stage=STAGE_META_REVIEW,
+                attempt=len(prior),
+                retry_class="reject",
+            )
         if (reject_seen and not delivery_retry) or (
             prior and not retryable_failure
         ):
@@ -3560,6 +3860,13 @@ def evaluate_channel(
             f"SHA уже смержен merger run {merged[0].run_id}",
             head_sha,
         )
+    # Review-fix ledger-гейт (merge-путь): активный прогон на текущем head --
+    # merge откладывается (не-терминальный skip, train повторит на следующем
+    # тике). Иначе 26-минутный review-fix прогон умирает на пересборке/
+    # смерженном PR (гонка 26.12). Fail-closed: ошибка чтения = active.
+    ledger = review_fix_ledger_state(gh_read, policy, head_sha)
+    if ledger["active"]:
+        return _skip(policy, ledger["reason"], head_sha)
     retry_note = ""
     if previous:
         latest = max(previous, key=lambda record: record.run_id)

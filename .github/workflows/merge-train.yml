@@ -202,6 +202,14 @@ jobs:
           HARNESS_PRODUCER_DISPATCH_LIMIT: ${{ vars.HARNESS_PRODUCER_DISPATCH_LIMIT }}
           HARNESS_RETRY_BACKOFF_SECONDS: ${{ vars.HARNESS_RETRY_BACKOFF_SECONDS }}
           HARNESS_TRAIN_WAIT_AFTER_DISPATCH: ${{ vars.HARNESS_TRAIN_WAIT_AFTER_DISPATCH }}
+          # Review-fix ledger-гейт (гонка 26.12): пока review-fix прогон на
+          # exact head активен, merge/dispatch откладывается. Дефолты и имена
+          # -- fah.config.yml (review_fix); пусто -> дефолт.
+          HARNESS_REVIEW_FIX_MARKER: ${{ vars.HARNESS_REVIEW_FIX_MARKER }}
+          HARNESS_REVIEW_FIX_ACTIVE_STATES: ${{ vars.HARNESS_REVIEW_FIX_ACTIVE_STATES }}
+          HARNESS_REVIEW_FIX_DONE_STATES: ${{ vars.HARNESS_REVIEW_FIX_DONE_STATES }}
+          HARNESS_REVIEW_FIX_ACTIVE_TTL_MINUTES: ${{ vars.HARNESS_REVIEW_FIX_ACTIVE_TTL_MINUTES }}
+          HARNESS_REVIEW_FIX_REBUILD_FRESH_MINUTES: ${{ vars.HARNESS_REVIEW_FIX_REBUILD_FRESH_MINUTES }}
           # Ограниченный self-retry skip-only цикла (см. шапку workflow):
           # бюджет ожидания и пауза между раундами, секунды. Пусто ->
           # default'ы scripts/merge_train.py (900/120); 0 -> выключено.

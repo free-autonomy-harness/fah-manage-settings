@@ -187,6 +187,9 @@ class FakeGH:
         pr_list: list[dict] | None = None,
         pull_states: dict[int, dict] | None = None,
         core_dispatch_error: BaseException | None = None,
+        issue_comments: list[dict] | None = None,
+        commit_message: str = "",
+        commit_date: str = "2026-01-01T00:00:00Z",
     ) -> None:
         self.policy = policy or TEST_POLICY
         self.head_sha = head_sha
@@ -257,6 +260,11 @@ class FakeGH:
         self.core_dispatches: list[tuple[str, dict]] = []
         # Сбой отправки в fah-core (например 422): проверяет retryable-маркер.
         self.core_dispatch_error = core_dispatch_error
+        # Review-fix launched-guard (гонка 26.12): ledger-комментарии PR и
+        # head-коммит (маркеры/datetime) для TOCTOU- и forward-гейтов.
+        self.issue_comments: list[dict] = list(issue_comments or [])
+        self.commit_message: str = commit_message
+        self.commit_date: str = commit_date
         self.deletes: list[str] = []
         self.patches: list[tuple[str, dict]] = []
         self.labels: list[tuple[str, dict]] = []
@@ -373,6 +381,15 @@ class FakeGH:
             if self.pr_list is not None:
                 return [dict(item) for item in self.pr_list]
             return [self._pr_payload()]
+        if "/issues/" in path and path.endswith("/comments"):
+            # Review-fix ledger-комментарии PR (merge_train TOCTOU-гейт).
+            return list(self.issue_comments)
+        if "/commits/" in path:
+            # Head-коммит (merge_train forward-гейт: lifecycle-маркеры/дата).
+            return {
+                "commit": {"committer": {"date": self.commit_date},
+                           "message": self.commit_message},
+            }
         if "/pulls/" in path and path.split("?", 1)[0].endswith("/commits"):
             return [{"sha": self.head_sha}]
         if "/pulls/" in path:

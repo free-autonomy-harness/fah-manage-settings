@@ -54,6 +54,7 @@ DEFAULT_CORRIDOR = 1
 _ALLOWED_TOP_LEVEL = frozenset(
     {
         "merge",
+        "review_fix",
         "version",
         "providers",
         "models",
