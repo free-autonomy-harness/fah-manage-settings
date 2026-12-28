@@ -17849,3 +17849,34 @@ channels:
     allowed_paths:
       - manual-dev-channels.yml
       - tests/test_manual_dev_merge.py
+
+  fah-work-180:
+    # Verified head d7776ff222752430ac95d5e152fc58f92bc4735a; native test=success
+    # mergeable_state=clean; added 2026-12-28 for free-autonomy-harness/fah-work#180
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-work
+    base_ref: main
+    head_ref: fix/work-audit3-p2p3
+    pr: 180
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - .github/workflows/check-models.yml
+      - scripts/assembler_layer.py
+      - scripts/egress-allowlist.sh
+      - scripts/provider_smoke.py
+      - scripts/publish_smoke.py
+      - scripts/select_lesson_run.py
+      - scripts/smoke_model.py
+      - scripts/structured_memory.py
+      - tests/test_assembler_layer.py
+      - tests/test_check_models_routes.py
+      - tests/test_freellmapi.py
+      - tests/test_provider_smoke.py
+      - tests/test_publish_smoke.py
+      - tests/test_select_lesson_run.py
+      - tests/test_smoke_deep.py
+      - tests/test_structured_memory.py
+      - tests/test_structured_memory_parity.py
