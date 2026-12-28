@@ -16656,3 +16656,21 @@ channels:
     allowed_paths:
       - manual-dev-channels.yml
       - tests/test_manual_dev_merge.py
+
+  fah-work-170:
+    # Verified head cf35e51d57ea770a706b1bb82e09af18a376a35a; native test=success
+    # mergeable_state=clean; added 2026-12-28 for free-autonomy-harness/fah-work#170
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-work
+    base_ref: main
+    head_ref: fix/work-p4-scripts
+    pr: 170
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - .github/workflows/review-fix.yml
+      - scripts/run_agent.sh
+      - tests/test_p4_scripts_hygiene.py
+      - tests/test_review_fix_spec.py
