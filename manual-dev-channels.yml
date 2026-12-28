@@ -17224,3 +17224,18 @@ channels:
       - scripts/bench_manifest.py
       - scripts/module_manifest.py
       - tests/test_readbytes_cap.py
+
+  fah-manage-settings-572:
+    # Self-channel for #572 auto/channel/fah-core-464-a491d1f1999b; generated_at 2026-12-28
+    # head/native/mergeable are validated live by the trusted merger; snapshot is not authoritative
+    enabled: true
+    repository: free-autonomy-harness/fah-manage-settings
+    base_ref: main
+    head_ref: auto/channel/fah-core-464-a491d1f1999b
+    pr: 572
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - manual-dev-channels.yml
+      - tests/test_manual_dev_merge.py
