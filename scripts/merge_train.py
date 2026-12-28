@@ -110,7 +110,10 @@ RETRIES``; failure после review с ``error_class`` infra/retryable --
 ``HARNESS_MAX_MERGE_FAILURE_RETRIES``, owner/content -- 0; native rerun
 только для ``HARNESS_NATIVE_RETRYABLE_CONCLUSIONS`` (cancelled/timed_out/
 startup_failure, ``failure`` не ретраится); producer -- только
-[infra]/timeout/429 и stale pending по TTL. 403/429 выдерживают backoff
+[infra]/timeout/429 и stale pending по TTL, бюджет попыток -- per exact head
+SHA в окне ``HARNESS_PRODUCER_ATTEMPTS_COOLDOWN_MINUTES`` (исчерпание на
+одном head -- non-terminal deferred, не смерть задачи: новый head получает
+свежий бюджет, тот же head пересматривается после cooldown). 403/429 выдерживают backoff
 (Retry-After или экспонента с капом), а не tight-retry. Каждое решение
 пишется строкой (channel, pr, sha, stage, attempt, cap, class, action).
 
@@ -338,6 +341,7 @@ MERGE_FAILURE_RETRIES_ENV = "HARNESS_MAX_MERGE_FAILURE_RETRIES"
 NATIVE_RERUNS_ENV = "HARNESS_MAX_NATIVE_RERUNS"
 NATIVE_RETRYABLE_CONCLUSIONS_ENV = "HARNESS_NATIVE_RETRYABLE_CONCLUSIONS"
 PRODUCER_ATTEMPTS_ENV = "HARNESS_MAX_PRODUCER_ATTEMPTS"
+PRODUCER_ATTEMPTS_COOLDOWN_ENV = "HARNESS_PRODUCER_ATTEMPTS_COOLDOWN_MINUTES"
 PRODUCER_PENDING_TTL_ENV = "HARNESS_PRODUCER_PENDING_TTL_MINUTES"
 PRODUCER_DISPATCH_LIMIT_ENV = "HARNESS_PRODUCER_DISPATCH_LIMIT"
 RETRY_BACKOFF_ENV = "HARNESS_RETRY_BACKOFF_SECONDS"
@@ -383,6 +387,11 @@ DEFAULT_NATIVE_RETRYABLE_CONCLUSIONS = (
     "startup_failure",
 )
 DEFAULT_MAX_PRODUCER_ATTEMPTS = 2
+# Исчерпанный на одном head бюджет producer-попыток -- НЕ терминальная
+# смерть: канал откладывается (deferred, non-terminal) и пересматривается
+# после cooldown или нового head SHA. Минимум 1 минута -- защита от
+# tight-loop на одном head, даже если конфиг пытается выставить 0.
+DEFAULT_PRODUCER_ATTEMPTS_COOLDOWN_MINUTES = 60.0
 DEFAULT_PRODUCER_PENDING_TTL_MINUTES = 30.0
 DEFAULT_PRODUCER_DISPATCH_LIMIT = 1
 DEFAULT_RETRY_BACKOFF_SECONDS = 60.0
@@ -522,6 +531,9 @@ class RetryPolicy:
         DEFAULT_NATIVE_RETRYABLE_CONCLUSIONS
     )
     max_producer_attempts: int = DEFAULT_MAX_PRODUCER_ATTEMPTS
+    producer_attempts_cooldown_minutes: float = (
+        DEFAULT_PRODUCER_ATTEMPTS_COOLDOWN_MINUTES
+    )
     producer_pending_ttl_minutes: float = DEFAULT_PRODUCER_PENDING_TTL_MINUTES
     producer_dispatch_limit: int = DEFAULT_PRODUCER_DISPATCH_LIMIT
     retry_backoff_seconds: float = DEFAULT_RETRY_BACKOFF_SECONDS
@@ -545,6 +557,9 @@ class RetryPolicy:
                 self.native_retryable_conclusions
             ),
             "max_producer_attempts": self.max_producer_attempts,
+            "producer_attempts_cooldown_minutes": (
+                self.producer_attempts_cooldown_minutes
+            ),
             "producer_pending_ttl_minutes": self.producer_pending_ttl_minutes,
             "producer_dispatch_limit": self.producer_dispatch_limit,
             "retry_backoff_seconds": self.retry_backoff_seconds,
@@ -742,6 +757,13 @@ def retry_policy(
             config,
             PRODUCER_ATTEMPTS_ENV,
             DEFAULT_MAX_PRODUCER_ATTEMPTS,
+        ),
+        producer_attempts_cooldown_minutes=_float_setting(
+            source,
+            config,
+            PRODUCER_ATTEMPTS_COOLDOWN_ENV,
+            DEFAULT_PRODUCER_ATTEMPTS_COOLDOWN_MINUTES,
+            minimum=1.0,
         ),
         producer_pending_ttl_minutes=_float_setting(
             source,
@@ -2138,6 +2160,9 @@ class ProducerState:
     # PR-M1: сколько producer-попыток уже было (distinct target_url статусов)
     # и класс последнего сбоя (retryable/owner/unknown).
     attempts: int = 0
+    # Возраст самой свежей producer-попытки на exact head SHA в минутах
+    # (None -- дат нет); вход cooldown-окна бюджета попыток.
+    attempt_age_minutes: float | None = None
     failure_class: str = ""
     # Snap-audit классификации (used/reason/model/class/confidence): только
     # наблюдаемость, решение принимает retry-политика по failure_class.
@@ -2207,6 +2232,73 @@ def producer_status_attempts(
         if target:
             urls.add(target)
     return len(urls) if urls else entries
+
+
+def _status_timestamp(item: dict[str, Any]) -> float | None:
+    """Unix-время commit status'а (updated_at/created_at); None -- нет даты."""
+    raw = str(item.get("updated_at") or item.get("created_at") or "").strip()
+    if not raw:
+        return None
+    try:
+        return datetime.fromisoformat(raw.replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
+
+
+def producer_attempt_window(
+    history: list[dict[str, Any]],
+    contexts: tuple[str, ...],
+    *,
+    cooldown_minutes: float,
+    now: float | None = None,
+) -> tuple[int, float | None]:
+    """Бюджет producer-попыток на exact head SHA: ``(attempts, newest_age)``.
+
+    history -- статусы exact head SHA, поэтому смена head автоматически
+    начинает бюджет заново. Попытка = distinct target_url (как в
+    ``producer_status_attempts``). В окно cooldown'а попадают только
+    попытки не старше ``cooldown_minutes``; статусы без timestamp считаются
+    консервативно (в окне), чтобы отсутствие даты не открывало tight-loop.
+    ``newest_age`` -- возраст самой свежей попытки в минутах (None -- дат
+    нет).
+    """
+    wanted = set(contexts)
+    urls: dict[str, float | None] = {}
+    bare: list[float | None] = []
+    for item in history:
+        if str(item.get("context") or "") not in wanted:
+            continue
+        stamp = _status_timestamp(item)
+        target = str(item.get("target_url") or "").strip()
+        if target:
+            previous = urls.get(target)
+            if previous is None or (stamp is not None and stamp > previous):
+                urls[target] = stamp
+        else:
+            bare.append(stamp)
+    attempts: list[float | None]
+    if urls:
+        attempts = list(urls.values())
+    else:
+        attempts = bare
+    current = time.time() if now is None else now
+    window_seconds = max(0.0, float(cooldown_minutes)) * 60.0
+    in_window = 0
+    newest: float | None = None
+    for stamp in attempts:
+        if stamp is not None and (newest is None or stamp > newest):
+            newest = stamp
+    for stamp in attempts:
+        if stamp is None:
+            in_window += 1
+            continue
+        age = max(0.0, current - stamp)
+        if window_seconds <= 0 or age < window_seconds:
+            in_window += 1
+    newest_age = (
+        max(0.0, (current - newest) / 60.0) if newest is not None else None
+    )
+    return in_window, newest_age
 
 
 _PRODUCER_RETRYABLE_MARKERS = (
@@ -2747,7 +2839,10 @@ def producer_state(
     PR-M1: ``failure_retryable`` ([infra]/timeout/429 по тексту статуса) и
     ``stale_pending`` (active run старше TTL) разрешают ограниченный повтор по
     ``HARNESS_MAX_PRODUCER_ATTEMPTS``; счётчик attempts -- distinct target_url
-    статусов exact SHA, поэтому переживает тики.
+    статусов exact SHA, поэтому переживает тики. Бюджет попыток -- per exact
+    head SHA в окне ``HARNESS_PRODUCER_ATTEMPTS_COOLDOWN_MINUTES``: новый head
+    начинает бюджет заново, а исчерпание на прежнем head перестаёт
+    блокировать dispatch после cooldown (deferred, не терминальная смерть).
     """
     retry = retry or RetryPolicy()
     spec = producer_spec(policy.repository)
@@ -2786,7 +2881,15 @@ def producer_state(
         )
     latest_items = latest_status_items(history)
     statuses = latest_status_contexts_from(history)
-    attempts = producer_status_attempts(history, needed)
+    # Бюджет попыток -- per exact head SHA (history уже этого SHA): в окне
+    # cooldown'а считаются только попытки этого head, поэтому новый head
+    # (push/пересборка ветки) получает свежий бюджет, а исчерпание на
+    # старом head перестаёт блокировать dispatch после cooldown.
+    window_attempts, attempt_age_minutes = producer_attempt_window(
+        history,
+        needed,
+        cooldown_minutes=retry.producer_attempts_cooldown_minutes,
+    )
     states = {context: statuses.get(context, "missing") for context in needed}
     verdict = _status_verdict(states, source, spec=spec, needed=needed)
     if verdict is not None:
@@ -2841,7 +2944,7 @@ def producer_state(
                 ):
                     posted_before = False
                     break
-            if posted_before and attempt_cap_allows_stale_failure(retry, attempts):
+            if posted_before and attempt_cap_allows_stale_failure(retry, window_attempts):
                 kind = "failure_retryable"
                 reason = (
                     f"{reason}; producer failure posted до последнего push "
@@ -2871,7 +2974,8 @@ def producer_state(
             spec=verdict.spec,
             required=verdict.required,
             statuses=verdict.statuses,
-            attempts=attempts,
+            attempts=window_attempts,
+            attempt_age_minutes=attempt_age_minutes,
             failure_class=failure_class,
             snap=snap_audit,
         )
@@ -2931,7 +3035,8 @@ def producer_state(
                     spec=spec,
                     required=needed,
                     statuses=states,
-                    attempts=attempts,
+                    attempts=window_attempts,
+                    attempt_age_minutes=attempt_age_minutes,
                 )
             return ProducerState(
                 kind="pending",
@@ -2942,7 +3047,8 @@ def producer_state(
                 spec=spec,
                 required=needed,
                 statuses=states,
-                attempts=attempts,
+                attempts=window_attempts,
+                attempt_age_minutes=attempt_age_minutes,
             )
         # R2: run producer'а мог стартовать на main и ещё не поставить pending
         # в первом снимке статусов; перед повторным dispatch перечитываем
@@ -2966,7 +3072,11 @@ def producer_state(
                 fresh_states, source + " (recheck)", spec=spec, needed=needed
             )
             if verdict is not None:
-                return replace(verdict, attempts=attempts)
+                return replace(
+                    verdict,
+                    attempts=window_attempts,
+                    attempt_age_minutes=attempt_age_minutes,
+                )
             if all(state == "success" for state in fresh_states.values()):
                 return ProducerState(
                     kind="ready",
@@ -2977,7 +3087,8 @@ def producer_state(
                     spec=spec,
                     required=needed,
                     statuses=fresh_states,
-                    attempts=attempts,
+                    attempts=window_attempts,
+                    attempt_age_minutes=attempt_age_minutes,
                 )
             states = fresh_states
         still_missing = [c for c, state in states.items() if state == "missing"]
@@ -2990,7 +3101,8 @@ def producer_state(
             spec=spec,
             required=needed,
             statuses=states,
-            attempts=attempts,
+            attempts=window_attempts,
+            attempt_age_minutes=attempt_age_minutes,
         )
     return ProducerState(
         kind="ready",
@@ -3809,6 +3921,13 @@ def evaluate_channel(
         cap = retry.max_producer_attempts
         retry_class = producer.failure_class or producer.kind
         if attempt >= cap:
+            # Бюджет попыток per exact head SHA исчерпан: НЕ терминальная
+            # смерть. Канал откладывается (non-terminal skip): новые тики
+            # пересмотрят его, новый head SHA получит свежий бюджет, а на
+            # этом же head dispatch возобновится после cooldown-окна
+            # (HARNESS_PRODUCER_ATTEMPTS_COOLDOWN_MINUTES). Анти-loop для
+            # одного и того же head сохраняется: внутри окна dispatch'а нет.
+            cooldown = retry.producer_attempts_cooldown_minutes
             log_retry_decision(
                 channel_id=policy.channel_id,
                 pr=policy.pr,
@@ -3822,13 +3941,16 @@ def evaluate_channel(
             return _skip(
                 policy,
                 f"producer: {producer.reason}; producer-attempt cap "
-                f"исчерпан ({attempt}/{cap})",
+                f"исчерпан на этом head ({attempt}/{cap}) -- deferred "
+                f"(non-terminal), повтор после cooldown {cooldown:g} мин "
+                "или нового head SHA",
                 head_sha,
                 producer=producer,
                 stage=stage,
                 attempt=attempt,
                 cap=cap,
                 retry_class=retry_class,
+                backoff=retry.backoff_for(attempt + 1),
             )
         log_retry_decision(
             channel_id=policy.channel_id,
