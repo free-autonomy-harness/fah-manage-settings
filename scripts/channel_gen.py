@@ -23,6 +23,12 @@
     §5.2 в конец манифеста + оба guard-множества (§5.4) + точечный
     ``assertFalse`` → ``assertTrue``.  Идемпотентность: идентичный блок —
     no-op; другой head/пути — отказ с diff.  Батч all-or-nothing.
+    Superseded-путь (``superseded_id``, напр. ``<slug>-<pr>b``): если у PR
+    уже есть enabled-канал с ДРУГИМ ``allowed_paths`` (дрейф file-set PR) и
+    PR merge-ready, добавляется НОВЫЙ канал с этим id и точными live-путями;
+    старая запись остаётся (I6).  Пара с попарно различными наборами путей
+    для merger'а не двусмысленна (exact-match ``check_path_policy``) и даёт
+    advisory W-DUP, а не E-DUP (``_duplicate_finding``).
 
 ``self``
     ``self --pr N [--branch B]``: self-канал policy-PR
@@ -72,6 +78,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 from fah_config import canonical_owner, canonical_repo, normalize_repo, same_repo  # noqa: E402
 from gh import GitHub, GitHubError  # noqa: E402
 from manual_dev_merge import (  # noqa: E402
+    CHANNEL_ID_RE as MDM_CHANNEL_ID_RE,
     ChannelPolicy,
     ManualDevMergeError,
     load_policy,
@@ -185,6 +192,10 @@ class Candidate:
     verdict: str
     warnings: tuple[str, ...] = ()
     detail: str = ""
+    # Вердикт по merge-гейтам (open/non-draft/base main/mergeable/native/
+    # context) независимо от ``existing``: для PR с дрейфовавшим каналом
+    # merge-train решает, можно ли предложить superseded-канал с суффиксом.
+    gate_verdict: str = ""
 
     def as_json(self) -> dict[str, Any]:
         return {
@@ -203,6 +214,7 @@ class Candidate:
             "verdict": self.verdict,
             "warnings": list(self.warnings),
             "detail": self.detail,
+            "gate_verdict": self.gate_verdict,
         }
 
 
@@ -729,6 +741,8 @@ def channel_id_for(
 ) -> str:
     """``<slug>-<pr>``; коллизия с чужим id требует явного override."""
     if override:
+        if not _valid_channel_id(override):
+            raise ChannelGenError(f"небезопасный channel id {override!r}")
         return override
     channel_id = f"{channel_slug(repo)}-{pr}"
     occupied = (existing or {}).get(channel_id)
@@ -739,6 +753,135 @@ def channel_id_for(
             "передайте --channel-id"
         )
     return channel_id
+
+
+def _valid_channel_id(channel_id: str) -> bool:
+    return bool(MDM_CHANNEL_ID_RE.fullmatch(channel_id))
+
+
+# Суффиксы superseded-каналов (<slug>-<pr><suffix>): 'b' после базового id,
+# далее по алфавиту; 'a' не используется, чтобы не путать с базовым каналом.
+SUPERSEDED_SUFFIXES = "bcdefghijklmnopqrstuvwxyz"
+
+
+def is_superseded_channel_id(repo: str, pr: int, channel_id: str) -> bool:
+    """``channel_id`` — суффикс-id второго канала этого же PR (``base+буквы``)."""
+    base = f"{channel_slug(repo)}-{pr}"
+    if not channel_id.startswith(base):
+        return False
+    tail = channel_id[len(base) :]
+    return bool(tail) and all(ch in SUPERSEDED_SUFFIXES for ch in tail)
+
+
+def next_superseded_channel_id(
+    repo: str, pr: int, taken: Sequence[str] | set[str]
+) -> str:
+    """Свободный детерминированный id вида ``<slug>-<pr>b`` для того же PR.
+
+    Прецедент ``fah-core-366b``: дрейфовавший enabled-канал остаётся в
+    манифесте как audit-запись (I6), а второй канал получает буквенный
+    суффикс.  ``taken`` -- все занятые id (манифест + live main/открытые
+    policy-PR), чтобы не столкнуться с чужим id.
+    """
+    base = f"{channel_slug(repo)}-{pr}"
+    occupied = set(taken or ())
+    for suffix in SUPERSEDED_SUFFIXES:
+        candidate = f"{base}{suffix}"
+        if not _valid_channel_id(candidate):
+            break
+        if candidate in occupied:
+            continue
+        return candidate
+    raise ChannelGenError(
+        f"нет свободного superseded channel id для {repo}#{pr} "
+        f"(база {base!r}, суффиксы {SUPERSEDED_SUFFIXES!r} заняты/невалидны)"
+    )
+
+
+def _raw_path_set(raw: dict[str, Any]) -> frozenset[str] | None:
+    paths = raw.get("allowed_paths")
+    if isinstance(paths, list) and paths and all(isinstance(p, str) for p in paths):
+        return frozenset(paths)
+    return None
+
+
+def drifted_enabled_channel(
+    candidate: Candidate, lenient: dict[str, dict[str, Any]]
+) -> str:
+    """Id enabled-канала того же PR/head_ref с дрейфом allowed_paths ("").
+
+    Дрейф = валидный записанный набор путей, отличный от live Files API.
+    Запись с ``allowed_paths: null`` или невалидным списком не считается
+    дрейфом: там действует прежний контракт (legacy/null не переписываем).
+    """
+    live = frozenset(candidate.allowed_paths)
+    if not live:
+        return ""
+    for channel_id, raw in sorted(lenient.items()):
+        if not isinstance(raw, dict) or raw.get("repository") != candidate.repo:
+            continue
+        if raw.get("pr") != candidate.pr or raw.get("enabled") is not True:
+            continue
+        if raw.get("head_ref") != candidate.head_ref:
+            continue
+        recorded = _raw_path_set(raw)
+        if recorded is None or recorded == live:
+            continue
+        return channel_id
+    return ""
+
+
+def live_paths_covered_by(
+    candidate: Candidate,
+    lenient: dict[str, dict[str, Any]],
+    *,
+    exclude: str = "",
+) -> str:
+    """Канал (любой enabled/disabled), уже покрывающий live-набор путей PR.
+
+    Проверяются записи того же repository с тем же pr или head_ref: при
+    совпадающем наборе путей (или null/битом allowed_paths) второй канал с
+    тем же набором дал бы E-DUP-PR/HEAD, а не W-DUP (``_duplicate_finding``).
+    """
+    live = frozenset(candidate.allowed_paths)
+    if not live:
+        return ""
+    for channel_id, raw in sorted(lenient.items()):
+        if channel_id == exclude or not isinstance(raw, dict):
+            continue
+        if raw.get("repository") != candidate.repo:
+            continue
+        same_pr = (
+            raw.get("pr") == candidate.pr
+            and not isinstance(raw.get("pr"), bool)
+        )
+        same_head = raw.get("head_ref") == candidate.head_ref
+        if not (same_pr or same_head):
+            continue
+        recorded = _raw_path_set(raw)
+        if recorded is None or recorded == live:
+            return channel_id
+    return ""
+
+
+def superseded_drift_existing(
+    candidate: Candidate, lenient: dict[str, dict[str, Any]]
+) -> str:
+    """Id существующего enabled-канала того же PR с дрейфом allowed_paths.
+
+    Возвращает "" если дрейфа нет: канала на (repo, pr) нет, он disabled,
+    head_ref отличается, наборы путей совпадают/невалидны или live-набор
+    уже покрыт любым каналом того же (repo, pr)/(repo, head_ref) — тогда
+    действует прежний запрет (E-DUP/перезаписи).  Новый superseded-канал
+    допустим только при попарно различных наборах путей (семантика W-DUP
+    из ``_duplicate_finding``): merger сравнивает file-set PR точно.
+    """
+    drifted = drifted_enabled_channel(candidate, lenient)
+    if not drifted:
+        return ""
+    if live_paths_covered_by(candidate, lenient, exclude=drifted):
+        return ""
+    return drifted
 
 
 # -------------------------------------------------------------------- manifest
@@ -1779,6 +1922,33 @@ class ChannelGen:
             for channel in by_head.get((repo, head_ref), [])
             if by_id.get(channel, (repo, -1))[1] != number
         ]
+        # Гейты merge-ready (open/non-draft/base main/mergeable/native/
+        # context) считаются ВСЕГДА: для existing-канала с дрейфом
+        # allowed_paths это gate_verdict для superseded-канала.
+        if base_ref != "main":
+            gate_verdict = "stacked"
+            gate_detail = f"base={base_ref or 'missing'}"
+        elif draft:
+            gate_verdict = "draft"
+            gate_detail = ""
+        elif failures:
+            gate_verdict = "missing-native"
+            gate_detail = ", ".join(failures)
+        elif (
+            mergeable is not True
+            or mergeable_state in BLOCKED_MERGEABLE_STATES
+            or state != "open"
+        ):
+            gate_verdict = "not-mergeable"
+            gate_detail = f"mergeable={mergeable!r} state={mergeable_state}"
+            if state != "open":
+                gate_detail += f" pr_state={state or 'missing'}"
+        elif not has_issue and (not title.strip() or not body.strip()):
+            gate_verdict = "missing-context"
+            gate_detail = "empty PR title/body and no issue"
+        else:
+            gate_verdict = "candidate"
+            gate_detail = ""
         # Приоритет строго по спецификации §3.2.
         if existing is not None:
             verdict = "existing"
@@ -1786,28 +1956,9 @@ class ChannelGen:
         elif other_heads:
             verdict = "duplicate-head"
             detail = ",".join(sorted(other_heads))
-        elif base_ref != "main":
-            verdict = "stacked"
-            detail = f"base={base_ref or 'missing'}"
-        elif draft:
-            verdict = "draft"
-        elif failures:
-            verdict = "missing-native"
-            detail = ", ".join(failures)
-        elif (
-            mergeable is not True
-            or mergeable_state in BLOCKED_MERGEABLE_STATES
-            or state != "open"
-        ):
-            verdict = "not-mergeable"
-            detail = f"mergeable={mergeable!r} state={mergeable_state}"
-            if state != "open":
-                detail += f" pr_state={state or 'missing'}"
-        elif not has_issue and (not title.strip() or not body.strip()):
-            verdict = "missing-context"
-            detail = "empty PR title/body and no issue"
         else:
-            verdict = "candidate"
+            verdict = gate_verdict
+            detail = gate_detail
 
         return Candidate(
             channel_id=channel_id,
@@ -1825,6 +1976,7 @@ class ChannelGen:
             verdict=verdict,
             warnings=tuple(warnings),
             detail=detail,
+            gate_verdict=gate_verdict,
         )
 
     def scan(
@@ -2479,8 +2631,17 @@ class ChannelGen:
         allow_reused_head_ref: bool = False,
         issue: int | None = None,
         issue_repo: str | None = None,
+        superseded_id: str | None = None,
     ) -> MutateOutcome:
-        """§3.3: live-блок канала + оба guard-множества, батч all-or-nothing."""
+        """§3.3: live-блок канала + оба guard-множества, батч all-or-nothing.
+
+        ``superseded_id`` -- явный id нового канала для PR, у которого уже
+        есть enabled-канал с ДРУГИМ ``allowed_paths`` (дрейф file-set).
+        Старая запись не переписывается (I6; merger exact-match), новый
+        канал получает суффикс-id (``<slug>-<pr>b``, прецедент
+        ``fah-core-366b``) и точные live-пути.  Без ``superseded_id``
+        прежний контракт отказа по drift сохраняется.
+        """
         if self.api is None:
             raise ChannelGenError("add требует live GitHub API")
         if not prs:
@@ -2502,34 +2663,141 @@ class ChannelGen:
         refused = False
         fresh_blocks: list[tuple[str, Candidate]] = []
         fresh_ids: set[str] = set()
-        for number in dict.fromkeys(prs):  # повтор --pr N не даёт N блоков
+        superseded_of: dict[str, str] = {}
+        unique_prs = list(dict.fromkeys(prs))
+        explicit_superseded = (
+            superseded_id
+            if superseded_id and len(unique_prs) == 1
+            else None
+        )
+        if explicit_superseded and not _valid_channel_id(explicit_superseded):
+            raise ChannelGenError(
+                f"небезопасный superseded channel id {explicit_superseded!r}"
+            )
+        for number in unique_prs:  # повтор --pr N не даёт N блоков
             pr_data = get_pull(self.api, repo, number)
             candidate = self._classify(
                 repo, pr_data, native_checks, by_pr, by_head, by_id
             )
-            try:
-                channel_id = channel_id_for(
-                    repo, number, existing=by_id, override=self.channel_id_override
+            existing_super = (
+                lenient.get(explicit_superseded) if explicit_superseded else None
+            )
+            if existing_super is not None:
+                # Идемпотентность повторного superseded-add: идентичная
+                # запись -> noop, drift/чужой владелец -> отказ.
+                action, detail, extra = self._add_existing_action(
+                    explicit_superseded, existing_super, candidate
                 )
-            except ChannelGenError as exc:
-                refused = True
                 actions.append(
-                    MutateAction("refused", f"{channel_slug(repo)}-{number}", repo, number, str(exc))
+                    MutateAction(action, explicit_superseded, repo, number, detail)
                 )
+                notes.extend(extra)
+                if action == "refused":
+                    refused = True
                 continue
-            other = by_pr.get((repo, number))
-            if other is not None and other != channel_id:
-                refused = True
-                actions.append(
-                    MutateAction(
-                        "refused",
-                        channel_id,
+            drifted = ""
+            if explicit_superseded:
+                # Superseded-путь (явный id от merge-train proposal или
+                # auto-channel apply): PR с дрейфовавшим enabled-каналом.
+                drifted = drifted_enabled_channel(candidate, lenient)
+            if drifted:
+                try:
+                    channel_id = channel_id_for(
                         repo,
                         number,
-                        f"channel {other!r} already covers {repo}#{number}",
+                        existing=by_id,
+                        override=explicit_superseded,
                     )
+                except ChannelGenError as exc:
+                    refused = True
+                    actions.append(
+                        MutateAction(
+                            "refused", explicit_superseded, repo, number, str(exc)
+                        )
+                    )
+                    continue
+                covered = live_paths_covered_by(candidate, lenient, exclude=drifted)
+                if covered:
+                    refused = True
+                    actions.append(
+                        MutateAction(
+                            "refused",
+                            channel_id,
+                            repo,
+                            number,
+                            f"live allowed_paths already covered by channel "
+                            f"{covered!r}; superseded channel not needed",
+                        )
+                    )
+                    continue
+                if candidate.gate_verdict != "candidate":
+                    refused = True
+                    actions.append(
+                        MutateAction(
+                            "refused",
+                            channel_id,
+                            repo,
+                            number,
+                            f"verdict={candidate.gate_verdict}; superseded "
+                            f"channel for drifted {drifted!r} needs merge-ready PR",
+                        )
+                    )
+                    continue
+                superseded_of[channel_id] = drifted
+                notes.append(
+                    f"{channel_id}: superseded channel for drifted {drifted!r} "
+                    "(allowed_paths differ; merger exact-matches live file set)"
                 )
-                continue
+            else:
+                if explicit_superseded:
+                    # Superseded-id передан, но дрейфа больше нет (PR вернул
+                    # прежний file-set/запись уже покрывает live-пути):
+                    # молча добавлять второй канал с тем же набором нельзя
+                    # (E-DUP-PR/HEAD), поэтому явный отказ.
+                    covered = live_paths_covered_by(candidate, lenient)
+                    refused = True
+                    actions.append(
+                        MutateAction(
+                            "refused",
+                            explicit_superseded,
+                            repo,
+                            number,
+                            "no allowed_paths drift for superseded channel "
+                            f"{explicit_superseded!r}"
+                            + (
+                                f": live paths already covered by {covered!r}"
+                                if covered
+                                else ""
+                            ),
+                        )
+                    )
+                    continue
+                try:
+                    channel_id = channel_id_for(
+                        repo,
+                        number,
+                        existing=by_id,
+                        override=self.channel_id_override,
+                    )
+                except ChannelGenError as exc:
+                    refused = True
+                    actions.append(
+                        MutateAction("refused", f"{channel_slug(repo)}-{number}", repo, number, str(exc))
+                    )
+                    continue
+                other = by_pr.get((repo, number))
+                if other is not None and other != channel_id:
+                    refused = True
+                    actions.append(
+                        MutateAction(
+                            "refused",
+                            channel_id,
+                            repo,
+                            number,
+                            f"channel {other!r} already covers {repo}#{number}",
+                        )
+                    )
+                    continue
             existing_raw = lenient.get(channel_id)
             if existing_raw is not None:
                 # Идемпотентность/drift существующей записи важнее вердикта
@@ -2554,14 +2822,20 @@ class ChannelGen:
                 or channel in fresh_ids
             ]
             reused_ok = bool(allow_reused_head_ref and holders and not enabled_holders)
-            if candidate.verdict == "duplicate-head" and reused_ok:
+            verdict = candidate.gate_verdict if drifted else candidate.verdict
+            if verdict == "duplicate-head" and reused_ok:
                 # --allow-reused-head-ref: head_ref занят только disabled
                 # audit-записями; осознанное исключение из duplicate-head.
                 candidate = replace(candidate, verdict="candidate", detail="")
-            if candidate.verdict != "candidate":
+                verdict = "candidate"
+            if verdict != "candidate":
                 refused = True
-                detail = f"verdict={candidate.verdict} ({candidate.detail})"
-                if candidate.verdict == "duplicate-head" and holders:
+                detail = (
+                    f"verdict={candidate.verdict} ({candidate.detail})"
+                    if drifted
+                    else f"verdict={verdict} ({candidate.detail})"
+                )
+                if verdict == "duplicate-head" and holders:
                     detail += (
                         "; pass --allow-reused-head-ref only for disabled "
                         "audit records"
@@ -2662,6 +2936,7 @@ class ChannelGen:
                 native_checks,
                 *initial_index,
                 allow_reused_head_ref=allow_reused_head_ref,
+                superseded_of=superseded_of,
             )
             self._apply_mutation(
                 manifest_text=manifest_text,
@@ -2737,14 +3012,29 @@ class ChannelGen:
         by_id: dict[str, tuple[str, int]],
         *,
         allow_reused_head_ref: bool = False,
+        superseded_of: dict[str, str] | None = None,
     ) -> None:
         """Повторный live-GET перед записью: drift → отказ (TOCTOU, §3.1)."""
         fresh = self._fresh()
         lenient = fresh.manifest.lenient_channels()
-        for _, candidate in blocks:
+        superseded_of = superseded_of or {}
+        for channel_id, candidate in blocks:
             pr_data = get_pull(fresh.api, repo, candidate.pr)
             again = fresh._classify(repo, pr_data, native_checks, by_pr, by_head, by_id)
             verdict = again.verdict
+            if channel_id in superseded_of:
+                # Superseded-запись: классификация по-прежнему видит старый
+                # дрейфовавший канал (verdict=existing), а нам нужен live
+                # gate_verdict PR'а и отсутствие покрытия live-набора.
+                drifted = drifted_enabled_channel(again, lenient)
+                if not drifted or live_paths_covered_by(
+                    again, lenient, exclude=drifted
+                ):
+                    raise ChannelGenError(
+                        f"TOCTOU: {repo}#{candidate.pr} superseded channel "
+                        "no longer needed before write; nothing written"
+                    )
+                verdict = again.gate_verdict
             if verdict == "duplicate-head" and allow_reused_head_ref:
                 holders = [
                     channel
