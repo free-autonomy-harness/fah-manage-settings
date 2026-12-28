@@ -152,6 +152,11 @@ REVIEW_FIX_MARKER_ENV = "HARNESS_REVIEW_FIX_MARKER"
 REVIEW_FIX_ACTIVE_TTL_ENV = "HARNESS_REVIEW_FIX_ACTIVE_TTL_MINUTES"
 REVIEW_FIX_REBUILD_FRESH_ENV = "HARNESS_REVIEW_FIX_REBUILD_FRESH_MINUTES"
 REVIEW_FIX_CONFIG_FILE = ROOT / "fah.config.yml"
+# Декларативная секция immune_review (mirror fah-verify: fah.config.yml +
+# config_sync). enabled=true (default) — hard ban по immune-путям снят,
+# вердикт даёт обязательная Harness²-панель (approve в check-run summary
+# meta-review на exact head); enabled=false — прежний hard ban.
+IMMUNE_REVIEW_CONFIG_FILE = ROOT / "fah.config.yml"
 DEFAULT_REVIEW_FIX_MARKER = "<!-- harness-review-fix v1 -->"
 DEFAULT_REVIEW_FIX_ACTIVE_TTL_MINUTES = 45.0
 DEFAULT_REVIEW_FIX_REBUILD_FRESH_MINUTES = 10.0
@@ -302,6 +307,9 @@ _RETRYABLE_MARKERS = (
     "mergeability",
     "stale/incorrect head sha",
     "head изменился",
+    # Отложенный immune-гейт: панель Harness² ещё не дала approve на exact head.
+    "merge отложен (retryable)",
+    "immune-панель",
 )
 # Токен-паттерны маскируются независимо от env: check-run summary может нести
 # секрет, которого нет в окружении этого процесса.  Private-key block и JWT --
@@ -2062,21 +2070,132 @@ def check_file_entries(
     return names
 
 
-def check_path_policy(names: list[str], policy: ChannelPolicy) -> None:
-    """Exact-set path policy + universal immune paths."""
+def _immune_review_enabled() -> bool:
+    """``immune_review.enabled`` из fah.config.yml (default true).
+
+    Секция опциональна; отсутствие файла/секции = default true. Присутствующая
+    секция обязана быть mapping с единственным ключом ``enabled`` (bool):
+    мусор — fail-closed ошибка (не тихий выбор режима).
+    """
+    try:
+        doc = yaml.safe_load(IMMUNE_REVIEW_CONFIG_FILE.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return True
+    except (OSError, yaml.YAMLError) as exc:
+        raise ManualDevMergeError(
+            f"immune_review: cannot read {IMMUNE_REVIEW_CONFIG_FILE}: {exc}"
+        ) from exc
+    if not isinstance(doc, dict) or doc.get("immune_review") is None:
+        return True
+    section = doc.get("immune_review")
+    if not isinstance(section, dict) or set(section) - {"enabled"}:
+        raise ManualDevMergeError(
+            "immune_review: section must be a mapping with only 'enabled'"
+        )
+    if "enabled" not in section:
+        return True
+    enabled = section["enabled"]
+    if not isinstance(enabled, bool):
+        raise ManualDevMergeError(
+            f"immune_review: enabled must be a boolean, got {enabled!r}"
+        )
+    return enabled
+
+
+_IMMUNE_VERDICT_RE = re.compile(r"^Immune verdict: (approve|reject)$", re.MULTILINE)
+
+
+def _review_immune_verdict(run: dict[str, Any]) -> str:
+    """``Immune verdict`` из metadata-блока summary (ДО ``diff_truncated:``).
+
+    Контракт fah-verify ``_publish``: ровно одна строка
+    ``Immune verdict: approve|reject`` в metadata-блоке. Причины после маркера
+    недоверенны и вердиктом не считаются. Нет строки/несколько/битая — ``""``
+    (unavailable: панель не подтверждала вердикт; fail-closed — не approve).
+    """
+    _, summary = _review_output_texts(run)
+    marker = summary.find(_METADATA_END_MARKER)
+    if marker < 0:
+        return ""
+    matches = _IMMUNE_VERDICT_RE.findall(summary[:marker])
+    if len(matches) != 1:
+        return ""
+    return str(matches[0])
+
+
+def _require_immune_panel_approval(
+    run: dict[str, Any] | None,
+    *,
+    head_sha: str,
+    reviewer_app_id: int,
+    result: dict[str, Any],
+    context: str,
+) -> None:
+    """Immune-touching PR: панель Harness² обязана дать approve на exact head.
+
+    Привязка — тот же контракт, что у meta-review success: check run
+    ``meta-review`` от reviewer App, exact head SHA, completed success,
+    fah-verify details_url (уже проверено ``review_verdict``) + ровно одна
+    строка ``Immune verdict: approve`` в metadata-блоке summary. Reject/
+    отсутствие/недоступность панели — НЕ terminal reject и НЕ silent pass, а
+    deferral: retryable-ошибка (повтор прогона на том же SHA).
+    """
+    if (
+        not isinstance(run, dict)
+        or str(run.get("status") or "") != "completed"
+        or str(run.get("conclusion") or "") != "success"
+        or str(run.get("head_sha") or "") != head_sha
+        or _run_app_id(run) != reviewer_app_id
+        or not _review_details_url_ok(str(run.get("details_url") or ""))
+    ):
+        result["immune_panel"] = {"verdict": "unavailable", "context": context}
+        raise ManualDevMergeError(
+            "immune-панель Harness²: нет валидного meta-review success на exact "
+            f"head {head_sha[:12]} ({context}; immune_verdict=unavailable) -- "
+            "merge отложен (retryable)"
+        )
+    verdict = _review_immune_verdict(run)
+    if verdict == "approve":
+        result["immune_touch"] = True
+        result["immune_verdict"] = "approve"
+        return
+    result["immune_panel"] = {
+        "verdict": verdict or "unavailable",
+        "context": context,
+        "run_id": _run_id(run),
+    }
+    raise ManualDevMergeError(
+        "immune-панель Harness² не подтвердила approve на exact head "
+        f"{head_sha[:12]} ({context}; immune_verdict={verdict or 'unavailable'}; "
+        f"{_review_run_ref(run)}) -- merge отложен (retryable)"
+    )
+
+
+def check_path_policy(names: list[str], policy: ChannelPolicy) -> list[str]:
+    """Exact-set path policy + immune paths.
+
+    Возвращает список затронутых immune-путей (пустой, если PR их не трогает).
+    immune_review.enabled=false — прежний hard ban по пути (ManualDevMergeError).
+    enabled=true (default) — hard reject снят: непустой список обязывает
+    merge-путь потребовать approve Harness²-панели на exact head
+    (``_require_immune_panel_approval``); молчаливый проход невозможен.
+    """
     offenders = [
         name
         for name in names
         if name.casefold() in IMMUNE_PATH_EXACT
         or any(name.casefold().startswith(prefix) for prefix in IMMUNE_PATH_PREFIXES)
     ]
+    immune_offenders: list[str] = []
     if offenders:
-        raise ManualDevMergeError(
-            "PR затрагивает immune-пути (manage-settings/verify): "
-            + ", ".join(sorted(offenders))
-        )
+        if not _immune_review_enabled():
+            raise ManualDevMergeError(
+                "PR затрагивает immune-пути (manage-settings/verify): "
+                + ", ".join(sorted(offenders))
+            )
+        immune_offenders = sorted(offenders)
     if policy.allowed_paths is None:
-        return
+        return immune_offenders
     actual = set(names)
     expected = set(policy.allowed_paths)
     if actual != expected:
@@ -2093,6 +2212,7 @@ def check_path_policy(names: list[str], policy: ChannelPolicy) -> None:
             + "; allowed="
             + ", ".join(sorted(policy.allowed_paths))
         )
+    return immune_offenders
 
 
 # --------------------------------------------------------------------- pause
@@ -3767,7 +3887,11 @@ def merge_manual_dev_pr(
 
     entries = get_pr_files(gh, policy, pr)
     names = check_file_entries(entries, gh=gh, policy=policy, head_sha=head_sha)
-    check_path_policy(names, policy)
+    immune_paths = check_path_policy(names, policy)
+    immune_touch = bool(immune_paths)
+    if immune_touch:
+        result["immune_touch"] = True
+        result["immune_paths"] = immune_paths
     result["files"] = names
 
     native = native_check_verdict(
@@ -3960,6 +4084,16 @@ def merge_manual_dev_pr(
             raise _reject_error(reason, result.get("review_fix_spec"))
         raise ManualDevMergeError(reason)
     _record_review_run(result, review_run)
+    if immune_touch:
+        # Immune-touching PR: meta-review success обязан нести approve
+        # Harness²-панели на exact head; иначе deferral (retryable), не merge.
+        _require_immune_panel_approval(
+            review_run,
+            head_sha=head_sha,
+            reviewer_app_id=reviewer_app_id,
+            result=result,
+            context="fresh review",
+        )
 
     # TOCTOU pass: re-read every mutable gate immediately before merge.
     final_pr = _get_pr_settled(gh, policy, result, context="TOCTOU перед merge")
@@ -3978,7 +4112,11 @@ def merge_manual_dev_pr(
     final_names = check_file_entries(
         final_entries, gh=gh, policy=policy, head_sha=final_sha
     )
-    check_path_policy(final_names, policy)
+    final_immune_paths = check_path_policy(final_names, policy)
+    if bool(final_immune_paths) != immune_touch:
+        raise ManualDevMergeError(
+            "immune-состав PR изменился во время review -- merge отложен (retryable)"
+        )
     if final_names != names:
         raise ManualDevMergeError("состав/paths PR изменились во время review")
     result["files"] = final_names
@@ -4030,6 +4168,15 @@ def merge_manual_dev_pr(
             f"fresh meta-review перестал быть валидным перед merge: {review_reason}"
         )
     _record_review_run(result, final_review)
+    if immune_touch:
+        # TOCTOU: панель обязана подтвердить approve на финальном exact head.
+        _require_immune_panel_approval(
+            final_review,
+            head_sha=final_sha,
+            reviewer_app_id=reviewer_app_id,
+            result=result,
+            context="TOCTOU перед merge",
+        )
 
     # TOCTOU: policy-ветка читалась по exact SHA, но могла сдвинуться после
     # этого чтения.  Непосредственно перед merge перечитываем git/ref и

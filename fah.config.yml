@@ -133,3 +133,14 @@ spec_merge:
   allowed_files:
     - SPEC.md
   max_files: 1000
+=======
+# Harness² decision panel для PR, затрагивающих immune-пути (verify/,
+# manage-settings/). Зеркало fah-verify (секция immune_review). enabled: true
+# (default) — жёсткий path-бан в check_path_policy снят; merge требует
+# approve обязательной Harness²-панели на exact head (строка
+# ``Immune verdict: approve`` в metadata-блоке summary check run'а
+# meta-review от reviewer App на том же head, что и meta-review success).
+# Нет/недоступен вердикт панели — deferral (retryable), не terminal reject и
+# не silent pass. enabled: false — прежний hard ban по пути в check_path_policy.
+immune_review:
+  enabled: true
