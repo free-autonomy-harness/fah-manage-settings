@@ -18184,3 +18184,25 @@ channels:
     allowed_paths:
       - manual-dev-channels.yml
       - tests/test_manual_dev_merge.py
+
+  fah-connection-36:
+    # Verified head efa22fba7569c5df67d68e3da17ba568e77dc541; native test=success
+    # mergeable_state=clean; added 2026-12-28 for free-autonomy-harness/fah-connection#36
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-connection
+    base_ref: main
+    head_ref: fix/conn-leftovers
+    pr: 36
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - fah_connection/executor.py
+      - fah_connection/sources.py
+      - modules/_template/module.py
+      - modules/webhook-notify/webhook_notify/signing.py
+      - tests/test_executor.py
+      - tests/test_module_contract.py
+      - tests/test_sources.py
+      - tests/test_webhook_notify.py
