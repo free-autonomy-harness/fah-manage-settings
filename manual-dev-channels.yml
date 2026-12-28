@@ -17616,3 +17616,36 @@ channels:
     allowed_paths:
       - manual-dev-channels.yml
       - tests/test_manual_dev_merge.py
+
+  core-468:
+    # Verified head 4a36dd7979a229026acebe95ef23d8d1c30405c5; native test=success
+    # mergeable_state=blocked; added 2026-12-28 for free-autonomy-harness/fah-core#468
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-core
+    base_ref: main
+    head_ref: fix/core-quality-nan
+    pr: 468
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - scripts/quality.py
+      - scripts/quality_judge.py
+      - tests/test_quality.py
+      - tests/test_quality_judge.py
+
+  fah-manage-settings-583:
+    # Self-channel for #583 auto/channel/fah-core-468-4a36dd7979a2; generated_at 2026-12-28
+    # head/native/mergeable are validated live by the trusted merger; snapshot is not authoritative
+    enabled: true
+    repository: free-autonomy-harness/fah-manage-settings
+    base_ref: main
+    head_ref: auto/channel/fah-core-468-4a36dd7979a2
+    pr: 583
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - manual-dev-channels.yml
+      - tests/test_manual_dev_merge.py
