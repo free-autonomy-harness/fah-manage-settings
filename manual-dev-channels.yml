@@ -18522,3 +18522,35 @@ channels:
     allowed_paths:
       - manual-dev-channels.yml
       - tests/test_manual_dev_merge.py
+
+  fah-work-184:
+    # Verified head 5c8cb05c7f7a35a811541afb08e7f5fb627ec60f; native test=success
+    # mergeable_state=clean; added 2026-12-28 for free-autonomy-harness/fah-work#184
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-work
+    base_ref: main
+    head_ref: fix/work-leftovers2
+    pr: 184
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - .github/workflows/task-runner.yml
+      - tests/test_task_runner_argv_secrets.py
+      - tests/test_task_runner_artifact_caps.py
+
+  fah-manage-settings-590:
+    # Self-channel for #590 auto/channel/fah-work-184-5c8cb05c7f7a; generated_at 2026-12-28
+    # head/native/mergeable are validated live by the trusted merger; snapshot is not authoritative
+    enabled: true
+    repository: free-autonomy-harness/fah-manage-settings
+    base_ref: main
+    head_ref: auto/channel/fah-work-184-5c8cb05c7f7a
+    pr: 590
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - manual-dev-channels.yml
+      - tests/test_manual_dev_merge.py
