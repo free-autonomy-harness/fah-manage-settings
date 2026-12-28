@@ -58,6 +58,7 @@ _ALLOWED_TOP_LEVEL = frozenset(
         "spec_merge",
         "review_fix",
         "unconfirmed",
+        "immune_review",
         "version",
         "providers",
         "models",

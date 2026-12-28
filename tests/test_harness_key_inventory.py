@@ -144,6 +144,13 @@ class ConfigLoadTest(unittest.TestCase):
         for forbidden in ("token", "password", "secret"):
             self.assertNotIn(forbidden, text)
 
+    def test_immune_review_section_is_allowed_and_secret_free(self) -> None:
+        # immune_review (mirror fah-verify, Harness2 decision panel) -- только
+        # декларативный bool, не должен валить inventory и не несёт секретов.
+        data = yaml.safe_load(CANONICAL.read_text(encoding="utf-8"))
+        self.assertEqual(data.get("immune_review"), {"enabled": True})
+        self.assertTrue(ki.load_providers(CANONICAL))
+
     def test_harness_yml_parses(self) -> None:
         data = yaml.safe_load(HARNESS.read_text(encoding="utf-8"))
         self.assertEqual(data["version"], "1")

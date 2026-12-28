@@ -190,6 +190,23 @@ class ConfigSyncTest(unittest.TestCase):
             self.assertEqual(changed, ["fah.config.yml"])
             self.assertEqual(config_sync.check_target(target, new, "console"), [])
 
+    def test_immune_review_is_per_repo_and_not_synced(self) -> None:
+        # immune_review -- per-repo секция (mirror fah-verify): config_sync её
+        # не разносит и не вырезает у целей.
+        base = _shared("free-autonomy-harness", "fah-manage")
+        with tempfile.TemporaryDirectory() as tmp:
+            target = _make_target(Path(tmp), base, with_loader=False)
+            cfg = target / "fah.config.yml"
+            cfg.write_text(
+                cfg.read_text(encoding="utf-8")
+                + "\nimmune_review:\n  enabled: true\n",
+                encoding="utf-8",
+            )
+            config_sync.apply_target(target, base, "console")
+            text = cfg.read_text(encoding="utf-8")
+            self.assertIn("immune_review:\n  enabled: true\n", text)
+            self.assertEqual(config_sync.check_target(target, base, "console"), [])
+
     def test_load_shared_rejects_bad_roles(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "fah.config.yml"
