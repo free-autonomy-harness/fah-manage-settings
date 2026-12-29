@@ -19310,3 +19310,18 @@ channels:
     allowed_paths:
       - .github/workflows/meta-review.yml
       - tests/test_meta_review_workflow.py
+
+  fah-manage-settings-602:
+    # Self-channel for #602 auto/channel/fah-verify-93-c43c9092455a; generated_at 2026-12-29
+    # head/native/mergeable are validated live by the trusted merger; snapshot is not authoritative
+    enabled: true
+    repository: free-autonomy-harness/fah-manage-settings
+    base_ref: main
+    head_ref: auto/channel/fah-verify-93-c43c9092455a
+    pr: 602
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - manual-dev-channels.yml
+      - tests/test_manual_dev_merge.py
