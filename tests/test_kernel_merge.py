@@ -29,6 +29,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
@@ -52,6 +53,9 @@ REVIEW_APP_ID = 424242
 MERGE_APP_ID = 130773
 FOREIGN_APP_ID = 999
 CREATE = "2026-12-10T00:00:00Z"
+VERIFY_REPO = "free-autonomy-harness/fah-verify"
+VERIFY_DETAILS_URL = f"https://github.com/{VERIFY_REPO}/actions/runs/12345"
+IMMUNE_FILES = ["publish/run.py", "verify/scripts/meta_review.py"]
 
 
 def check_run(**overrides: object) -> dict:
@@ -65,6 +69,42 @@ def check_run(**overrides: object) -> dict:
     }
     base.update(overrides)
     return base
+
+
+def immune_run(
+    *,
+    verdict_line: str | None = "Immune verdict: approve",
+    marker: bool = True,
+    **overrides: object,
+) -> dict:
+    """meta-review run с details_url fah-verify и summary-блоком панели."""
+    lines = ["Head: " + HEAD_SHA]
+    if verdict_line is not None:
+        lines.append(verdict_line)
+    if marker:
+        lines.append("diff_truncated: true")
+    lines.append("Причина: недоверенный текст после маркера")
+    base = check_run(
+        details_url=VERIFY_DETAILS_URL,
+        output={"title": "meta-review", "summary": "\n".join(lines) + "\n"},
+    )
+    base.update(overrides)
+    return base
+
+
+def write_temp_config(text: str) -> str:
+    """Временный fah.config.yml с заданным содержимым (путь к файлу)."""
+    handle = tempfile.NamedTemporaryFile(
+        "w", suffix=".yml", delete=False, encoding="utf-8"
+    )
+    handle.write(text)
+    handle.close()
+    return handle.name
+
+
+def immune_disabled_config() -> str:
+    """Временный fah.config.yml с immune_review.enabled=false."""
+    return write_temp_config("immune_review:\n  enabled: false\n")
 
 
 def native_run(**overrides: object) -> dict:
@@ -119,6 +159,7 @@ class FakeGH:
         files_after_rebase: list[dict] | None = None,
         variables: dict[str, str] | None = None,
         variables_after_rebase: dict[str, str] | None = None,
+        variables_flip_on_status_after_rebase: dict[str, str] | None = None,
         merge_responses: list[dict] | None = None,
         dispatch_error: GitHubError | None = None,
         mergeable_state: str = "clean",
@@ -158,6 +199,11 @@ class FakeGH:
         self.files_after_rebase = files_after_rebase
         self.variables = variables if variables is not None else {}
         self.variables_after_rebase = variables_after_rebase
+        self.variables_flip_on_status_after_rebase = (
+            dict(variables_flip_on_status_after_rebase)
+            if variables_flip_on_status_after_rebase is not None
+            else None
+        )
         self.merge_responses = merge_responses
         self.dispatch_error = dispatch_error
         self.dispatches: list[dict] = []
@@ -263,6 +309,13 @@ class FakeGH:
                     self.issue_labels_flip_on_status_after_rebase
                 )
                 self.issue_labels_flip_on_status_after_rebase = None
+            if (
+                self.variables_flip_on_status_after_rebase is not None
+                and self._rebased()
+            ):
+                # Пауза включается во время post-rebase wait_for_gates.
+                self.variables = dict(self.variables_flip_on_status_after_rebase)
+                self.variables_flip_on_status_after_rebase = None
             return {"state": "success", "statuses": self._current_statuses()}
         if "check-runs" in path:
             query = parse_qs(urlparse(path).query)
@@ -481,6 +534,17 @@ class BranchGuardTest(unittest.TestCase):
 
 
 class ImmunePathTest(unittest.TestCase):
+    """immune_review.enabled=false — прежний hard ban immune-путей."""
+
+    def setUp(self) -> None:
+        self._cfg = immune_disabled_config()
+        self._patch = mock.patch.object(km, "IMMUNE_REVIEW_CONFIG_FILE", Path(self._cfg))
+        self._patch.start()
+
+    def tearDown(self) -> None:
+        self._patch.stop()
+        os.unlink(self._cfg)
+
     def test_verify_path_rejected(self) -> None:
         gh = FakeGH(files=["publish/run.py", "verify/scripts/meta_review.py"])
         with self.assertRaises(km.KernelMergeError):
@@ -514,6 +578,263 @@ class ImmunePathTest(unittest.TestCase):
             with self.subTest(bad=bad):
                 with self.assertRaises(km.KernelMergeError):
                     km.check_immune_paths([bad])
+
+    def test_manage_settings_path_rejected_in_disabled_mode(self) -> None:
+        # enabled=false: hard ban срабатывает и на manage-settings/.
+        gh = FakeGH(files=["manage-settings/scripts/gh.py"])
+        with self.assertRaises(km.KernelMergeError):
+            merge(gh)
+        self.assertEqual(gh.merge_calls, [])
+
+
+class ImmunePanelTest(unittest.TestCase):
+    """immune_review.enabled=true: approve панели Harness² на exact head."""
+
+    def test_immune_pr_with_panel_approve_merges(self) -> None:
+        gh = FakeGH(files=IMMUNE_FILES, meta_runs=[immune_run()])
+        result = merge(gh)
+        self.assertTrue(result["merged"])
+        self.assertTrue(result["immune_touch"])
+        self.assertEqual(result["immune_paths"], ["verify/scripts/meta_review.py"])
+        self.assertEqual(result["immune_verdict"], "approve")
+        self.assertEqual(len(gh.merge_calls), 1)
+        self.assertEqual(gh.merge_calls[0][1].get("sha"), HEAD_SHA)
+
+    def test_immune_deferral_cases(self) -> None:
+        # Строка verdict после маркера: маркер ставим раньше строки.
+        line_after_marker = immune_run(verdict_line=None, marker=True)
+        line_after_marker["output"]["summary"] = (
+            f"Head: {HEAD_SHA}\n"
+            f"diff_truncated: true\n"
+            "Immune verdict: approve\n"
+        )
+        no_details = immune_run()
+        no_details.pop("details_url", None)
+        cases = {
+            "reject_line": immune_run(verdict_line="Immune verdict: reject"),
+            "missing_line": immune_run(verdict_line=None),
+            "line_after_marker": line_after_marker,
+            "two_lines": immune_run(
+                verdict_line="Immune verdict: approve\nImmune verdict: approve"
+            ),
+            "reject_and_approve": immune_run(
+                verdict_line="Immune verdict: approve\nImmune verdict: reject"
+            ),
+            "no_marker": immune_run(marker=False),
+            "bad_details_url": immune_run(
+                details_url="https://github.com/free-autonomy-harness/fah-core/actions/runs/1"
+            ),
+            "no_details_url": no_details,
+        }
+        for name, run in cases.items():
+            with self.subTest(case=name):
+                gh = FakeGH(files=IMMUNE_FILES, meta_runs=[run])
+                result = merge(gh)
+                self.assertFalse(result["merged"])
+                self.assertFalse(result["paused"])
+                self.assertEqual(gh.merge_calls, [])
+                self.assertIn("merge отложен (retryable)", result["reason"])
+                self.assertIn("immune-панель", result["reason"])
+                # Deferral: без terminal reject-лейбла и без закрытия PR/issue.
+                self.assertEqual(gh.added_labels, [])
+                self.assertEqual(gh.removed_labels, [])
+                self.assertEqual(gh.closed_issues, [])
+                self.assertEqual(gh.issue_patches, [])
+                self.assertTrue(gh.comments)
+
+    def test_immune_panel_approve_must_be_bound_to_exact_head(self) -> None:
+        # Approve-строка в summary есть, но meta-review run на другом head
+        # (либо без reviewer App) — не approve.
+        for run in (
+            immune_run(head_sha="b" * 40),
+            immune_run(app={"id": FOREIGN_APP_ID}),
+            immune_run(conclusion="failure"),
+            immune_run(status="in_progress", conclusion=None),
+        ):
+            with self.subTest(run=run):
+                gh = FakeGH(files=IMMUNE_FILES, meta_runs=[run])
+                result = merge(gh)
+                self.assertFalse(result["merged"])
+                self.assertEqual(gh.merge_calls, [])
+
+    def test_immune_review_enabled_false_restores_hard_ban(self) -> None:
+        cfg = immune_disabled_config()
+        try:
+            with mock.patch.object(km, "IMMUNE_REVIEW_CONFIG_FILE", Path(cfg)):
+                gh = FakeGH(files=IMMUNE_FILES, meta_runs=[immune_run()])
+                with self.assertRaises(km.KernelMergeError):
+                    merge(gh)
+                self.assertEqual(gh.merge_calls, [])
+        finally:
+            os.unlink(cfg)
+
+    def test_immune_review_missing_file_defaults_true(self) -> None:
+        with mock.patch.object(
+            km, "IMMUNE_REVIEW_CONFIG_FILE", Path("/nonexistent/immune-none.yml")
+        ):
+            gh = FakeGH(files=IMMUNE_FILES, meta_runs=[immune_run()])
+            result = merge(gh)
+            self.assertTrue(result["merged"])
+            self.assertTrue(result["immune_touch"])
+
+    def test_immune_review_garbage_section_fails_closed(self) -> None:
+        for text in (
+            "immune_review: yes\n",
+            "immune_review:\n  enabled: maybe\n",
+            "immune_review:\n  enabled: true\n  extra: 1\n",
+            "immune_review: [1, 2]\n",
+            "immune_review: {\n",
+        ):
+            with self.subTest(config=text):
+                cfg = write_temp_config(text)
+                try:
+                    with mock.patch.object(
+                        km, "IMMUNE_REVIEW_CONFIG_FILE", Path(cfg)
+                    ):
+                        gh = FakeGH(files=IMMUNE_FILES, meta_runs=[immune_run()])
+                        with self.assertRaises(km.KernelMergeError):
+                            merge(gh)
+                        self.assertEqual(gh.merge_calls, [])
+                        # Non-immune PR не зависит от секции immune_review
+                        # (читается только для immune-путей) — поведение прежнее.
+                        gh_plain = FakeGH()
+                        self.assertTrue(merge(gh_plain)["merged"])
+                finally:
+                    os.unlink(cfg)
+
+    def test_immune_section_without_enabled_defaults_true(self) -> None:
+        cfg = write_temp_config("immune_review: {}\n")
+        try:
+            with mock.patch.object(km, "IMMUNE_REVIEW_CONFIG_FILE", Path(cfg)):
+                gh = FakeGH(files=IMMUNE_FILES, meta_runs=[immune_run()])
+                result = merge(gh)
+                self.assertTrue(result["merged"])
+        finally:
+            os.unlink(cfg)
+
+    def test_non_immune_pr_ignores_immune_panel(self) -> None:
+        # Non-immune PR байт-совместим: даже reject-строка в summary не мешает.
+        gh = FakeGH(
+            files=["publish/run.py", "guard/check.py"],
+            meta_runs=[immune_run(verdict_line="Immune verdict: reject")],
+        )
+        result = merge(gh)
+        self.assertTrue(result["merged"])
+        self.assertNotIn("immune_touch", result)
+        self.assertNotIn("immune_paths", result)
+        self.assertEqual(len(gh.merge_calls), 1)
+
+    def test_immune_pr_after_rebase_requires_approve_on_new_head(self) -> None:
+        gh = FakeGH(
+            files=IMMUNE_FILES,
+            meta_runs=[immune_run()],
+            merge_responses=[
+                {"merged": False, "message": "Merge conflict"},
+                {"merged": True, "sha": "deadbeef"},
+            ],
+            meta_runs_after_rebase=[
+                immune_run(id=2, head_sha=NEW_HEAD_SHA,
+                           verdict_line="Immune verdict: reject")
+            ],
+        )
+        result = merge(gh, wait_seconds=5.0, poll_interval=0.01)
+        self.assertFalse(result["merged"])
+        self.assertEqual(len(gh.merge_calls), 1)
+        self.assertIn("merge отложен (retryable)", result["reason"])
+        self.assertIn("immune-панель", result["reason"])
+        self.assertEqual(result["immune_panel"]["context"], "after rebase gates")
+
+    def test_immune_pr_changed_content_after_rebase_requires_panel_approve(
+        self,
+    ) -> None:
+        # Fingerprint изменился → dispatch свежего meta-review; панель на
+        # новом head дала reject — deferral (retryable), без terminal reject.
+        changed = [
+            {"filename": "publish/run.py", "status": "modified", "patch": "@@\n+x\n"},
+            {
+                "filename": "verify/scripts/meta_review.py",
+                "status": "modified",
+                "patch": "@@\n+y\n",
+            },
+        ]
+        gh = FakeGH(
+            files=IMMUNE_FILES,
+            meta_runs=[immune_run()],
+            merge_responses=[
+                {"merged": False, "message": "Merge conflict"},
+                {"merged": True, "sha": "deadbeef"},
+            ],
+            files_after_rebase=changed,
+            meta_runs_after_rebase=[
+                immune_run(id=2, head_sha=NEW_HEAD_SHA,
+                           verdict_line="Immune verdict: reject")
+            ],
+        )
+        result = merge(gh)
+        self.assertFalse(result["merged"])
+        self.assertEqual(len(gh.dispatches), 1)
+        self.assertEqual(len(gh.merge_calls), 1)
+        self.assertIn("merge отложен (retryable)", result["reason"])
+        self.assertIn("immune-панель", result["reason"])
+        self.assertEqual(result["immune_panel"]["context"], "after rebase review")
+        self.assertEqual(gh.added_labels, [])
+
+    def test_immune_pr_after_rebase_approve_new_head_merges(self) -> None:
+        gh = FakeGH(
+            files=IMMUNE_FILES,
+            meta_runs=[immune_run()],
+            merge_responses=[
+                {"merged": False, "message": "Merge conflict"},
+                {"merged": True, "sha": "deadbeef"},
+            ],
+            meta_runs_after_rebase=[
+                immune_run(id=2, head_sha=NEW_HEAD_SHA)
+            ],
+        )
+        result = merge(gh, wait_seconds=5.0, poll_interval=0.01)
+        self.assertTrue(result["merged"])
+        self.assertEqual(len(gh.merge_calls), 2)
+        self.assertEqual(gh.merge_calls[1][1].get("sha"), NEW_HEAD_SHA)
+
+
+class PauseRecheckTest(unittest.TestCase):
+    def test_pause_during_post_rebase_gates_blocks_second_merge(self) -> None:
+        # audit #639 п.4: пауза включилась во время wait_for_gates после
+        # rebase — второй merge_pr не вызывается.
+        gh = FakeGH(
+            merge_responses=[
+                {"merged": False, "message": "Merge conflict"},
+                {"merged": True, "sha": "deadbeef"},
+            ],
+            meta_runs_after_rebase=[check_run(id=2, head_sha=NEW_HEAD_SHA)],
+            variables_flip_on_status_after_rebase={
+                "HARNESS_META_EDIT_PAUSE": "true"
+            },
+        )
+        result = merge(gh, wait_seconds=5.0, poll_interval=0.01)
+        self.assertFalse(result["merged"])
+        self.assertTrue(result["paused"])
+        self.assertEqual(len(gh.merge_calls), 1)  # только конфликтная попытка
+        self.assertIn("повторным merge", result["reason"])
+        self.assertIn("HARNESS_META_EDIT_PAUSE", result["pause_source"])
+        self.assertEqual(len(gh.update_branch_calls), 1)
+        self.assertIn(NEW_HEAD_SHA, gh.status_queries)  # post-rebase гейты шли
+        self.assertTrue(gh.comments)
+
+    def test_hard_pause_during_post_rebase_gates_blocks_second_merge(self) -> None:
+        gh = FakeGH(
+            merge_responses=[
+                {"merged": False, "message": "Merge conflict"},
+                {"merged": True, "sha": "deadbeef"},
+            ],
+            meta_runs_after_rebase=[check_run(id=2, head_sha=NEW_HEAD_SHA)],
+            variables_flip_on_status_after_rebase={"HARNESS_PAUSED": "true"},
+        )
+        result = merge(gh, wait_seconds=5.0, poll_interval=0.01)
+        self.assertFalse(result["merged"])
+        self.assertTrue(result["paused"])
+        self.assertEqual(len(gh.merge_calls), 1)
+        self.assertIn("HARNESS_PAUSED", result["pause_source"])
 
 
 class GateTest(unittest.TestCase):
