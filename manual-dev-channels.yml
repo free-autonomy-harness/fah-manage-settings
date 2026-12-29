@@ -20026,3 +20026,18 @@ channels:
       - scripts/structured_memory.py
       - tests/test_publish_lessons.py
       - tests/test_structured_memory.py
+
+  fah-manage-settings-629:
+    # Self-channel for #629 auto/channel/fah-shell-98-ae9f1da21b9c; generated_at 2026-12-29
+    # head/native/mergeable are validated live by the trusted merger; snapshot is not authoritative
+    enabled: true
+    repository: free-autonomy-harness/fah-manage-settings
+    base_ref: main
+    head_ref: auto/channel/fah-shell-98-ae9f1da21b9c
+    pr: 629
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - manual-dev-channels.yml
+      - tests/test_manual_dev_merge.py
