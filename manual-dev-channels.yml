@@ -19223,3 +19223,42 @@ channels:
     allowed_paths:
       - manual-dev-channels.yml
       - tests/test_manual_dev_merge.py
+
+  fah-work-190:
+    # Verified head 8d9740805022f69a6edd7e882139ec576d1e9faa; native test=success
+    # mergeable_state=clean; added 2026-12-29 for free-autonomy-harness/fah-work#190
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-work
+    base_ref: main
+    head_ref: fix/work-audit5
+    pr: 190
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - scripts/attach_cost.py
+      - scripts/cost_report.py
+      - scripts/gitleaks_scan.py
+      - scripts/progress.py
+      - scripts/review_fix_run.py
+      - tests/test_attach_cost.py
+      - tests/test_cost_report.py
+      - tests/test_gitleaks_gate.py
+      - tests/test_progress.py
+      - tests/test_review_fix_run_answer.py
+
+  fah-manage-settings-623:
+    # Self-channel for #623 auto/channel/fah-work-190-8d9740805022; generated_at 2026-12-29
+    # head/native/mergeable are validated live by the trusted merger; snapshot is not authoritative
+    enabled: true
+    repository: free-autonomy-harness/fah-manage-settings
+    base_ref: main
+    head_ref: auto/channel/fah-work-190-8d9740805022
+    pr: 623
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - manual-dev-channels.yml
+      - tests/test_manual_dev_merge.py
