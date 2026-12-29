@@ -998,6 +998,38 @@ def resolve_policy_ref_sha(
     return sha
 
 
+def _load_policy_blob_at_sha(
+    gh: Any,
+    sha: str,
+    *,
+    repository: str,
+    label: str,
+    source: str,
+) -> dict[str, ChannelPolicy]:
+    """Прочитать и strict-провалидировать policy-файл на exact commit SHA."""
+    quoted_path = urllib.parse.quote(POLICY_FILE, safe="/")
+    quoted_sha = urllib.parse.quote(sha, safe="")
+    url = f"/repos/{repository}/contents/{quoted_path}?ref={quoted_sha}"
+    try:
+        data = gh.get(url)
+    except GitHubError as exc:
+        raise ManualDevMergeError(
+            f"{label}: {POLICY_FILE} не читается "
+            f"(GitHub {exc.status}) — merge запрещён"
+        ) from exc
+    except Exception as exc:  # noqa: BLE001 — transport error fail-closed
+        raise ManualDevMergeError(
+            f"{label}: {POLICY_FILE} не читается "
+            f"({type(exc).__name__}) — merge запрещён"
+        ) from exc
+    raw = _validate_text_blob_contents(data, name=POLICY_FILE)
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError as exc:  # pragma: no cover — validator уже проверил
+        raise ManualDevMergeError(f"{label}: {POLICY_FILE} не UTF-8") from exc
+    return load_policy_text(text, source=source)
+
+
 def load_policy_at_ref(
     gh: Any,
     policy_ref: str,
@@ -1024,32 +1056,64 @@ def load_policy_at_ref(
                 f"policy_ref {policy_ref!r}: некорректный pre-resolved SHA "
                 f"{sha!r} — merge запрещён"
             )
-    quoted_path = urllib.parse.quote(POLICY_FILE, safe="/")
-    quoted_sha = urllib.parse.quote(sha, safe="")
-    url = f"/repos/{repository}/contents/{quoted_path}?ref={quoted_sha}"
+    return (
+        _load_policy_blob_at_sha(
+            gh,
+            sha,
+            repository=repository,
+            label=f"policy_ref {policy_ref!r}@{sha}",
+            source=f"{repository}@{policy_ref}@{sha}",
+        ),
+        sha,
+    )
+
+
+def policy_ref_merge_base(
+    gh: Any,
+    policy_ref: str,
+    ref_sha: str,
+    *,
+    repository: str = MANAGE_REPO,
+) -> str:
+    """Exact SHA merge-base ветки ``policy_ref`` с main через compare API.
+
+    Нужен, чтобы отличить удаление канала веткой от канала, добавленного в
+    main уже ПОСЛЕ ответвления PR (audit #639 p.5): канала, которого не было
+    в merge-base, ветка не трогала.  Любая ошибка/неожиданный payload --
+    fail-closed (merge запрещён).
+    """
+    basehead = f"{DEFAULT_POLICY_REF}...{ref_sha}"
+    quoted = urllib.parse.quote(basehead, safe=".")
+    url = f"/repos/{repository}/compare/{quoted}"
     try:
-        data = gh.get(url)
+        data = _api_get(gh, url, context=f"compare {basehead}")
     except GitHubError as exc:
         raise ManualDevMergeError(
-            f"policy_ref {policy_ref!r}@{sha}: {POLICY_FILE} не читается "
-            f"(GitHub {exc.status}) — merge запрещён"
+            f"policy_ref {policy_ref!r}@{ref_sha}: merge-base с "
+            f"{DEFAULT_POLICY_REF} не читается (GitHub {exc.status}) — "
+            "merge запрещён"
         ) from exc
     except Exception as exc:  # noqa: BLE001 — transport error fail-closed
         raise ManualDevMergeError(
-            f"policy_ref {policy_ref!r}@{sha}: {POLICY_FILE} не читается "
-            f"({type(exc).__name__}) — merge запрещён"
+            f"policy_ref {policy_ref!r}@{ref_sha}: merge-base с "
+            f"{DEFAULT_POLICY_REF} не читается ({type(exc).__name__}) — "
+            "merge запрещён"
         ) from exc
-    raw = _validate_text_blob_contents(data, name=POLICY_FILE)
-    try:
-        text = raw.decode("utf-8")
-    except UnicodeDecodeError as exc:  # pragma: no cover — validator уже проверил
+    if not isinstance(data, dict):
         raise ManualDevMergeError(
-            f"policy_ref {policy_ref!r}@{sha}: {POLICY_FILE} не UTF-8"
-        ) from exc
-    return (
-        load_policy_text(text, source=f"{repository}@{policy_ref}@{sha}"),
-        sha,
-    )
+            f"policy_ref {policy_ref!r}@{ref_sha}: compare API вернул "
+            f"неожиданный payload для merge-base с {DEFAULT_POLICY_REF} — "
+            "merge запрещён"
+        )
+    commit = data.get("merge_base_commit")
+    sha = str(commit.get("sha") or "") if isinstance(commit, dict) else ""
+    if not SHA_RE.fullmatch(sha):
+        raise ManualDevMergeError(
+            f"policy_ref {policy_ref!r}@{ref_sha}: compare API не вернул "
+            f"exact merge-base SHA с {DEFAULT_POLICY_REF} "
+            f"(got {sha or 'missing'!r}) — merge запрещён"
+        )
+    return sha
 
 
 def _new_self_channel_shape_problems(
@@ -1275,6 +1339,9 @@ def resolve_channel_policy(
     enabled).  Дополнительные новые каналы разрешены только когда policy_ref
     указывает ровно на head мерджащегося PR и этот PR меняет policy-файл
     (см. :func:`_extra_new_channel_problems`); иначе -- отказ.
+    Канал, добавленный в main уже после merge-base ветки (audit #639 p.5),
+    отсутствовать в policy_ref может: ветка его не трогала.  Отсутствие в
+    policy_ref канала, который был на merge-base, -- по-прежнему проблема.
     ``policy_ref_sha`` может быть уже резолвленным SHA ветки (один git/ref GET
     на запуск; вызов без него резолвит ref сам).  Возвращает
     ``(policy, policy_ref_sha)``; SHA -- для аудита результата.
@@ -1297,12 +1364,33 @@ def resolve_channel_policy(
         # сверяется с pulls API по exact head SHA (см. _validate_new_self_channel).
         _validate_new_self_channel(gh, policy, ref, ref_sha)
     problems: list[str] = []
+    # Audit #639 p.5: канал, добавленный в main уже ПОСЛЕ ответвления
+    # policy_ref (нет в merge-base ветки и main), не требует присутствия в
+    # ветке -- PR его не трогал, а 3-way merge сохранит main-запись.  Каналы,
+    # существовавшие на merge-base, обязаны остаться в policy_ref (удаление
+    # веткой по-прежнему проблема).  merge-base и policy на нём читаются
+    # лениво и только если в ref чего-то не хватает; любая ошибка -- отказ.
+    merge_base_policies: dict[str, ChannelPolicy] | None = None
+    if any(known_id not in ref_policies for known_id in main_policies):
+        base_sha = policy_ref_merge_base(gh, ref, ref_sha)
+        merge_base_policies = _load_policy_blob_at_sha(
+            gh,
+            base_sha,
+            repository=MANAGE_REPO,
+            label=f"policy_ref {ref!r}@{ref_sha} merge-base {base_sha}",
+            source=f"{MANAGE_REPO}@{DEFAULT_POLICY_REF}@{base_sha}",
+        )
     # Кэш live-состояния PR на запуск: дубликаты каналов на один PR не
     # плодят повторные GET.
     dead_pr_cache: dict[tuple[str, int], str | None] = {}
     for known_id, main_policy in main_policies.items():
         ref_policy = ref_policies.get(known_id)
         if ref_policy is None:
+            if (
+                merge_base_policies is not None
+                and known_id not in merge_base_policies
+            ):
+                continue
             problems.append(f"{known_id}: отсутствует в policy_ref {ref!r}")
             continue
         diffs = _policy_field_diffs(main_policy, ref_policy)
