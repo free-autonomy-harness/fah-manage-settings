@@ -28,6 +28,7 @@ def _shared(owner: str, manage_name: str) -> dict:
             "docs": "fah-docs",
             "connection": "fah-connection",
             "console": "fah-console",
+            "proxy": "fah-proxy",
         },
         "repo_aliases": {"old-owner/fah-manage-settings": "manage"},
     }
@@ -206,6 +207,67 @@ class ConfigSyncTest(unittest.TestCase):
             text = cfg.read_text(encoding="utf-8")
             self.assertIn("immune_review:\n  enabled: true\n", text)
             self.assertEqual(config_sync.check_target(target, base, "console"), [])
+
+    def test_proxy_role_in_roles_targets_and_manage_config(self) -> None:
+        # Роль proxy (fah-proxy) в ROLES, TARGETS и repos-карте manage.
+        import yaml
+
+        self.assertIn("proxy", config_sync.ROLES)
+        self.assertEqual(config_sync.TARGETS["proxy"], (None, None))
+        self.assertEqual(set(config_sync.TARGETS), set(config_sync.ROLES))
+        cfg = yaml.safe_load((ROOT / "fah.config.yml").read_text(encoding="utf-8"))
+        self.assertEqual(cfg["owner"], "free-autonomy-harness")
+        self.assertEqual(set(cfg["repos"]), set(config_sync.ROLES))
+        self.assertEqual(cfg["repos"]["proxy"], "fah-proxy")
+        self.assertEqual(cfg["repos"]["console"], "fah-console")
+        # load_shared принимает карту с proxy и отвергает её отсутствие.
+        shared = _shared("free-autonomy-harness", "fah-manage-settings")
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "fah.config.yml"
+            path.write_text(
+                config_sync.render_shared_block(shared) + "\nproviders: {}\n",
+                encoding="utf-8",
+            )
+            validated = config_sync.load_shared(path)
+            self.assertEqual(validated["repos"], shared["repos"])
+            self.assertEqual(validated["repos"]["proxy"], "fah-proxy")
+            no_proxy = dict(shared, repos={
+                r: n for r, n in shared["repos"].items() if r != "proxy"
+            })
+            path.write_text(config_sync.render_shared_block(no_proxy), encoding="utf-8")
+            with self.assertRaises(config_sync.ConfigSyncError):
+                config_sync.load_shared(path)
+
+    def test_check_fake_repo_set_with_proxy_passes(self) -> None:
+        shared = {
+            "owner": config_sync.REPO_ANCHOR["owner"],
+            "repos": dict(config_sync.REPO_ANCHOR["repos"]),
+        }
+        self.assertIn("proxy", shared["repos"])
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            for role, (loader_rel, test_rel) in config_sync.TARGETS.items():
+                target = base / role
+                target.mkdir()
+                (target / "fah.config.yml").write_text(
+                    config_sync.render_shared_block(shared) + "\nproviders: {}\n",
+                    encoding="utf-8",
+                )
+                if loader_rel is not None:
+                    assert test_rel is not None
+                    (target / loader_rel).parent.mkdir(parents=True, exist_ok=True)
+                    (target / loader_rel).write_text(
+                        _loader_text(
+                            shared["owner"], shared["repos"], config_sync.map_digest(shared)
+                        ),
+                        encoding="utf-8",
+                    )
+                    (target / test_rel).parent.mkdir(parents=True, exist_ok=True)
+                    (target / test_rel).write_text("", encoding="utf-8")
+                self.assertEqual(config_sync.check_target(target, shared, role), [], role)
+            proxy_dir = base / "proxy"
+            self.assertFalse((proxy_dir / "scripts").exists())
+            self.assertEqual(config_sync.apply_target(proxy_dir, shared, "proxy"), [])
 
     def test_load_shared_rejects_bad_roles(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

@@ -34,11 +34,12 @@ REPO_ANCHOR: dict[str, Any] = {
         "docs": "fah-docs",
         "connection": "fah-connection",
         "console": "fah-console",
+        "proxy": "fah-proxy",
     },
 }
 # sha256 канонического JSON карты (sort_keys, separators=(",", ":")) выше.
 REPO_MAP_SHA256 = (
-    "610077fd48a4db0ef5d8d0f72ff1cf93118baf4d87a8d18134606542e05fdcc0"
+    "4c3f6fc9ca0d09f0b64d98b0a8904f66f1bed7e7a11831d7bbfb400cf4c2a269"
 )
 _REPO_ANCHOR_ROLES = frozenset(REPO_ANCHOR["repos"])
 _REPO_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")

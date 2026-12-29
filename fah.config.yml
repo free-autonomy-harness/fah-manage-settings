@@ -11,6 +11,7 @@ repos:
   docs: fah-docs
   connection: fah-connection
   console: fah-console
+  proxy: fah-proxy
 # Шаблоны ключей (синк из manage): ТОЛЬКО имена семейств и диапазоны
 # индексов, значений нет. Кандидаты по шаблону: [family,
 # family_<from>..family_<to>]; из присутствующих в env выбирается
