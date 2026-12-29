@@ -49,11 +49,13 @@ LIMIT_ENV_PREFIX = "HARNESS_KEY_LIMIT_"
 DEFAULT_CORRIDOR = 1
 # Разрешённые top-level ключи конфига: providers читает этот inventory,
 # models.<alias> -- decision-клиент (Nemotron), merge -- retry-policy merge-train,
+# spec_merge -- allowlist/max_files доверенного merge SPEC PR (scripts/spec_merge.py),
 # version -- схема файла, owner/repos -- identity-карта A-39 (scripts/fah_config.py).
 # Неизвестный ключ по-прежнему fail-closed.
 _ALLOWED_TOP_LEVEL = frozenset(
     {
         "merge",
+        "spec_merge",
         "review_fix",
         "unconfirmed",
         "version",
