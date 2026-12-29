@@ -134,6 +134,16 @@ class ConfigLoadTest(unittest.TestCase):
             self.assertNotIn(forbidden, merge_text)
         self.assertTrue(ki.load_providers(CANONICAL))
 
+    def test_unconfirmed_label_section_is_allowed_and_secret_free(self) -> None:
+        # План 1.2: top-level unconfirmed: (имя env + дефолт лейбла PR) не
+        # должен валить inventory и не несёт секретов.
+        data = yaml.safe_load(CANONICAL.read_text(encoding="utf-8"))
+        self.assertIn("unconfirmed", data)
+        self.assertTrue(ki.load_providers(CANONICAL))
+        text = json.dumps(data["unconfirmed"]).lower()
+        for forbidden in ("token", "password", "secret"):
+            self.assertNotIn(forbidden, text)
+
     def test_harness_yml_parses(self) -> None:
         data = yaml.safe_load(HARNESS.read_text(encoding="utf-8"))
         self.assertEqual(data["version"], "1")

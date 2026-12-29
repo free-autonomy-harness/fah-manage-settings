@@ -1144,6 +1144,18 @@ def pre_dispatch_recheck(
             "TOCTOU recheck: PR больше не open/non-merged "
             f"(state={pr.get('state') or 'missing'}) -- dispatch отменён"
         )
+    label = mdm.pr_unconfirmed_label(prefix="merge_train")
+    labeled = mdm.pr_has_unconfirmed_label(pr, label)
+    if labeled is None:
+        return (
+            "TOCTOU recheck: labels PR не распознаны -- dispatch отменён "
+            "(fail-closed)"
+        )
+    if labeled:
+        return (
+            f"TOCTOU recheck: PR помечен {label} -- dispatch отменён "
+            "(merge отложен до снятия)"
+        )
     if is_self_channel(policy):
         drift = self_channel_policy_drift(gh_read, policy, decision.head_sha)
         if drift:
@@ -1878,6 +1890,11 @@ class RunHistory:
             head_sha = str(result.get("expected_head_sha") or "")
             if not mdm.SHA_RE.fullmatch(head_sha):
                 self.unattributed.append(_run_int_id(run))
+                continue
+            if result.get("deferred") is True:
+                # Отложенный merge (unconfirmed-лейбл): не потраченная
+                # попытка и не failure-барьер -- после снятия лейбла SHA
+                # оценивается заново.
                 continue
             review_unavailable_run_id = _result_int(
                 result, "review_unavailable_run_id"
@@ -3478,6 +3495,24 @@ def evaluate_channel(
             terminal=True,
         )
 
+    # Unconfirmed-лейбл на PR (merge-failure issue ещё не разобран): канал
+    # снимается с очереди НЕ терминально -- ни merge, ни review-fix, ни
+    # producer-dispatch; после снятия лейбла train оценит PR заново.
+    label = mdm.pr_unconfirmed_label(prefix="merge_train")
+    labeled = mdm.pr_has_unconfirmed_label(pr, label)
+    if labeled is None:
+        return _skip(
+            policy,
+            "labels PR не распознаны -- merge отложен (fail-closed)",
+            head_sha,
+        )
+    if labeled:
+        return _skip(
+            policy,
+            f"PR помечен {label}: merge отложен до снятия (unconfirmed issue)",
+            head_sha,
+        )
+
     try:
         mdm.validate_pr(pr, policy, head_sha, allow_blocked=True)
         mdm.validate_pr_context(pr, policy)
@@ -4609,6 +4644,20 @@ def plan_auto_channels(
             elif candidate.verdict != "candidate":
                 # duplicate-head/stacked/draft/missing-native/
                 # not-mergeable/missing-context -- не готов к каналу.
+                continue
+            auto_label = mdm.pr_unconfirmed_label(prefix="merge_train")
+            auto_names = tuple(getattr(candidate, "labels", ()) or ())
+            if any(
+                str(name).strip().casefold() == auto_label.casefold()
+                for name in auto_names
+            ):
+                skip(
+                    candidate.repo,
+                    candidate.pr,
+                    candidate.channel_id,
+                    f"PR помечен {auto_label}: канал не создаётся до снятия "
+                    "(unconfirmed issue)",
+                )
                 continue
             if same_repo(candidate.repo, MANAGE_REPO) and tuple(
                 candidate.allowed_paths

@@ -110,3 +110,13 @@ review_fix:
   HARNESS_REVIEW_FIX_DONE_STATES: [completed, success, failure, done]
   HARNESS_REVIEW_FIX_ACTIVE_TTL_MINUTES: 45
   HARNESS_REVIEW_FIX_REBUILD_FRESH_MINUTES: 10
+# unconfirmed: лейбл PR, пока merge-failure unconfirmed issue не разобран
+# (план 1.2). Пока лейбл на PR висит, merge-train снимает канал с очереди
+# (не терминально: ни merge, ни review-fix, ни producer-dispatch), merger
+# отказывает fail-closed перед PUT; после снятия лейбла PR оценивается
+# заново -- PR не закрывается и не reject'ится навсегда. Имя совпадает с
+# дефолтом fah-core (unconfirmed.labels.pr_unconfirmed). Только имя env и
+# дефолт: env HARNESS_UNCONFIRMED_PR_LABEL из repository variables имеет
+# приоритет; пусто/мусор -> default с warning. Секретов здесь нет.
+unconfirmed:
+  HARNESS_UNCONFIRMED_PR_LABEL: "harness:unconfirmed"

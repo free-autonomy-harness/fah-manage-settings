@@ -190,6 +190,8 @@ class FakeGH:
         issue_comments: list[dict] | None = None,
         commit_message: str = "",
         commit_date: str = "2026-01-01T00:00:00Z",
+        labels: list[dict] | None = None,
+        labels_after_dispatch: list[dict] | None = None,
     ) -> None:
         self.policy = policy or TEST_POLICY
         self.head_sha = head_sha
@@ -265,6 +267,15 @@ class FakeGH:
         self.issue_comments: list[dict] = list(issue_comments or [])
         self.commit_message: str = commit_message
         self.commit_date: str = commit_date
+        # Unconfirmed-лейбл PR (план 1.2): список labels; после dispatch
+        # можно подменить (TOCTOU-тест: лейбл появился между снимками).
+        # Отдельные имена: self.labels занят журналом POST /labels.
+        self.pr_labels = [dict(item) for item in (labels or [])]
+        self.pr_labels_after_dispatch = (
+            None
+            if labels_after_dispatch is None
+            else [dict(item) for item in labels_after_dispatch]
+        )
         self.deletes: list[str] = []
         self.patches: list[tuple[str, dict]] = []
         self.labels: list[tuple[str, dict]] = []
@@ -411,7 +422,13 @@ class FakeGH:
         raise AssertionError(f"unexpected GET {path}")
 
     def _pr_payload(self) -> dict:
+        current_labels = (
+            self.pr_labels_after_dispatch
+            if self.pr_labels_after_dispatch is not None and self.dispatches
+            else self.pr_labels
+        )
         pr: dict[str, object] = {
+            "labels": [dict(item) for item in current_labels],
             "state": self.state,
             "merged": self.merged,
             "merged_at": "2026-12-14T00:00:00Z" if self.merged else None,
@@ -9605,6 +9622,132 @@ class MainTest(unittest.TestCase):
             token=None,
         )
         self.assertEqual(rc, 1)
+
+
+class UnconfirmedLabelGateTest(unittest.TestCase):
+    """План 1.2: merger отказывает fail-closed, пока на PR unconfirmed-лейбл."""
+
+    def test_merger_refuses_labeled_pr_before_any_mutation(self) -> None:
+        gh = FakeGH(labels=[{"name": mdm.DEFAULT_PR_UNCONFIRMED_LABEL}])
+        with self.assertRaises(mdm.UnconfirmedLabelError) as ctx:
+            merge(gh)
+        self.assertIn(mdm.DEFAULT_PR_UNCONFIRMED_LABEL, str(ctx.exception))
+        self.assertEqual(gh.merge_calls, [])
+        self.assertEqual(gh.dispatches, [])
+        self.assertEqual(gh.core_dispatches, [])
+        self.assertFalse(ctx.exception.content_reject)
+        self.assertTrue(getattr(ctx.exception, "deferred", False))
+
+    def test_unlabeled_pr_merges(self) -> None:
+        gh = FakeGH(labels=[{"name": "harness:task"}])
+        result = merge(gh)
+        self.assertTrue(result["merged"])
+        self.assertEqual(len(gh.merge_calls), 1)
+
+    def test_label_appearing_before_put_blocks_merge(self) -> None:
+        # TOCTOU: на первом снимке лейбла нет, до review он появился --
+        # перед PUT merge гейт обязан отказать.
+        gh = FakeGH(
+            labels=[],
+            review_runs=[review_run()],
+            labels_after_dispatch=[{"name": mdm.DEFAULT_PR_UNCONFIRMED_LABEL}],
+        )
+        with self.assertRaises(mdm.UnconfirmedLabelError):
+            merge(gh)
+        self.assertEqual(gh.merge_calls, [])
+
+    def test_broken_labels_field_is_fail_closed(self) -> None:
+        gh = FakeGH()
+        gh.pull_states[TEST_POLICY.pr] = {"labels": "broken"}
+        with self.assertRaises(mdm.ManualDevMergeError) as ctx:
+            merge(gh)
+        self.assertNotIsInstance(ctx.exception, mdm.UnconfirmedLabelError)
+        self.assertEqual(gh.merge_calls, [])
+
+    def test_deferred_refusal_does_not_emit_merge_failure_signal(self) -> None:
+        gh = FakeGH(labels=[{"name": mdm.DEFAULT_PR_UNCONFIRMED_LABEL}])
+        result: dict = {}
+        with self.assertRaises(mdm.UnconfirmedLabelError):
+            merge(gh, result=result)
+        result["reason"] = "deferred"
+        self.assertIsNone(
+            mdm.build_merge_failure_signal(
+                mdm.UnconfirmedLabelError("x"), result
+            )
+        )
+
+    def test_main_marks_result_deferred_and_exits_nonzero(self) -> None:
+        gh = FakeGH(labels=[{"name": mdm.DEFAULT_PR_UNCONFIRMED_LABEL}])
+        with tempfile.TemporaryDirectory() as tmp:
+            out = str(Path(tmp) / "result.json")
+            argv = [
+                "--channel-id", TEST_POLICY.channel_id,
+                "--manifest", str(Path(tmp) / "channels.yml"),
+                "--expected-head-sha", HEAD_SHA,
+                "--reviewer-app-id", str(REVIEWER_APP_ID),
+                "--manage-app-id", str(MANAGE_APP_ID),
+                "--pause-value", "false",
+                "--lane", TEST_POLICY.repository,
+                "--out", out,
+            ]
+            Path(argv[3]).write_text(
+                policy_document_bytes(TEST_POLICY).decode("utf-8"),
+                encoding="utf-8",
+            )
+            with mock.patch.dict(os.environ, {"GH_TOKEN": "test-token"}), mock.patch.object(
+                mdm, "GitHub", return_value=gh
+            ), redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                rc = mdm.main(argv)
+            data = json.loads(Path(out).read_text(encoding="utf-8"))
+        self.assertEqual(rc, 1)
+        self.assertFalse(data["merged"])
+        self.assertTrue(data.get("deferred"))
+        self.assertIn(mdm.DEFAULT_PR_UNCONFIRMED_LABEL, data["reason"])
+        self.assertNotIn("merge_failure_signal", data)
+
+
+class UnconfirmedLabelConfigTest(unittest.TestCase):
+    """Имя лейбла: fah.config.yml unconfirmed -> env override -> default."""
+
+    def test_canonical_config_section(self) -> None:
+        doc = yaml.safe_load((ROOT / "fah.config.yml").read_text(encoding="utf-8"))
+        section = doc["unconfirmed"]
+        self.assertEqual(
+            section[mdm.PR_UNCONFIRMED_LABEL_ENV],
+            mdm.DEFAULT_PR_UNCONFIRMED_LABEL,
+        )
+        self.assertEqual(mdm.pr_unconfirmed_label({}), mdm.DEFAULT_PR_UNCONFIRMED_LABEL)
+
+    def test_env_overrides_config(self) -> None:
+        self.assertEqual(
+            mdm.pr_unconfirmed_label(
+                {mdm.PR_UNCONFIRMED_LABEL_ENV: "hold:unconfirmed"}
+            ),
+            "hold:unconfirmed",
+        )
+
+    def test_garbage_falls_back_to_default_with_warning(self) -> None:
+        for raw in ("bad label!", 123):
+            with self.subTest(raw=raw):
+                stderr = io.StringIO()
+                with redirect_stderr(stderr):
+                    value = mdm.pr_unconfirmed_label(
+                        {mdm.PR_UNCONFIRMED_LABEL_ENV: raw}
+                    )
+                self.assertEqual(value, mdm.DEFAULT_PR_UNCONFIRMED_LABEL)
+                self.assertIn("WARNING", stderr.getvalue())
+                self.assertIn(mdm.PR_UNCONFIRMED_LABEL_ENV, stderr.getvalue())
+
+    def test_workflow_passes_label_variable(self) -> None:
+        doc = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8")) or {}
+        steps = (doc.get("jobs") or {}).get("merge", {}).get("steps") or []
+        step = next(
+            s for s in steps if s.get("name") == "Merge manual-channel PR"
+        )
+        self.assertEqual(
+            step["env"][mdm.PR_UNCONFIRMED_LABEL_ENV],
+            "${{ vars." + mdm.PR_UNCONFIRMED_LABEL_ENV + " }}",
+        )
 
 
 class WorkflowTest(unittest.TestCase):

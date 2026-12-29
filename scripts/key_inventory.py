@@ -55,6 +55,7 @@ _ALLOWED_TOP_LEVEL = frozenset(
     {
         "merge",
         "review_fix",
+        "unconfirmed",
         "version",
         "providers",
         "models",
