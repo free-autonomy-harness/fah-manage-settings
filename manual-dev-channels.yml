@@ -18802,3 +18802,19 @@ channels:
       - tests/test_harness_key_inventory.py
       - tests/test_manual_dev_merge.py
       - tests/test_merge_train.py
+
+  fah-manage-settings-601:
+    # Self-channel for #601 auto/channel/fah-manage-settings-575-88db4b5e887c
+    # generated_at 2026-12-29; head/native/mergeable are validated live by the trusted merger
+    # snapshot is not authoritative
+    enabled: true
+    repository: free-autonomy-harness/fah-manage-settings
+    base_ref: main
+    head_ref: auto/channel/fah-manage-settings-575-88db4b5e887c
+    pr: 601
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - manual-dev-channels.yml
+      - tests/test_manual_dev_merge.py
