@@ -19247,3 +19247,18 @@ channels:
       - tests/test_gitleaks_gate.py
       - tests/test_progress.py
       - tests/test_review_fix_run_answer.py
+
+  fah-manage-settings-623:
+    # Self-channel for #623 auto/channel/fah-work-190-8d9740805022; generated_at 2026-12-29
+    # head/native/mergeable are validated live by the trusted merger; snapshot is not authoritative
+    enabled: true
+    repository: free-autonomy-harness/fah-manage-settings
+    base_ref: main
+    head_ref: auto/channel/fah-work-190-8d9740805022
+    pr: 623
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - manual-dev-channels.yml
+      - tests/test_manual_dev_merge.py
