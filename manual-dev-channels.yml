@@ -19657,3 +19657,19 @@ channels:
     allowed_paths:
       - manual-dev-channels.yml
       - tests/test_manual_dev_merge.py
+
+  fah-connection-28:
+    # Verified head 42933b04053ac79ecea6bcc25151b21ef4870a89; native test=success
+    # mergeable_state=clean; added 2026-12-29 for free-autonomy-harness/fah-connection#28
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-connection
+    base_ref: main
+    head_ref: fix/conn-bus-bounded-stdin
+    pr: 28
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - fah_connection/bus.py
+      - tests/test_bus.py
