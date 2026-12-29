@@ -19136,3 +19136,49 @@ channels:
     allowed_paths:
       - manual-dev-channels.yml
       - tests/test_manual_dev_merge.py
+
+  core-481:
+    # Verified head bf5fabdc1b9253e82830f313348595ce84374bd8; native test=success
+    # mergeable_state=blocked; added 2026-12-29 for free-autonomy-harness/fah-core#481
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-core
+    base_ref: main
+    head_ref: fix/core-audit5-p2b
+    pr: 481
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - .github/workflows/ab-compare.yml
+      - .github/workflows/app-check.yml
+      - .github/workflows/daily.yml
+      - .github/workflows/give-up.yml
+      - .github/workflows/issues-cleanup.yml
+      - .github/workflows/scaffold.yml
+      - .github/workflows/selftest.yml
+      - .github/workflows/target-register.yml
+      - deploy/scaffold.py
+      - publish/deploy.py
+      - scripts/health.py
+      - scripts/repo_new.py
+      - tests/test_actor_gates_workflows.py
+      - tests/test_deploy.py
+      - tests/test_health_review_fixes.py
+      - tests/test_repo_new.py
+      - tests/test_scaffold.py
+
+  fah-manage-settings-621:
+    # Self-channel for #621 auto/channel/fah-core-481-bf5fabdc1b92; generated_at 2026-12-29
+    # head/native/mergeable are validated live by the trusted merger; snapshot is not authoritative
+    enabled: true
+    repository: free-autonomy-harness/fah-manage-settings
+    base_ref: main
+    head_ref: auto/channel/fah-core-481-bf5fabdc1b92
+    pr: 621
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - manual-dev-channels.yml
+      - tests/test_manual_dev_merge.py
