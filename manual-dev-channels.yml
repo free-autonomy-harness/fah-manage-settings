@@ -20142,3 +20142,19 @@ channels:
     allowed_paths:
       - manual-dev-channels.yml
       - tests/test_manual_dev_merge.py
+
+  fah-shell-75:
+    # Verified head af4b400fa9c8537f029b43beaedcf0b3b0108e9e; native unit=success,parity=success
+    # mergeable_state=clean; added 2026-12-29 for free-autonomy-harness/fah-shell#75
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-shell
+    base_ref: main
+    head_ref: fix/shell-abcompare-regex-dedup
+    pr: 75
+    native_checks: [unit, parity]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - scripts/ab_compare.py
+      - tests/test_ab_compare.py
