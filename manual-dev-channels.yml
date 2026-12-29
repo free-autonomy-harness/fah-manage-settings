@@ -20292,3 +20292,18 @@ channels:
       - scripts/probe_budget.py
       - tests/test_ab_report.py
       - tests/test_probe_budget.py
+
+  fah-manage-settings-650:
+    # Self-channel for #650 auto/channel/fah-shell-76-a0f1388cffa0; generated_at 2026-12-29
+    # head/native/mergeable are validated live by the trusted merger; snapshot is not authoritative
+    enabled: true
+    repository: free-autonomy-harness/fah-manage-settings
+    base_ref: main
+    head_ref: auto/channel/fah-shell-76-a0f1388cffa0
+    pr: 650
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - manual-dev-channels.yml
+      - tests/test_manual_dev_merge.py
