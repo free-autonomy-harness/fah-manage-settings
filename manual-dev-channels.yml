@@ -18650,3 +18650,19 @@ channels:
     allowed_paths:
       - manual-dev-channels.yml
       - tests/test_manual_dev_merge.py
+
+  core-476:
+    # Verified head 12be6d94454fd55f99108285da21bddf280d395c; native test=success
+    # mergeable_state=blocked; added 2026-12-29 for free-autonomy-harness/fah-core#476
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-core
+    base_ref: main
+    head_ref: feat/snap-triage-harness2
+    pr: 476
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - scripts/snap_triage.py
+      - tests/test_snap_triage.py
