@@ -19931,3 +19931,18 @@ channels:
       - tests/test_console.py
       - tests/test_module_contract.py
       - tests/test_sources.py
+
+  fah-manage-settings-685:
+    # Self-channel for #685 auto/channel/fah-connection-41-46b810206b6a; generated_at 2026-12-29
+    # head/native/mergeable are validated live by the trusted merger; snapshot is not authoritative
+    enabled: true
+    repository: free-autonomy-harness/fah-manage-settings
+    base_ref: main
+    head_ref: auto/channel/fah-connection-41-46b810206b6a
+    pr: 685
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - manual-dev-channels.yml
+      - tests/test_manual_dev_merge.py
