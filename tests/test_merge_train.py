@@ -360,6 +360,7 @@ class MergeTrainTestCase(unittest.TestCase):
                 mt.NATIVE_RERUNS_ENV: "",
                 mt.NATIVE_RETRYABLE_CONCLUSIONS_ENV: "",
                 mt.PRODUCER_ATTEMPTS_ENV: "",
+                mt.PRODUCER_ATTEMPTS_COOLDOWN_ENV: "",
                 mt.PRODUCER_PENDING_TTL_ENV: "",
                 mt.PRODUCER_DISPATCH_LIMIT_ENV: "",
                 mt.RETRY_BACKOFF_ENV: "",
@@ -1357,6 +1358,7 @@ class RetryPolicyConfigTest(unittest.TestCase):
             ("cancelled", "timed_out", "startup_failure"),
         )
         self.assertEqual(policy.max_producer_attempts, 2)
+        self.assertEqual(policy.producer_attempts_cooldown_minutes, 60.0)
         self.assertEqual(policy.producer_pending_ttl_minutes, 30.0)
         self.assertEqual(policy.producer_dispatch_limit, 1)
         self.assertEqual(policy.retry_backoff_seconds, 60.0)
@@ -1371,6 +1373,7 @@ class RetryPolicyConfigTest(unittest.TestCase):
                 mt.NATIVE_RERUNS_ENV: "2",
                 mt.NATIVE_RETRYABLE_CONCLUSIONS_ENV: "timed_out, CANCELLED",
                 mt.PRODUCER_ATTEMPTS_ENV: "5",
+                mt.PRODUCER_ATTEMPTS_COOLDOWN_ENV: "45",
                 mt.PRODUCER_PENDING_TTL_ENV: "15",
                 mt.PRODUCER_DISPATCH_LIMIT_ENV: "2",
                 mt.RETRY_BACKOFF_ENV: "30",
@@ -1385,6 +1388,7 @@ class RetryPolicyConfigTest(unittest.TestCase):
             policy.native_retryable_conclusions, ("timed_out", "cancelled")
         )
         self.assertEqual(policy.max_producer_attempts, 5)
+        self.assertEqual(policy.producer_attempts_cooldown_minutes, 45.0)
         self.assertEqual(policy.producer_pending_ttl_minutes, 15.0)
         self.assertEqual(policy.producer_dispatch_limit, 2)
         self.assertEqual(policy.retry_backoff_seconds, 30.0)
@@ -1400,6 +1404,7 @@ class RetryPolicyConfigTest(unittest.TestCase):
                 mt.NATIVE_RERUNS_ENV,
                 mt.NATIVE_RETRYABLE_CONCLUSIONS_ENV,
                 mt.PRODUCER_ATTEMPTS_ENV,
+                mt.PRODUCER_ATTEMPTS_COOLDOWN_ENV,
                 mt.PRODUCER_PENDING_TTL_ENV,
                 mt.PRODUCER_DISPATCH_LIMIT_ENV,
                 mt.RETRY_BACKOFF_ENV,
@@ -1489,6 +1494,7 @@ class RetryPolicyConfigTest(unittest.TestCase):
                 mt.NATIVE_RERUNS_ENV,
                 mt.NATIVE_RETRYABLE_CONCLUSIONS_ENV,
                 mt.PRODUCER_ATTEMPTS_ENV,
+                mt.PRODUCER_ATTEMPTS_COOLDOWN_ENV,
                 mt.PRODUCER_PENDING_TTL_ENV,
                 mt.PRODUCER_DISPATCH_LIMIT_ENV,
                 mt.RETRY_BACKOFF_ENV,
@@ -4761,6 +4767,146 @@ class ProducerTest(MergeTrainTestCase):
         decision = json.loads(stdout)["decisions"][0]
         self.assertIn("producer-attempt cap", decision["reason"])
 
+    def test_producer_attempts_exhausted_same_head_is_deferred_not_terminal(
+        self,
+    ) -> None:
+        # Исчерпанный на одном head бюджет попыток -- non-terminal deferred:
+        # не dispatch сейчас, но и не вечная смерть задачи.
+        policy = self.core_channel()
+        self.setup_channel(policy)
+        self.set_protection(policy.repository, ["harness/verify"])
+        self.set_statuses(
+            policy.repository,
+            HEAD_SHA,
+            [
+                ("harness/verify", "failure", "[infra] first"),
+                ("harness/verify", "failure", "[infra] second"),
+            ],
+        )
+        decision = self.evaluate(policy, retry=mt.RetryPolicy(max_producer_attempts=2))
+        self.assertEqual(decision.action, "skip")
+        self.assertFalse(decision.terminal)
+        self.assertIn("deferred (non-terminal)", decision.reason)
+        self.assertEqual(decision.stage, "producer")
+        self.assertEqual(decision.attempt, 2)
+        self.assertEqual(decision.cap, 2)
+        self.assertGreater(decision.backoff, 0.0)
+
+    def test_producer_attempts_cooldown_redispatches_same_head(self) -> None:
+        # Тот же head SHA: внутри cooldown'а dispatch'а нет (анти-loop для
+        # одного и того же head сохранён), после cooldown'а попытка снова
+        # разрешена. Даты попыток старше окна cooldown'а.
+        policy = self.core_channel()
+        self.setup_channel(policy)
+        self.set_protection(policy.repository, ["harness/verify"])
+        self.set_producer_runs(policy.repository, "verify-pr.yml")
+        old_ts = "2020-01-01T00:00:00Z"
+        self.set_statuses(
+            policy.repository,
+            HEAD_SHA,
+            [
+                ("harness/verify", "failure", "[infra] first", "https://example.test/run/2"),
+                ("harness/verify", "failure", "[infra] second", "https://example.test/run/1"),
+            ],
+        )
+        for known, value in self.reader._gets:
+            if known == f"/repos/{policy.repository}/commits/{HEAD_SHA}/statuses":
+                value[0]["updated_at"] = old_ts
+                value[1]["updated_at"] = old_ts
+        manifest = self.write_manifest(policy)
+        code, stdout, stderr = self.run_cli(
+            self.base_argv(manifest) + ["--apply"]
+        )
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual(len(self.app.posts), 1)
+        self.assertIn("verify-pr.yml/dispatches", self.app.posts[0][0])
+        decision = json.loads(stdout)["decisions"][0]
+        self.assertEqual(decision["action"], "dispatch_producer")
+        self.assertIn("stage=producer attempt=0 cap=2 class=retryable action=dispatch", stderr)
+
+    def test_producer_attempts_within_cooldown_still_stops_same_head(self) -> None:
+        # Анти-loop: свежие попытки на том же head (в окне cooldown'а) не
+        # дают повторного dispatch'а, даже если они уже исчерпали cap.
+        policy = self.core_channel()
+        self.setup_channel(policy)
+        self.set_protection(policy.repository, ["harness/verify"])
+        self.set_statuses(
+            policy.repository,
+            HEAD_SHA,
+            [
+                ("harness/verify", "failure", "[infra] first", "https://example.test/run/2"),
+                ("harness/verify", "failure", "[infra] second", "https://example.test/run/1"),
+            ],
+        )
+        for known, value in self.reader._gets:
+            if known == f"/repos/{policy.repository}/commits/{HEAD_SHA}/statuses":
+                value[0]["updated_at"] = "2099-01-01T00:00:00Z"
+                value[1]["updated_at"] = "2099-01-01T00:00:00Z"
+        manifest = self.write_manifest(policy)
+        code, stdout, _ = self.run_cli(
+            self.base_argv(manifest) + ["--apply"]
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(self.app.posts, [])
+        decision = json.loads(stdout)["decisions"][0]
+        self.assertEqual(decision["action"], "skip")
+        self.assertIn("producer-attempt cap", decision["reason"])
+        self.assertIn("deferred (non-terminal)", decision["reason"])
+
+    def test_producer_new_head_gets_fresh_budget(self) -> None:
+        # Новый head SHA (push/пересборка ветки) получает свежий бюджет
+        # попыток: исчерпание на старом head не блокирует новый.
+        policy = self.core_channel()
+        self.setup_channel(policy)
+        self.set_protection(policy.repository, ["harness/verify"])
+        self.set_statuses(
+            policy.repository,
+            HEAD_SHA,
+            [
+                ("harness/verify", "failure", "[infra] first"),
+                ("harness/verify", "failure", "[infra] second"),
+            ],
+        )
+        old_decision = self.evaluate(policy, retry=mt.RetryPolicy(max_producer_attempts=2))
+        self.assertEqual(old_decision.action, "skip")
+        self.assertIn("deferred (non-terminal)", old_decision.reason)
+        # PR уехал на новый head: статусов на нём нет -- старый бюджет не
+        # переносится.
+        self.setup_channel(policy, sha=OTHER_SHA)
+        self.set_producer_runs(policy.repository, "verify-pr.yml")
+        self.set_statuses(policy.repository, OTHER_SHA, [])
+        new_decision = self.evaluate(policy, retry=mt.RetryPolicy(max_producer_attempts=2))
+        self.assertEqual(new_decision.action, "dispatch_producer")
+        self.assertEqual(new_decision.head_sha, OTHER_SHA)
+        self.assertEqual(new_decision.attempt, 0)
+        self.assertEqual(new_decision.cap, 2)
+
+    def test_producer_attempts_cooldown_garbage_falls_back_to_default(self) -> None:
+        stderr = io.StringIO()
+        with redirect_stderr(stderr):
+            policy = mt.retry_policy(
+                {
+                    mt.PRODUCER_ATTEMPTS_ENV: "garbage",
+                    mt.PRODUCER_ATTEMPTS_COOLDOWN_ENV: "garbage",
+                },
+                config_path="/nonexistent/fah.config.yml",
+            )
+        self.assertEqual(policy, mt.RetryPolicy())
+        self.assertEqual(policy.max_producer_attempts, 2)
+        self.assertEqual(policy.producer_attempts_cooldown_minutes, 60.0)
+        self.assertIn("WARNING", stderr.getvalue())
+        for raw in ("0", "-5", "nan", "inf"):
+            with self.subTest(raw=raw):
+                with redirect_stderr(io.StringIO()):
+                    bad = mt.retry_policy(
+                        {mt.PRODUCER_ATTEMPTS_COOLDOWN_ENV: raw},
+                        config_path="/nonexistent/fah.config.yml",
+                    )
+                self.assertEqual(
+                    bad.producer_attempts_cooldown_minutes,
+                    mt.DEFAULT_PRODUCER_ATTEMPTS_COOLDOWN_MINUTES,
+                )
+
     def test_stale_pending_producer_run_allows_retry_after_ttl(self) -> None:
         policy = self.core_channel()
         self.setup_channel(policy)
@@ -7382,6 +7528,7 @@ class WorkflowTest(unittest.TestCase):
             mt.NATIVE_RERUNS_ENV,
             mt.NATIVE_RETRYABLE_CONCLUSIONS_ENV,
             mt.PRODUCER_ATTEMPTS_ENV,
+            mt.PRODUCER_ATTEMPTS_COOLDOWN_ENV,
             mt.PRODUCER_PENDING_TTL_ENV,
             mt.PRODUCER_DISPATCH_LIMIT_ENV,
             mt.RETRY_BACKOFF_ENV,
