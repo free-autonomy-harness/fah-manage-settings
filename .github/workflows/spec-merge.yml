@@ -6,10 +6,22 @@ name: manage / spec-merge
 # человека, иначе цикл «done -> требования в SPEC.md -> надзор от
 # спецификации» встаёт на ручном шаге.
 #
-# Guard: `scripts/spec_merge.py` сливает ТОЛЬКО PR, меняющие ровно один
-# data-файл из --allowed-files (по умолчанию SPEC.md). Код в такой PR не
-# попадёт. Обход branch protection возможен, потому что у Admin App есть
-# `Administration: write`, а в целевых репо `enforce_admins=false`.
+# Guard (fail-closed, scripts/spec_merge.py):
+#   * actor gate: автоматический dispatch — только от harness-бота
+#     (vars.HARNESS_BOT_ACTOR || 'free-autonomy-harness-bot[bot]'), ручной —
+#     только от vars.HARNESS_OPERATOR; любой другой actor отклоняется до
+#     создания Admin App token;
+#   * allowlist файлов — из fah.config.yml (`spec_merge.allowed_files`,
+#     env-override SPEC_MERGE_ALLOWED_FILES); input `allowed_files` может
+#     только СУЖАТЬ его, расширить нельзя;
+#   * список файлов PR читается всеми страницами с лимитом
+#     `spec_merge.max_files` (env SPEC_MERGE_MAX_FILES); превышение — отказ;
+#   * merge пришпилен к точному head SHA (обязательный input `head_sha`,
+#     40 lowercase hex): сверка до проверки файлов и повторно прямо перед
+#     merge, плюс `sha` в payload merge.
+# Код в такой PR не попадёт. Обход branch protection возможен, потому что у
+# Admin App есть `Administration: write`, а в целевых репо
+# `enforce_admins=false`.
 on:
   workflow_dispatch:
     inputs:
@@ -21,11 +33,15 @@ on:
         description: "номер PR со SPEC.md"
         required: true
         type: string
+      head_sha:
+        description: "ожидаемый head SHA PR (ровно 40 hex-символов, lowercase)"
+        required: true
+        type: string
       allowed_files:
-        description: "разрешённые файлы (через запятую); по умолчанию SPEC.md"
+        description: "сужение allowlist из fah.config.yml (через запятую); пусто = весь allowlist"
         required: false
         type: string
-        default: "SPEC.md"
+        default: ""
 
 permissions:
   contents: read
@@ -49,6 +65,26 @@ jobs:
         with:
           python-version: "3.12"
 
+      # Actor-гейт (паритет с kernel-merge): автоматический dispatch — только
+      # от harness-бота (его диспатчит test-user), ручной — только от
+      # оператора. Иначе fail-closed до создания App-токена.
+      - name: Actor gate
+        env:
+          ACTOR: ${{ github.actor }}
+          OPERATOR: ${{ vars.HARNESS_OPERATOR }}
+          BOT_ACTOR: ${{ vars.HARNESS_BOT_ACTOR || 'free-autonomy-harness-bot[bot]' }}
+        run: |
+          if [ -n "$BOT_ACTOR" ] && [ "$ACTOR" = "$BOT_ACTOR" ]; then
+            echo "actor '$ACTOR' — harness bot (автоматический spec-merge)"
+            exit 0
+          fi
+          if [ -n "$OPERATOR" ] && [ "$ACTOR" = "$OPERATOR" ]; then
+            echo "actor '$ACTOR' — оператор"
+            exit 0
+          fi
+          echo "::error::actor '$ACTOR' не вправе запускать spec-merge (ожидается '$BOT_ACTOR' или HARNESS_OPERATOR)"
+          exit 1
+
       # Намеренно БЕЗ permission-*: токен берёт все права установки App
       # (Administration: write нужен, чтобы обойти branch protection).
       - name: Admin App token
@@ -64,13 +100,19 @@ jobs:
           GH_TOKEN: ${{ steps.app.outputs.token }}
           MERGE_REPO: ${{ inputs.repo }}
           MERGE_PR: ${{ inputs.pr }}
+          MERGE_HEAD_SHA: ${{ inputs.head_sha }}
           ALLOWED_FILES: ${{ inputs.allowed_files }}
         run: |
-          python3 scripts/spec_merge.py \
-            --repo "$MERGE_REPO" \
-            --pr "$MERGE_PR" \
-            --allowed-files "$ALLOWED_FILES" \
+          args=(
+            --repo "$MERGE_REPO"
+            --pr "$MERGE_PR"
+            --head-sha "$MERGE_HEAD_SHA"
             --out spec-merge-result.json
+          )
+          if [ -n "$ALLOWED_FILES" ]; then
+            args+=(--allowed-files "$ALLOWED_FILES")
+          fi
+          python3 scripts/spec_merge.py "${args[@]}"
 
       - name: Append result to step summary
         if: always()

@@ -121,3 +121,15 @@ review_fix:
 # приоритет; пусто/мусор -> default с warning. Секретов здесь нет.
 unconfirmed:
   HARNESS_UNCONFIRMED_PR_LABEL: "harness:unconfirmed"
+
+# spec_merge: декларативный allowlist доверенного merge SPEC PR
+# (scripts/spec_merge.py, workflow manage / spec-merge). Только имена
+# файлов и верхняя граница числа файлов PR: секретов здесь нет и быть не
+# может. Env-override: SPEC_MERGE_ALLOWED_FILES (через запятую) и
+# SPEC_MERGE_MAX_FILES. --allowed-files workflow может только СУЖАТЬ
+# allowed_files из этого файла. Секция per-repo (не синхронизируется
+# config_sync).
+spec_merge:
+  allowed_files:
+    - SPEC.md
+  max_files: 1000
