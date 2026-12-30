@@ -7773,6 +7773,7 @@ class PathPolicyTest(unittest.TestCase):
             self.assertIn(allowed, reason)
 
     def test_immune_paths_are_always_rejected(self) -> None:
+        # immune_review.enabled=false: прежний hard ban по immune-пути.
         for name in (
             "verify/scripts/meta_review.py",
             "manage-settings/scripts/merge.py",
@@ -7780,8 +7781,11 @@ class PathPolicyTest(unittest.TestCase):
         ):
             with self.subTest(name=name):
                 gh = FakeGH(files=[name])
-                with self.assertRaises(mdm.ManualDevMergeError):
-                    merge(gh)
+                with mock.patch.object(
+                    mdm, "_immune_review_enabled", return_value=False
+                ):
+                    with self.assertRaises(mdm.ManualDevMergeError):
+                        merge(gh)
                 self.assertEqual(gh.merge_calls, [])
 
     def test_rename_and_unsafe_path_are_rejected(self) -> None:
