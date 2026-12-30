@@ -29,6 +29,7 @@
 from __future__ import annotations
 
 import argparse
+import errno
 import json
 import os
 import re
@@ -41,6 +42,7 @@ from typing import Any, Mapping
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from gh import GitHub, GitHubError  # noqa: E402
+import harness_config as hc  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_CONFIG_PATH = ROOT / "fah.config.yml"
@@ -52,6 +54,9 @@ ENV_MAX_FILES = "SPEC_MERGE_MAX_FILES"
 DEFAULT_MAX_FILES = 1000
 FILES_PER_PAGE = 100
 HEAD_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+# fah.config.yml — оператор-локальный доверенный конфиг; лимит переиспользует
+# harness_config.MAX_FILE_BYTES (256 КиБ).
+MAX_CONFIG_FILE_BYTES = hc.MAX_FILE_BYTES
 
 
 class SpecMergeError(RuntimeError):
@@ -66,11 +71,23 @@ class SpecMergeConfig:
     max_files: int
 
 
+def _read_config_text(path: Path) -> str:
+    """Прочитать fah.config.yml с лимитом байт (symlink-follow допустим)."""
+    with path.open("rb") as fh:
+        raw = fh.read(MAX_CONFIG_FILE_BYTES + 1)
+    if len(raw) > MAX_CONFIG_FILE_BYTES:
+        raise OSError(
+            errno.EFBIG,
+            f"config too large (> {MAX_CONFIG_FILE_BYTES} bytes; fail-closed): {path}",
+        )
+    return raw.decode("utf-8")
+
+
 def _config_section(config_path: str | Path | None) -> dict[str, Any]:
     """Секция `spec_merge` из fah.config.yml (fail-closed на битом файле)."""
     path = DEFAULT_CONFIG_PATH if config_path is None else Path(config_path)
     try:
-        raw = path.read_text(encoding="utf-8")
+        raw = _read_config_text(path)
     except FileNotFoundError:
         return {}
     except OSError as exc:

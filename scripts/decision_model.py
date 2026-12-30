@@ -37,6 +37,7 @@ length`` -- явная ошибка: обрезанный JSON не приним
 """
 from __future__ import annotations
 
+import errno
 import json
 import math
 import os
@@ -50,6 +51,9 @@ from pathlib import Path
 from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
+_SCRIPTS_DIR = Path(__file__).resolve().parent
+if str(_SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(_SCRIPTS_DIR))
 CONFIG_PATH = ROOT / "fah.config.yml"
 
 DEFAULT_ALIAS = "snap"
@@ -92,6 +96,11 @@ MAX_ATTEMPTS = 3
 BACKOFF_SECONDS = (1.0, 2.0)
 MAX_RETRY_AFTER = 60.0
 PROBABILITY_TOLERANCE = 0.01
+# Ответ провайдера (JSON chat-completions) ограничен по размеру до json.loads;
+# лимит переиспользует harness_config.MAX_FILE_BYTES (256 КиБ).
+import harness_config as hc  # noqa: E402
+
+MAX_RESPONSE_BYTES = hc.MAX_FILE_BYTES
 
 QUESTION_TYPES = frozenset({"noul", "choice", "score"})
 _QUESTION_FIELDS = frozenset({"name", "type", "instructions", "criteria"})
@@ -169,6 +178,18 @@ def _require_probability(value: Any, label: str) -> float:
 
 
 # -------------------------------------------------------------------- config
+def _read_config_text(path: Path, max_bytes: int = hc.MAX_FILE_BYTES) -> str:
+    """Прочитать fah.config.yml с лимитом байт (symlink-follow допустим)."""
+    with path.open("rb") as fh:
+        raw = fh.read(max_bytes + 1)
+    if len(raw) > max_bytes:
+        raise OSError(
+            errno.EFBIG,
+            f"config too large (> {max_bytes} bytes; fail-closed): {path}",
+        )
+    return raw.decode("utf-8")
+
+
 def _load_models() -> dict[str, Any]:
     """Блок ``models`` из fah.config.yml; пустой dict, если файла нет."""
     path = CONFIG_PATH
@@ -181,7 +202,7 @@ def _load_models() -> dict[str, Any]:
             "PyYAML is required to read fah.config.yml"
         ) from exc
     try:
-        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        data = yaml.safe_load(_read_config_text(path, hc.MAX_FILE_BYTES)) or {}
     except OSError as exc:
         raise DecisionModelError(f"cannot read fah.config.yml: {exc}") from exc
     except yaml.YAMLError as exc:
@@ -423,7 +444,7 @@ def _retry_after(exc: urllib.error.HTTPError) -> float | None:
 def _http_error_detail(exc: urllib.error.HTTPError, key: str) -> str:
     """Короткий безопасный detail ошибки: error_type/message, без ключа."""
     try:
-        raw = exc.read().decode("utf-8", "replace")
+        raw = exc.read(MAX_RESPONSE_BYTES).decode("utf-8", "replace")
     except Exception:  # noqa: BLE001 - тело ошибки не обязано читаться
         raw = ""
     detail = ""
@@ -473,7 +494,7 @@ def _post_json(
         request = urllib.request.Request(url, data=body, headers=headers, method="POST")
         try:
             with urllib.request.urlopen(request, timeout=remaining) as response:
-                raw = response.read()
+                raw = response.read(MAX_RESPONSE_BYTES + 1)
         except urllib.error.HTTPError as exc:
             detail = _http_error_detail(exc, key)
             retryable = exc.code == 429 or 500 <= exc.code <= 599
@@ -496,6 +517,11 @@ def _post_json(
                 raise last_error from exc
             _sleep(backoff)
             continue
+        if len(raw) > MAX_RESPONSE_BYTES:
+            raise DecisionModelError(
+                f"decision API response too large "
+                f"(> {MAX_RESPONSE_BYTES} bytes; fail-closed)"
+            )
         if not raw:
             raise DecisionModelError("decision API returned an empty body")
         try:

@@ -32,6 +32,7 @@ CLI::
 from __future__ import annotations
 
 import argparse
+import errno
 import json
 import os
 import re
@@ -42,6 +43,8 @@ from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 import yaml
+
+import harness_config as hc
 
 FILENAME = "fah.config.yml"
 LEGACY_SLOTS_ENV = "HARNESS_KEY_SLOTS"
@@ -124,11 +127,28 @@ def _is_int(raw: Any) -> bool:
     return isinstance(raw, int) and not isinstance(raw, bool)
 
 
+# fah.config.yml — оператор-локальный доверенный конфиг; лимит выровнен
+# с harness_config.MAX_FILE_BYTES (256 КиБ).
+MAX_CONFIG_FILE_BYTES = hc.MAX_FILE_BYTES
+
+
+def _read_config_text(path: Path) -> str:
+    """Прочитать fah.config.yml с лимитом байт (symlink-follow допустим)."""
+    with path.open("rb") as fh:
+        raw = fh.read(MAX_CONFIG_FILE_BYTES + 1)
+    if len(raw) > MAX_CONFIG_FILE_BYTES:
+        raise OSError(
+            errno.EFBIG,
+            f"config too large (> {MAX_CONFIG_FILE_BYTES} bytes; fail-closed): {path}",
+        )
+    return raw.decode("utf-8")
+
+
 def load_providers(path: str | Path = FILENAME) -> tuple[Provider, ...]:
     """Прочитать и провалидировать fah.config.yml (без значений)."""
     config_path = Path(path)
     try:
-        data = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+        data = yaml.safe_load(_read_config_text(config_path))
     except yaml.YAMLError as exc:
         mark = getattr(exc, "problem_mark", None)
         where = f":{mark.line + 1}:{mark.column + 1}" if mark is not None else ""

@@ -46,10 +46,12 @@ CLI: python3 scripts/reconcile.py --config harness.yml [--owner O]
 from __future__ import annotations
 
 import argparse
+import errno
 import hashlib
 import json
 import os
 import re
+import stat
 import sys
 import tempfile
 from dataclasses import dataclass, field
@@ -76,6 +78,10 @@ STALE_MARKER_PREFIX = "<!-- harness-yml-drift-stale:"
 
 # Managed index (§11 Q2): что харнес реально считает своим в GitHub.
 LOCK_FILENAME = "harness.lock.yml"
+# harness.lock.yml — checkout/PR-derived файл: читаем bounded + no-follow;
+# лимит выровнен с harness_config.MAX_FILE_BYTES (256 КиБ).
+MAX_LOCK_FILE_BYTES = hc.MAX_FILE_BYTES
+_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
 LOCK_VERSION = "1"
 LOCK_TOP_KEYS = frozenset({"lock_version", "harness_schema", "variables"})
 LOCK_ENTRY_KEYS = frozenset({"scope", "copies"})
@@ -251,6 +257,54 @@ def parse_lock(document: Any, *, filename: str = LOCK_FILENAME) -> LockConfig:
     )
 
 
+def _read_lock_bytes(path: Path) -> bytes:
+    """Прочитать harness.lock.yml без симлинков и с лимитом байт.
+
+    lock — checkout/PR-derived файл; lstat + O_NOFOLLOW + fstat(S_ISREG),
+    как в repo-паттерне bounded no-follow чтения. Превышение размера —
+    hc.ConfigError (существующий error-path load_strict).
+    """
+    lst = os.lstat(path)
+    if stat.S_ISLNK(lst.st_mode):
+        raise OSError(errno.ELOOP, f"symlink rejected (fail-closed): {path}")
+    try:
+        fd = os.open(path, os.O_RDONLY | _NOFOLLOW)
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise OSError(
+                errno.ELOOP, f"symlink rejected (fail-closed): {path}"
+            ) from exc
+        raise
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise OSError(
+                errno.EINVAL, f"not a regular file (fail-closed): {path}"
+            )
+        if st.st_size > MAX_LOCK_FILE_BYTES:
+            raise hc.ConfigError(
+                (),
+                f"file too large ({st.st_size} bytes > {MAX_LOCK_FILE_BYTES})",
+                filename=path.name,
+            )
+        with os.fdopen(fd, "rb") as fh:
+            fd = -1
+            raw = fh.read(MAX_LOCK_FILE_BYTES + 1)
+    finally:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+    if len(raw) > MAX_LOCK_FILE_BYTES:
+        raise hc.ConfigError(
+            (),
+            f"file too large ({len(raw)} bytes > {MAX_LOCK_FILE_BYTES})",
+            filename=path.name,
+        )
+    return raw
+
+
 def load_lock(path: Path, *, required: bool = False) -> LockConfig | None:
     """Прочитать harness.lock.yml; отсутствие файла = нет индекса (не ошибка)."""
     if not path.exists():
@@ -259,7 +313,7 @@ def load_lock(path: Path, *, required: bool = False) -> LockConfig | None:
                 (), f"lock file not found: {path}", filename=str(path)
             )
         return None
-    loaded = hc.load_strict(path.read_bytes(), filename=path.name)
+    loaded = hc.load_strict(_read_lock_bytes(path), filename=path.name)
     return parse_lock(loaded.data, filename=path.name)
 
 

@@ -67,6 +67,7 @@ Actor-гейт живёт в workflow (manual — только ``HARNESS_OPERATO
 from __future__ import annotations
 
 import argparse
+import errno
 import json
 import os
 import re
@@ -85,6 +86,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from fah_config import canonical_repo  # noqa: E402
 from gh import GitHub, GitHubError  # noqa: E402
+import harness_config as hc  # noqa: E402
 from review_stream_dispatch import (  # noqa: E402
     select_review_stream,
     stream_payload_fields,
@@ -153,6 +155,9 @@ IMMUNE_PATH_PREFIXES = ("manage-settings/", "verify/")
 # enabled=true (default) — hard ban по immune-путям снят, но merge требует
 # approve панели Harness² на exact head; enabled=false — прежний hard ban.
 IMMUNE_REVIEW_CONFIG_FILE = Path(__file__).resolve().parents[1] / "fah.config.yml"
+# fah.config.yml — оператор-локальный доверенный конфиг; лимит выровнен
+# с harness_config.MAX_FILE_BYTES (256 КиБ).
+MAX_CONFIG_FILE_BYTES = hc.MAX_FILE_BYTES
 METADATA_END_MARKER = "diff_truncated:"
 IMMUNE_VERDICT_RE = re.compile(r"^Immune verdict: (approve|reject)$", re.MULTILINE)
 # Отложенный immune-гейт (зеркало merger-контракта): не terminal reject и не
@@ -189,6 +194,18 @@ def check_immune_paths(files: list[str]) -> None:
         )
 
 
+def _read_immune_config_text(path: Path) -> str:
+    """Прочитать fah.config.yml с лимитом байт (symlink-follow допустим)."""
+    with path.open("rb") as fh:
+        raw = fh.read(MAX_CONFIG_FILE_BYTES + 1)
+    if len(raw) > MAX_CONFIG_FILE_BYTES:
+        raise OSError(
+            errno.EFBIG,
+            f"config too large (> {MAX_CONFIG_FILE_BYTES} bytes; fail-closed): {path}",
+        )
+    return raw.decode("utf-8")
+
+
 def _immune_review_enabled() -> bool:
     """``immune_review.enabled`` из fah.config.yml (default true).
 
@@ -197,7 +214,7 @@ def _immune_review_enabled() -> bool:
     мусор — fail-closed ошибка (не тихий выбор режима).
     """
     try:
-        doc = yaml.safe_load(IMMUNE_REVIEW_CONFIG_FILE.read_text(encoding="utf-8"))
+        doc = yaml.safe_load(_read_immune_config_text(IMMUNE_REVIEW_CONFIG_FILE))
     except FileNotFoundError:
         return True
     except (OSError, yaml.YAMLError) as exc:
