@@ -54,7 +54,17 @@ _SHARED_SECTIONS = ("api_keys", "model_templates")
 # Top-level секции, которые НЕ синхронизируются: у каждого репо свои
 # (лимиты/очереди/модели). Всё остальное скалярное — shared extras
 # (будущие консольные настройки: выбор модели/провайдера и т.п.).
-_PER_REPO_TOP = ("providers", "models", "merge", "unconfirmed", "spec_merge", "version", "review", "immune_review")
+_PER_REPO_TOP = (
+    "providers",
+    "models",
+    "merge",
+    "unconfirmed",
+    "spec_merge",
+    "version",
+    "review",
+    "immune_review",
+    "review_fix",
+)
 
 
 class ConfigSyncError(ValueError):
