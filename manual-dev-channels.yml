@@ -21367,3 +21367,26 @@ channels:
     allowed_paths:
       - manual-dev-channels.yml
       - tests/test_manual_dev_merge.py
+
+  fah-docs-69:
+    # Verified head e1dcfec5243adcc72377e11b2d9aed7cdf784c93; native docs=success
+    # mergeable_state=clean; added 2026-12-30 for free-autonomy-harness/fah-docs#69
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-docs
+    base_ref: main
+    head_ref: fix/docs-audit9
+    pr: 69
+    native_checks: [docs]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - architecture/architecture.md
+      - guides/agent-guide-chronicle.md
+      - guides/agent-guide-connection.md
+      - guides/agent-guide-console.md
+      - guides/agent-guide-proxy.md
+      - guides/agent-guide-shell.md
+      - guides/bootstrap.md
+      - guides/spec-flow.md
+      - operations/operations.md
