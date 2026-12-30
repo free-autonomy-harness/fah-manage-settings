@@ -21861,3 +21861,20 @@ channels:
     allowed_paths:
       - manual-dev-channels.yml
       - tests/test_manual_dev_merge.py
+
+  fah-work-204:
+    # Verified head 822316e84274268b2d10fb0fe711d321580d47a5; native test=success
+    # mergeable_state=clean; added 2026-12-30 for free-autonomy-harness/fah-work#204
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-work
+    base_ref: main
+    head_ref: fix/work-smem-bounded
+    pr: 204
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - scripts/structured_memory.py
+      - tests/test_structured_memory.py
+      - tests/test_structured_memory_parity.py
