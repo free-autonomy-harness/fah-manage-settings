@@ -56,6 +56,14 @@ PAUSE_ENV = "HARNESS_PAUSED"
 # маркера не оставляет -- следующий цикл видит PR незавершённым и
 # пересобирает ветку, а не молчит как «тот же набор».
 BODY_MARKER_RE = re.compile(r"<!-- channel-cleanup: (\{[^>]*?\}) -->")
+# Тело PR GitHub ограничено 64 KiB символов (UTF-8 <= 256 KiB): больше —
+# fail-closed до regex/JSON (маркер считается отсутствующим, как битый).
+MAX_CLEANUP_BODY_BYTES = 256 * 1024
+# Payload machine-маркера в теле PR (id каналов) заведомо меньше 64 KiB.
+MAX_CLEANUP_MARKER_BYTES = 64 * 1024
+# Вывод ``gh pr list --json ... --limit OPEN_PR_LIST_LIMIT`` включает тела PR:
+# 1000 * 64 KiB = 64 МиБ с запасом (см. cg.MAX_GH_JSON_BYTES).
+MAX_CLEANUP_GH_JSON_BYTES = cg.MAX_GH_JSON_BYTES
 # Audit-таблица в теле PR: не тащить в неё живые каналы (их сотни).
 TABLE_ACTIONS = ("disable", "backlog", "error")
 
@@ -163,12 +171,18 @@ def body_marker(channels: Sequence[str]) -> str:
 
 def recorded_channels(body: str | None) -> set[str] | None:
     """Набор каналов из маркера тела PR; None -- маркера нет/он битый."""
-    match = BODY_MARKER_RE.search(body or "")
+    text = body or ""
+    if len(text.encode("utf-8", "replace")) > MAX_CLEANUP_BODY_BYTES:
+        return None
+    match = BODY_MARKER_RE.search(text)
     if match is None:
         return None
+    payload = match.group(1)
+    if len(payload.encode("utf-8", "replace")) > MAX_CLEANUP_MARKER_BYTES:
+        return None
     try:
-        data = json.loads(match.group(1))
-    except json.JSONDecodeError:
+        data = json.loads(payload)
+    except (json.JSONDecodeError, RecursionError):
         return None
     if not isinstance(data, dict):
         return None
@@ -272,9 +286,15 @@ def list_open_prs(runner: ac.Runner, root: Path) -> list[dict[str, Any]]:
         cwd=root,
         check=True,
     )
+    stdout = listed.stdout or "[]"
+    if len(stdout.encode("utf-8", "replace")) > MAX_CLEANUP_GH_JSON_BYTES:
+        raise ChannelCleanupError(
+            f"gh pr list: не JSON: output too large "
+            f"(> {MAX_CLEANUP_GH_JSON_BYTES} bytes; fail-closed)"
+        )
     try:
-        data = json.loads(listed.stdout or "[]")
-    except json.JSONDecodeError as exc:
+        data = json.loads(stdout)
+    except (json.JSONDecodeError, RecursionError) as exc:
         raise ChannelCleanupError(f"gh pr list: не JSON: {exc}") from exc
     if not isinstance(data, list):
         raise ChannelCleanupError("gh pr list: ожидался список PR")
@@ -513,9 +533,15 @@ def run_cleanup(
                 "--json",
                 "number,url",
             )
+            viewed_stdout = viewed.stdout or "{}"
+            if len(viewed_stdout.encode("utf-8", "replace")) > MAX_CLEANUP_GH_JSON_BYTES:
+                raise ChannelCleanupError(
+                    f"gh pr view: не JSON: output too large "
+                    f"(> {MAX_CLEANUP_GH_JSON_BYTES} bytes; fail-closed)"
+                )
             try:
-                created = json.loads(viewed.stdout or "{}")
-            except json.JSONDecodeError as exc:
+                created = json.loads(viewed_stdout)
+            except (json.JSONDecodeError, RecursionError) as exc:
                 raise ChannelCleanupError(f"gh pr view: не JSON: {exc}") from exc
             number = created.get("number") if isinstance(created, dict) else None
             if isinstance(number, bool) or not isinstance(number, int) or number <= 0:

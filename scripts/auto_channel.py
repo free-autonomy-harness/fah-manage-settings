@@ -503,9 +503,15 @@ def open_policy_pr(
             cwd=root,
             check=True,
         )
+        viewed_stdout = viewed.stdout or "{}"
+        if len(viewed_stdout.encode("utf-8", "replace")) > cg.MAX_GH_JSON_BYTES:
+            raise AutoChannelError(
+                f"gh pr view: не JSON: output too large "
+                f"(> {cg.MAX_GH_JSON_BYTES} bytes; fail-closed)"
+            )
         try:
-            created = json.loads(viewed.stdout or "{}")
-        except json.JSONDecodeError as exc:
+            created = json.loads(viewed_stdout)
+        except (json.JSONDecodeError, RecursionError) as exc:
             raise AutoChannelError(f"gh pr view: не JSON: {exc}") from exc
         number = created.get("number") if isinstance(created, dict) else None
         if isinstance(number, bool) or not isinstance(number, int) or number <= 0:
@@ -723,9 +729,15 @@ def list_open_prs(runner: Runner, root: Path) -> list[dict[str, Any]]:
         cwd=root,
         check=True,
     )
+    stdout = listed.stdout or "[]"
+    if len(stdout.encode("utf-8", "replace")) > cg.MAX_GH_JSON_BYTES:
+        raise AutoChannelError(
+            f"gh pr list: не JSON: output too large "
+            f"(> {cg.MAX_GH_JSON_BYTES} bytes; fail-closed)"
+        )
     try:
-        data = json.loads(listed.stdout or "[]")
-    except json.JSONDecodeError as exc:
+        data = json.loads(stdout)
+    except (json.JSONDecodeError, RecursionError) as exc:
         raise AutoChannelError(f"gh pr list: не JSON: {exc}") from exc
     if not isinstance(data, list):
         raise AutoChannelError("gh pr list: ожидался список PR")
@@ -1558,9 +1570,15 @@ def main(
             )
             return 2
         try:
-            plan = json.loads(Path(args.plan).read_text(encoding="utf-8"))
+            # --plan -- строго оператор-локальный доверенный вход (не из
+            # checkout/registry/PR): symlink-follow допустим, но размер
+            # ограничен тем же лимитом, что и файлы канала (fail-closed).
+            plan_text = cg._read_bounded_text(
+                Path(args.plan), follow_symlinks=True
+            )
+            plan = json.loads(plan_text)
             proposals = extract_proposals(plan)
-        except (OSError, json.JSONDecodeError) as exc:
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError, RecursionError) as exc:
             print(f"auto_channel: plan не читается: {exc}", file=sys.stderr)
             return 2
         except AutoChannelError as exc:
