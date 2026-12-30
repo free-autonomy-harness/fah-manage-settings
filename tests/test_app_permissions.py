@@ -610,5 +610,43 @@ class MainTest(unittest.TestCase):
                 self.assertIn("bad JWT", stderr.getvalue())
 
 
+class BoundedManifestReadTest(unittest.TestCase):
+    """bootstrap/app-manifest.yml читается с лимитом MAX_MANIFEST_FILE_BYTES."""
+
+    BODY = "name: test-app\nrequired_permissions:\n  contents: write\n"
+
+    def test_oversized_manifest_fails_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "app-manifest.yml"
+            path.write_text(
+                self.BODY + "#" * ap.MAX_MANIFEST_FILE_BYTES + "\n",
+                encoding="utf-8",
+            )
+            with self.assertRaises(ap.PermissionsError) as ctx:
+                ap.load_manifest(path)
+        self.assertIn("too large", str(ctx.exception))
+
+    def test_at_limit_manifest_is_identical(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            baseline_path = Path(tmp) / "base.yml"
+            baseline_path.write_text(self.BODY, encoding="utf-8")
+            baseline = ap.load_manifest(baseline_path)
+            head = self.BODY + "# "
+            pad = ap.MAX_MANIFEST_FILE_BYTES - len(head.encode()) - 1
+            text = head + "x" * pad + "\n"
+            self.assertEqual(len(text.encode()), ap.MAX_MANIFEST_FILE_BYTES)
+            path = Path(tmp) / "app-manifest.yml"
+            path.write_text(text, encoding="utf-8")
+            self.assertEqual(ap.load_manifest(path), baseline)
+
+    def test_symlink_manifest_followed(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            real = Path(tmp) / "real.yml"
+            real.write_text(self.BODY, encoding="utf-8")
+            link = Path(tmp) / "app-manifest.yml"
+            link.symlink_to(real)
+            self.assertEqual(ap.load_manifest(link)["name"], "test-app")
+
+
 if __name__ == "__main__":
     unittest.main()

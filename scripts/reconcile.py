@@ -307,7 +307,9 @@ def _read_lock_bytes(path: Path) -> bytes:
 
 def load_lock(path: Path, *, required: bool = False) -> LockConfig | None:
     """Прочитать harness.lock.yml; отсутствие файла = нет индекса (не ошибка)."""
-    if not path.exists():
+    try:
+        os.lstat(path)
+    except FileNotFoundError:
         if required:
             raise hc.ConfigError(
                 (), f"lock file not found: {path}", filename=str(path)

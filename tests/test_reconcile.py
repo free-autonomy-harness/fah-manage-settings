@@ -2168,5 +2168,79 @@ class NoNetworkTest(unittest.TestCase):
         self.assertFalse(result.blocking)
 
 
+class BoundedLockReadTest(unittest.TestCase):
+    """harness.lock.yml — checkout/PR-derived: bounded + no-follow."""
+
+    def _lock_text(self) -> str:
+        return lock_yaml({"FOO": ("repo", {"fah-core": reconcile.hash_value("bar")})})
+
+    def test_oversized_lock_is_config_error(self) -> None:
+        text = self._lock_text()
+        oversized = text + "#" * reconcile.MAX_LOCK_FILE_BYTES + "\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "harness.lock.yml"
+            path.write_text(oversized, encoding="utf-8")
+            with self.assertRaises(hc.ConfigError) as ctx:
+                reconcile.load_lock(path)
+        self.assertIn("file too large", str(ctx.exception))
+
+    def test_at_limit_lock_is_identical(self) -> None:
+        text = self._lock_text()
+        head = text + "# "
+        pad = reconcile.MAX_LOCK_FILE_BYTES - len(head.encode()) - 1
+        at_limit = head + "x" * pad + "\n"
+        self.assertEqual(len(at_limit.encode()), reconcile.MAX_LOCK_FILE_BYTES)
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp) / "base.lock.yml"
+            base.write_text(text, encoding="utf-8")
+            path = Path(tmp) / "harness.lock.yml"
+            path.write_text(at_limit, encoding="utf-8")
+            self.assertEqual(
+                reconcile.load_lock(path).variables, reconcile.load_lock(base).variables
+            )
+
+    def test_symlink_lock_is_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            real = Path(tmp) / "real.lock.yml"
+            real.write_text(self._lock_text(), encoding="utf-8")
+            link = Path(tmp) / "harness.lock.yml"
+            link.symlink_to(real)
+            with self.assertRaises(OSError) as ctx:
+                reconcile.load_lock(link)
+        self.assertIn("symlink rejected", str(ctx.exception))
+
+    def test_cli_oversized_lock_is_config_without_api_calls(self) -> None:
+        fake = FakeGitHub()
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            code = run_cli(
+                config_text(FOO_VAR),
+                fake,
+                ["--verify"],
+                env={},
+                lock_text=lock_yaml({}) + "#" * reconcile.MAX_LOCK_FILE_BYTES + "\n",
+            )
+        self.assertEqual(code, 1)
+        self.assertIn("CONFIG", stderr.getvalue())
+        self.assertEqual(fake.calls, [])
+
+    def test_cli_symlink_lock_is_config_without_api_calls(self) -> None:
+        fake = FakeGitHub()
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = Path(tmp) / "harness.yml"
+            cfg.write_text(config_text(FOO_VAR), encoding="utf-8")
+            real = Path(tmp) / "real.lock.yml"
+            real.write_text(lock_yaml({}), encoding="utf-8")
+            (Path(tmp) / "harness.lock.yml").symlink_to(real)
+            stderr = io.StringIO()
+            with contextlib.redirect_stderr(stderr):
+                code = reconcile.main(
+                    ["--config", str(cfg), "--verify"], env={}, api=fake
+                )
+        self.assertEqual(code, 1)
+        self.assertIn("CONFIG", stderr.getvalue())
+        self.assertEqual(fake.calls, [])
+
+
 if __name__ == "__main__":
     unittest.main()

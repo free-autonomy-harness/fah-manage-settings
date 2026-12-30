@@ -54,6 +54,9 @@ ROOT = Path(__file__).resolve().parents[1]
 _SCRIPTS_DIR = Path(__file__).resolve().parent
 if str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))
+
+import harness_config as hc  # noqa: E402
+
 CONFIG_PATH = ROOT / "fah.config.yml"
 
 DEFAULT_ALIAS = "snap"
@@ -98,8 +101,6 @@ MAX_RETRY_AFTER = 60.0
 PROBABILITY_TOLERANCE = 0.01
 # Ответ провайдера (JSON chat-completions) ограничен по размеру до json.loads;
 # лимит переиспользует harness_config.MAX_FILE_BYTES (256 КиБ).
-import harness_config as hc  # noqa: E402
-
 MAX_RESPONSE_BYTES = hc.MAX_FILE_BYTES
 
 QUESTION_TYPES = frozenset({"noul", "choice", "score"})
@@ -178,14 +179,14 @@ def _require_probability(value: Any, label: str) -> float:
 
 
 # -------------------------------------------------------------------- config
-def _read_config_text(path: Path, max_bytes: int = hc.MAX_FILE_BYTES) -> str:
+def _read_config_text(path: Path) -> str:
     """Прочитать fah.config.yml с лимитом байт (symlink-follow допустим)."""
     with path.open("rb") as fh:
-        raw = fh.read(max_bytes + 1)
-    if len(raw) > max_bytes:
+        raw = fh.read(hc.MAX_FILE_BYTES + 1)
+    if len(raw) > hc.MAX_FILE_BYTES:
         raise OSError(
             errno.EFBIG,
-            f"config too large (> {max_bytes} bytes; fail-closed): {path}",
+            f"config too large (> {hc.MAX_FILE_BYTES} bytes; fail-closed): {path}",
         )
     return raw.decode("utf-8")
 
@@ -202,7 +203,7 @@ def _load_models() -> dict[str, Any]:
             "PyYAML is required to read fah.config.yml"
         ) from exc
     try:
-        data = yaml.safe_load(_read_config_text(path, hc.MAX_FILE_BYTES)) or {}
+        data = yaml.safe_load(_read_config_text(path)) or {}
     except OSError as exc:
         raise DecisionModelError(f"cannot read fah.config.yml: {exc}") from exc
     except yaml.YAMLError as exc:

@@ -91,9 +91,11 @@ def load_manifest(path: str | os.PathLike[str]) -> dict[str, Any]:
         raise PermissionsError(
             "нужен PyYAML: pip install -r requirements.txt"
         ) from exc
-    data = yaml.safe_load(
-        _read_bounded_text(file, MAX_MANIFEST_FILE_BYTES)
-    ) or {}
+    try:
+        text = _read_bounded_text(file, MAX_MANIFEST_FILE_BYTES)
+    except (OSError, UnicodeDecodeError) as exc:
+        raise PermissionsError(f"манифест {file}: {exc}") from exc
+    data = yaml.safe_load(text) or {}
     if not isinstance(data, dict):
         raise PermissionsError(f"манифест {file} — не словарь")
     return data

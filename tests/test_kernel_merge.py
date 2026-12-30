@@ -1608,5 +1608,51 @@ class MiscTest(unittest.TestCase):
         self.assertEqual(gh.closed_issues, [51])
 
 
+class BoundedImmuneConfigReadTest(unittest.TestCase):
+    """fah.config.yml для immune_review читается с лимитом (семантика прежняя)."""
+
+    def test_oversized_config_fails_closed(self) -> None:
+        cfg = write_temp_config(
+            "immune_review:\n  enabled: false\n#" * 1
+            + "x" * (km.MAX_CONFIG_FILE_BYTES + 1)
+        )
+        try:
+            with mock.patch.object(km, "IMMUNE_REVIEW_CONFIG_FILE", Path(cfg)):
+                gh = FakeGH(files=IMMUNE_FILES, meta_runs=[immune_run()])
+                with self.assertRaises(km.KernelMergeError) as ctx:
+                    merge(gh)
+                self.assertEqual(gh.merge_calls, [])
+        finally:
+            os.unlink(cfg)
+        self.assertIn("too large", str(ctx.exception))
+
+    def test_at_limit_config_is_identical(self) -> None:
+        body = "immune_review:\n  enabled: false\n# "
+        pad = km.MAX_CONFIG_FILE_BYTES - len(body.encode()) - 1
+        text = body + "x" * pad + "\n"
+        self.assertEqual(len(text.encode()), km.MAX_CONFIG_FILE_BYTES)
+        cfg = write_temp_config(text)
+        try:
+            with mock.patch.object(km, "IMMUNE_REVIEW_CONFIG_FILE", Path(cfg)):
+                gh = FakeGH(files=IMMUNE_FILES, meta_runs=[immune_run()])
+                with self.assertRaises(km.KernelMergeError):
+                    merge(gh)
+        finally:
+            os.unlink(cfg)
+
+    def test_symlink_config_followed(self) -> None:
+        cfg = write_temp_config("immune_review:\n  enabled: false\n")
+        with tempfile.TemporaryDirectory() as tmp:
+            link = Path(tmp) / "fah.config.yml"
+            link.symlink_to(cfg)
+            try:
+                with mock.patch.object(km, "IMMUNE_REVIEW_CONFIG_FILE", link):
+                    gh = FakeGH(files=IMMUNE_FILES, meta_runs=[immune_run()])
+                    with self.assertRaises(km.KernelMergeError):
+                        merge(gh)
+            finally:
+                os.unlink(cfg)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -690,5 +690,53 @@ class SecretLeakTest(DecisionTestCase):
         self.assertNotIn(API_KEY, str(caught.exception))
 
 
+class BoundedReadTest(DecisionTestCase):
+    """fah.config.yml и ответ провайдера ограничены по размеру."""
+
+    def _write_config(self, text: str) -> Path:
+        directory = tempfile.mkdtemp(prefix="fah-config-")
+        path = Path(directory) / "fah.config.yml"
+        path.write_text(text, encoding="utf-8")
+        self.addCleanup(lambda: path.unlink(missing_ok=True))
+        return path
+
+    def test_oversized_config_fails_closed(self) -> None:
+        path = self._write_config(
+            "models: {}\nx: " + "a" * (decision_model.hc.MAX_FILE_BYTES + 1)
+        )
+        with mock.patch.object(decision_model, "CONFIG_PATH", path):
+            with self.assertRaisesRegex(DecisionModelError, "cannot read fah.config.yml"):
+                decision_model.resolve_config()
+
+    def test_at_limit_config_is_identical(self) -> None:
+        body = "models:\n  snap:\n    model: at-limit\n# "
+        pad = decision_model.hc.MAX_FILE_BYTES - len(body.encode()) - 1
+        text = body + "x" * pad + "\n"
+        self.assertEqual(len(text.encode()), decision_model.hc.MAX_FILE_BYTES)
+        path = self._write_config(text)
+        with mock.patch.object(decision_model, "CONFIG_PATH", path):
+            self.assertEqual(decision_model.resolve_config()["model"], "at-limit")
+
+    def test_oversized_response_fails_closed(self) -> None:
+        fake = self.urlopen(
+            _raw_response(b"{" + b" " * decision_model.MAX_RESPONSE_BYTES)
+        )
+        with self.assertRaisesRegex(DecisionModelError, "too large"):
+            decide("s", [_noul_question()])
+        self.assertEqual(fake.call_count, 1)
+
+    def test_error_body_read_is_capped(self) -> None:
+        raw = b"x" * (decision_model.MAX_RESPONSE_BYTES + 10)
+        error = urllib.error.HTTPError(
+            "https://example.test", 400, "bad", {}, io.BytesIO(raw)
+        )
+        self.urlopen(error)
+        with self.assertRaises(DecisionModelError) as caught:
+            decide("s", [_noul_question()])
+        self.assertLessEqual(
+            len(str(caught.exception)), decision_model.MAX_RESPONSE_BYTES + 300
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
