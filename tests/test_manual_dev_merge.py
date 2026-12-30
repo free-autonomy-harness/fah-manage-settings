@@ -178,6 +178,7 @@ class FakeGH:
         contents_by_ref: dict[tuple[str, str], bytes] | None = None,
         git_refs: dict[str, str] | None = None,
         git_refs_after_dispatch: dict[str, str] | None = None,
+        merge_base_sha: str | None = "e" * 40,
         head_after_dispatch: str | None = None,
         files_after_dispatch: list[str] | None = None,
         pause_after_dispatch: str | None = None,
@@ -230,6 +231,8 @@ class FakeGH:
         self.contents_blobs = dict(contents_blobs or {})
         self.contents_by_ref = dict(contents_by_ref or {})
         self.git_refs = dict(git_refs or {})
+        self.merge_base_sha = merge_base_sha
+        self.compare_requests: list[str] = []
         self.git_refs_after_dispatch = (
             None
             if git_refs_after_dispatch is None
@@ -327,6 +330,11 @@ class FakeGH:
         ]
 
     def get(self, path: str) -> object:
+        if "/compare/" in path:
+            self.compare_requests.append(path)
+            if self.merge_base_sha is None:
+                raise GitHubError(404, "Not Found", path)
+            return {"merge_base_commit": {"sha": self.merge_base_sha}}
         if "/git/ref/" in path:
             self.ref_requests.append(path)
             parsed = urlparse(path)
@@ -9163,10 +9171,12 @@ class PolicyRefTest(unittest.TestCase):
                 self.assertEqual(gh.dispatches, [])
                 self.assertEqual(gh.merge_calls, [])
 
-    def _wave_policy(self, *, enabled: bool = True) -> mdm.ChannelPolicy:
+    def _wave_policy(
+        self, *, enabled: bool = True, channel_id: str = "fah-shell-777"
+    ) -> mdm.ChannelPolicy:
         # Обычный (не self) audit-канал policy-волны: его PR уже мёртв.
         return mdm.ChannelPolicy(
-            channel_id="fah-shell-777",
+            channel_id=channel_id,
             enabled=enabled,
             repository="free-autonomy-harness/fah-shell",
             base_ref="main",
@@ -9178,6 +9188,8 @@ class PolicyRefTest(unittest.TestCase):
             allowed_paths=None,
         )
 
+    MERGE_BASE_SHA = "e" * 40
+
     def _run_policy_wave(
         self,
         main_policies: list[mdm.ChannelPolicy],
@@ -9185,13 +9197,30 @@ class PolicyRefTest(unittest.TestCase):
         *,
         pull_states: dict[int, dict] | None = None,
         pulls_errors: list[BaseException | None] | None = None,
+        merge_base_policies: list[mdm.ChannelPolicy] | None = None,
+        merge_base_sha: str | None = None,
+        files: list[str] | None = None,
     ) -> tuple[int, dict | None, FakeGH]:
         contents = {
             ("manual-dev-channels.yml", self.POLICY_SHA): policy_document_bytes(
                 *ref_policies
-            )
+            ),
+            (
+                "manual-dev-channels.yml",
+                merge_base_sha or self.MERGE_BASE_SHA,
+            ): policy_document_bytes(
+                *(
+                    main_policies
+                    if merge_base_policies is None
+                    else merge_base_policies
+                )
+            ),
         }
         gh = self._gh(SELF_POLICY, contents=contents)
+        if merge_base_sha is not None:
+            gh.merge_base_sha = merge_base_sha
+        if files is not None:
+            gh.files = list(files)
         gh.pull_states.update(
             {
                 int(number): dict(payload)
@@ -9296,12 +9325,89 @@ class PolicyRefTest(unittest.TestCase):
         self.assertEqual(gh.merge_calls, [])
 
     def test_policy_wave_channel_missing_from_ref_is_rejected(self) -> None:
-        # Отсутствие записи в policy_ref -- прежнее поведение: отказ.
+        # Канал существовал на merge-base, но ветка его удалила -> отказ.
         dead = self._wave_policy()
         rc, data, gh = self._run_policy_wave([dead, SELF_POLICY], [SELF_POLICY])
         self.assertEqual(rc, 1)
         self.assertFalse(data and data["merged"])
         self.assertIn("отсутствует в policy_ref", data["reason"])
+        self.assertEqual(gh.dispatches, [])
+        self.assertEqual(gh.merge_calls, [])
+        # merge-base ветки и main прочитан через compare API.
+        self.assertEqual(len(gh.compare_requests), 1)
+        self.assertIn(f"main...{self.POLICY_SHA}", gh.compare_requests[0])
+
+    def test_policy_ref_older_base_missing_new_main_channel_is_allowed(self) -> None:
+        # Audit #639 p.5: канал добавлен в main ПОСЛЕ ответвления policy_ref
+        # (на merge-base его не было).  Ветка его не трогала -> не проблема,
+        # merge разрешён, main-запись 3-way merge сохранит.
+        new_in_main = self._wave_policy(channel_id="fah-shell-778")
+        rc, data, gh = self._run_policy_wave(
+            [new_in_main, SELF_POLICY],
+            [SELF_POLICY],
+            merge_base_policies=[SELF_POLICY],
+        )
+        self.assertEqual(rc, 0, data and data.get("reason"))
+        self.assertTrue(data and data["merged"])
+        self.assertEqual(len(gh.merge_calls), 1)
+        # Канал из merge-base, но пропавший в ветке, всё равно отвергается.
+        old_channel = self._wave_policy()
+        rc, data, gh = self._run_policy_wave(
+            [old_channel, new_in_main, SELF_POLICY],
+            [SELF_POLICY],
+            merge_base_policies=[old_channel, SELF_POLICY],
+        )
+        self.assertEqual(rc, 1)
+        self.assertFalse(data and data["merged"])
+        self.assertIn(f"{old_channel.channel_id}: отсутствует", data["reason"])
+        self.assertNotIn(new_in_main.channel_id, data["reason"])
+        self.assertEqual(gh.dispatches, [])
+        self.assertEqual(gh.merge_calls, [])
+
+    def test_policy_ref_older_base_self_channel_only_is_allowed(self) -> None:
+        # Старый base политики меняет только self-канал: новая self-запись
+        # проходит строгую форму/PR-пин, новый main-канал не требуется.
+        new_in_main = self._wave_policy(channel_id="fah-shell-778")
+        rc, data, gh = self._run_policy_wave(
+            [TEST_POLICY, new_in_main],
+            [TEST_POLICY, SELF_POLICY],
+            merge_base_policies=[TEST_POLICY],
+        )
+        self.assertEqual(rc, 0, data and data.get("reason"))
+        self.assertTrue(data and data["merged"])
+        self.assertEqual(len(gh.merge_calls), 1)
+
+    def test_policy_ref_older_base_cannot_add_nonself_channel(self) -> None:
+        # Ослабление не расширяется: новый не-self канал на ветке (даже при
+        # старом merge-base) по-прежнему отвергается extra-проверкой, если
+        # PR не меняет policy-файл.
+        new_in_main = self._wave_policy(channel_id="fah-shell-778")
+        extra = self._extra_channel()
+        rc, data, gh = self._run_policy_wave(
+            [new_in_main, SELF_POLICY],
+            [SELF_POLICY, extra],
+            merge_base_policies=[SELF_POLICY],
+            files=["src/main.py"],
+        )
+        self.assertEqual(rc, 1)
+        self.assertFalse(data and data["merged"])
+        self.assertIn(extra.channel_id, data["reason"])
+        self.assertEqual(gh.dispatches, [])
+        self.assertEqual(gh.merge_calls, [])
+
+    def test_policy_ref_older_base_unreadable_merge_base_is_rejected(self) -> None:
+        # Нет merge-base (compare API 404) -> fail-closed, отсутствие канала
+        # в ветке не прощается.
+        new_in_main = self._wave_policy(channel_id="fah-shell-778")
+        rc, data, gh = self._run_policy_wave(
+            [new_in_main, SELF_POLICY],
+            [SELF_POLICY],
+            merge_base_policies=[SELF_POLICY],
+            merge_base_sha="missing-base",
+        )
+        self.assertEqual(rc, 1)
+        self.assertFalse(data and data["merged"])
+        self.assertIn("merge-base", data["reason"])
         self.assertEqual(gh.dispatches, [])
         self.assertEqual(gh.merge_calls, [])
 
