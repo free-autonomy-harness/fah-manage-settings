@@ -21059,3 +21059,24 @@ channels:
     allowed_paths:
       - manual-dev-channels.yml
       - tests/test_manual_dev_merge.py
+
+  fah-verify-96:
+    # Verified head 3f0f6ae8f8b131afcbf38db68e073b7844845528; native test=success,verify=success
+    # mergeable_state=clean; added 2026-12-30 for free-autonomy-harness/fah-verify#96
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-verify
+    base_ref: main
+    head_ref: feat/immune-review-panel
+    pr: 96
+    native_checks: [test, verify]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - fah.config.yml
+      - scripts/harness2_review.py
+      - scripts/meta_review.py
+      - scripts/meta_review_task.py
+      - scripts/review_streams.py
+      - tests/test_immune_review_panel.py
+      - tests/test_meta_review.py
