@@ -23,8 +23,15 @@
 4. kill switches ``HARNESS_META_EDIT_PAUSE`` и ``HARNESS_PAUSED`` не включены
    (в репозитории настроек И в целевом репозитории; fail-closed на ошибке
    чтения);
-5. PR не трогает immune-пути ``manage-settings/`` и ``verify/`` (defense in
-   depth: kernel-PR физически не может изменить доверенный слой);
+5. immune-пути ``manage-settings/`` и ``verify/``: при
+   ``immune_review.enabled=false`` в fah.config.yml — прежний hard ban;
+   при ``enabled=true`` (default) hard ban снят, но immune-touching PR
+   мержится только с approve панели Harness² на exact head: тот же
+   meta-review check run success (reviewer App + fah-verify details_url) +
+   ровно одна строка ``Immune verdict: approve`` в metadata-блоке summary
+   ДО ``diff_truncated:``. Reject/отсутствие/несколько строк — deferral
+   (retryable, без terminal reject). Проверка повторяется после rebase на
+   новом head;
 6. terminal give-up: ни PR, ни связанная queue-issue не помечены лейблом
    ``harness:give-up``. Проверяются PR-лейблы, явная issue (``--issue`` /
    ``--issue-repo``) и issue из ветки ``harness/issue-<N>``; для
@@ -71,6 +78,8 @@ import time
 import urllib.parse
 from pathlib import Path
 from typing import Any
+
+import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -140,6 +149,19 @@ STALE_ISSUE_LABELS = (
 # Immune-пути (репозитории доверенного слоя): kernel PR не должен их трогать.
 IMMUNE_PATH_EXACT = frozenset({"manage-settings", "verify"})
 IMMUNE_PATH_PREFIXES = ("manage-settings/", "verify/")
+# Декларативная секция immune_review (зеркало fah-verify / merger-контракта):
+# enabled=true (default) — hard ban по immune-путям снят, но merge требует
+# approve панели Harness² на exact head; enabled=false — прежний hard ban.
+IMMUNE_REVIEW_CONFIG_FILE = Path(__file__).resolve().parents[1] / "fah.config.yml"
+METADATA_END_MARKER = "diff_truncated:"
+IMMUNE_VERDICT_RE = re.compile(r"^Immune verdict: (approve|reject)$", re.MULTILINE)
+# Отложенный immune-гейт (зеркало merger-контракта): не terminal reject и не
+# silent pass, а retryable deferral до approve панели Harness² на exact head.
+IMMUNE_RETRYABLE_MARKER = "merge отложен (retryable)"
+IMMUNE_RETRYABLE_MARKERS = (
+    IMMUNE_RETRYABLE_MARKER,
+    "immune-панель",
+)
 
 MAX_CHECK_RUN_PAGES = 50
 MERGEABLE_POLL_SECONDS = 2.0
@@ -165,6 +187,171 @@ def check_immune_paths(files: list[str]) -> None:
             + ", ".join(sorted(offenders))
             + " — merge запрещён"
         )
+
+
+def _immune_review_enabled() -> bool:
+    """``immune_review.enabled`` из fah.config.yml (default true).
+
+    Секция опциональна; отсутствие файла/секции = default true. Присутствующая
+    секция обязана быть mapping с единственным ключом ``enabled`` (bool):
+    мусор — fail-closed ошибка (не тихий выбор режима).
+    """
+    try:
+        doc = yaml.safe_load(IMMUNE_REVIEW_CONFIG_FILE.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return True
+    except (OSError, yaml.YAMLError) as exc:
+        raise KernelMergeError(
+            f"immune_review: cannot read {IMMUNE_REVIEW_CONFIG_FILE}: {exc}"
+        ) from exc
+    if not isinstance(doc, dict) or doc.get("immune_review") is None:
+        return True
+    section = doc.get("immune_review")
+    if not isinstance(section, dict) or set(section) - {"enabled"}:
+        raise KernelMergeError(
+            "immune_review: section must be a mapping with only 'enabled'"
+        )
+    if "enabled" not in section:
+        return True
+    enabled = section["enabled"]
+    if not isinstance(enabled, bool):
+        raise KernelMergeError(
+            f"immune_review: enabled must be a boolean, got {enabled!r}"
+        )
+    return enabled
+
+
+def immune_offenders(files: list[str]) -> list[str]:
+    """Отсортированные immune-пути среди files (пустой список — не immune PR)."""
+    offenders: list[str] = []
+    for name in files or []:
+        norm = normalize_path(name)
+        lowered = norm.lower()
+        if lowered in IMMUNE_PATH_EXACT or any(
+            lowered.startswith(prefix) for prefix in IMMUNE_PATH_PREFIXES
+        ):
+            offenders.append(norm)
+    return sorted(offenders)
+
+
+def _review_output_texts(run: dict[str, Any]) -> tuple[str, str]:
+    output = run.get("output")
+    if not isinstance(output, dict):
+        return "", ""
+    return str(output.get("title") or ""), str(output.get("summary") or "")
+
+
+def _review_immune_verdict(run: dict[str, Any]) -> str:
+    """``Immune verdict`` из metadata-блока summary (ДО ``diff_truncated:``).
+
+    Контракт fah-verify ``_publish``: ровно одна строка
+    ``Immune verdict: approve|reject`` в metadata-блоке. Причины после маркера
+    недоверенны и вердиктом не считаются. Нет строки/несколько/битая — ``""``
+    (unavailable: панель не подтверждала вердикт; fail-closed — не approve).
+    """
+    _, summary = _review_output_texts(run)
+    marker = summary.find(METADATA_END_MARKER)
+    if marker < 0:
+        return ""
+    matches = IMMUNE_VERDICT_RE.findall(summary[:marker])
+    if len(matches) != 1:
+        return ""
+    return str(matches[0])
+
+
+def _review_run_id(run: dict[str, Any]) -> int:
+    try:
+        return int(run.get("id") or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _review_app_id(run: dict[str, Any]) -> int:
+    try:
+        return int((run.get("app") or {}).get("id") or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _review_details_url_ok(url: str, verify_repo: str) -> bool:
+    try:
+        parsed = urllib.parse.urlparse(str(url or ""))
+    except ValueError:
+        return False
+    if parsed.scheme != "https" or parsed.netloc.casefold() != "github.com":
+        return False
+    prefix = f"/{verify_repo}/actions/runs/"
+    if not parsed.path.startswith(prefix):
+        return False
+    run_id = parsed.path[len(prefix):]
+    return bool(run_id) and run_id.isdigit() and int(run_id) > 0
+
+
+def _immune_panel_approval(
+    run: dict[str, Any] | None,
+    *,
+    head_sha: str,
+    review_app_id: int,
+    verify_repo: str,
+) -> tuple[bool, str]:
+    """Панель Harness² подтвердила approve на exact head?
+
+    Привязка — тот же контракт, что у meta-review success: check run
+    ``meta-review`` от reviewer App, exact head SHA, completed success,
+    fah-verify details_url (уже проверено ``review_verdict``) + ровно одна
+    строка ``Immune verdict: approve`` в metadata-блоке summary. Reject/
+    отсутствие/недоступность панели — НЕ approve (deferral, retryable).
+    """
+    if (
+        not isinstance(run, dict)
+        or str(run.get("status") or "") != "completed"
+        or str(run.get("conclusion") or "") != "success"
+        or str(run.get("head_sha") or "") != head_sha
+        or _review_app_id(run) != review_app_id
+        or not _review_details_url_ok(str(run.get("details_url") or ""), verify_repo)
+    ):
+        return False, "immune_verdict=unavailable"
+    verdict = _review_immune_verdict(run)
+    if verdict == "approve":
+        return True, "approve"
+    return False, f"immune_verdict={verdict or 'unavailable'} (check id={_review_run_id(run)})"
+
+
+def check_immune_paths(files: list[str]) -> None:
+    """Гейт при immune_review.enabled=false: hard ban immune-путей."""
+    if not files:
+        raise KernelMergeError("PR пустой — нечего мержить")
+    offenders = immune_offenders(files)
+    if offenders:
+        raise KernelMergeError(
+            "PR затрагивает immune-пути (manage-settings/verify): "
+            + ", ".join(offenders)
+            + " — merge запрещён"
+        )
+
+
+def evaluate_immune_paths(files: list[str], result: dict[str, Any]) -> list[str]:
+    """Гейт (e): immune-пути с учётом immune_review.enabled.
+
+    enabled=false → прежний hard ban. enabled=true (default) → hard ban снят,
+    возвращает отсортированный список immune-путей: merge-путь обязан
+    потребовать approve панели Harness² на exact head. Пустой список = не
+    immune PR (результат не мутируется).
+    """
+    if not files:
+        raise KernelMergeError("PR пустой — нечего мержить")
+    offenders = immune_offenders(files)
+    if not offenders:
+        return []
+    if not _immune_review_enabled():
+        raise KernelMergeError(
+            "PR затрагивает immune-пути (manage-settings/verify): "
+            + ", ".join(offenders)
+            + " — merge запрещён"
+        )
+    result["immune_touch"] = True
+    result["immune_paths"] = offenders
+    return offenders
 
 
 def check_branch(pr: dict[str, Any]) -> str:
@@ -766,11 +953,13 @@ def merge_kernel_pr(
         result["mode"] = "target-register-merge"
         result["target_alias"] = register_alias
 
-    # Гейт (e): immune-пути; для target-register — ещё строже, один manifest.
+    # Гейт (e): immune-пути (hard ban при enabled=false; при enabled=true —
+    # immune_touch + обязательный approve панели Harness² на exact head);
+    # для target-register — ещё строже, один manifest.
     files = changed_files(gh, repo, pr_number, expected_count=_pr_changed_files_count(pr))
     file_names = [str(item.get("filename") or "") for item in files]
     result["files"] = file_names
-    check_immune_paths(file_names)
+    immune_paths = evaluate_immune_paths(file_names, result)
     if register_alias:
         check_target_register_files(file_names, register_alias)
     fingerprint = diff_fingerprint(files)
@@ -792,6 +981,34 @@ def merge_kernel_pr(
         result["reason"] = reason
         comment_on_pr(gh, repo, pr_number, _comment_body(reason, repo=repo, pr_number=pr_number))
         return result
+
+    # Immune-touching PR: панель Harness² обязана подтвердить approve на
+    # exact head тем же meta-review success (reviewer App + fah-verify
+    # details_url + строка `Immune verdict: approve` в metadata-блоке).
+    # Reject/отсутствие/недоступность — deferral (retryable), не terminal
+    # reject и без merge.
+    if immune_paths:
+        review_ok, _review_reason, review_run = review_verdict(
+            gh, repo, head_sha, check_name=CHECK_NAME, expected_app_id=review_app_id
+        )
+        panel_ok, panel_reason = _immune_panel_approval(
+            review_run if review_ok else None,
+            head_sha=head_sha,
+            review_app_id=review_app_id,
+            verify_repo=verify_repo,
+        )
+        result["immune_panel"] = {"verdict": panel_reason, "context": "before merge"}
+        if not panel_ok:
+            result["reason"] = (
+                "immune-панель Harness² не подтвердила approve на exact head "
+                f"{head_sha[:12]} ({panel_reason}) — {IMMUNE_RETRYABLE_MARKER}"
+            )
+            comment_on_pr(
+                gh, repo, pr_number,
+                _comment_body(result["reason"], repo=repo, pr_number=pr_number),
+            )
+            return result
+        result["immune_verdict"] = "approve"
 
     # Свежий kill switch непосредственно перед merge (TOCTOU).
     paused, pause_source = kernel_pause_state(
@@ -848,7 +1065,7 @@ def merge_kernel_pr(
             )
             names_after = [str(item.get("filename") or "") for item in files_after]
             result["files"] = names_after
-            check_immune_paths(names_after)
+            immune_paths_after = evaluate_immune_paths(names_after, result)
             if register_alias_after:
                 check_target_register_files(names_after, register_alias_after)
             paused, pause_source = kernel_pause_state(
@@ -905,6 +1122,29 @@ def merge_kernel_pr(
                     )
                     return result
                 result["meta_review_redispatched"] = True
+                if immune_paths_after:
+                    panel_ok, panel_reason = _immune_panel_approval(
+                        _review_run,
+                        head_sha=head_after,
+                        review_app_id=review_app_id,
+                        verify_repo=verify_repo,
+                    )
+                    result["immune_panel"] = {
+                        "verdict": panel_reason, "context": "after rebase review",
+                    }
+                    if not panel_ok:
+                        result["reason"] = (
+                            "после rebase immune-панель Harness² не подтвердила "
+                            f"approve на exact head {head_after[:12]} "
+                            f"({panel_reason}) — {IMMUNE_RETRYABLE_MARKER}"
+                        )
+                        comment_on_pr(
+                            gh, repo, pr_number,
+                            _comment_body(
+                                result["reason"], repo=repo, pr_number=pr_number
+                            ),
+                        )
+                        return result
             ok, reason, details = wait_for_gates(
                 gh,
                 repo,
@@ -920,12 +1160,57 @@ def merge_kernel_pr(
                 result["reason"] = f"после rebase гейты не зелёные: {reason}"
                 comment_on_pr(gh, repo, pr_number, _comment_body(result["reason"], repo=repo, pr_number=pr_number))
                 return result
+            # Immune-пути на новом head (в т.ч. при неизменённом fingerprint,
+            # когда свежий meta-review не диспатчился): панель Harness² обязана
+            # дать approve именно на head_after.
+            if immune_paths_after:
+                review_ok, _review_reason, review_run = review_verdict(
+                    gh, repo, head_after, check_name=CHECK_NAME,
+                    expected_app_id=review_app_id,
+                )
+                panel_ok, panel_reason = _immune_panel_approval(
+                    review_run if review_ok else None,
+                    head_sha=head_after,
+                    review_app_id=review_app_id,
+                    verify_repo=verify_repo,
+                )
+                result["immune_panel"] = {
+                    "verdict": panel_reason, "context": "after rebase gates",
+                }
+                if not panel_ok:
+                    result["reason"] = (
+                        "после rebase immune-панель Harness² не подтвердила "
+                        f"approve на exact head {head_after[:12]} "
+                        f"({panel_reason}) — {IMMUNE_RETRYABLE_MARKER}"
+                    )
+                    comment_on_pr(
+                        gh, repo, pr_number,
+                        _comment_body(
+                            result["reason"], repo=repo, pr_number=pr_number
+                        ),
+                    )
+                    return result
             # Give-up непосредственно перед повторным merge (TOCTOU после
             # rebase-гейтов и ожидания свежего review).
             result["give_up_refs"] = assert_not_given_up(
                 gh, repo, pr_number,
                 issue_number=issue_number, issue_repo=issue_repo,
             )
+            # Свежий kill switch непосредственно перед повторным merge
+            # (audit #639 п.4): пауза, включённая во время wait_for_gates,
+            # обязана остановить второй merge_pr.
+            paused, pause_source = kernel_pause_state(
+                gh, repo, pause_value=pause_value, paused_value=paused_value
+            )
+            result["pause_source"] = pause_source
+            if paused:
+                result["paused"] = True
+                result["reason"] = (
+                    f"kill switch включился перед повторным merge после rebase: "
+                    f"{pause_source}"
+                )
+                comment_on_pr(gh, repo, pr_number, _comment_body(result["reason"], repo=repo, pr_number=pr_number))
+                return result
             result["head_sha"] = head_after
             data = merge_pr(
                 gh, repo, pr_number, head_sha=head_after, method=method,
