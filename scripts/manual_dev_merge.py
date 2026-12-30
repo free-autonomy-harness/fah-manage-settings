@@ -250,6 +250,9 @@ MAX_TEXT_BLOB_BYTES = 1_048_576
 # реальный файл — сотни КБ, 4 МиБ с большим запасом. Лимит выровнен с
 # fah-core scripts.common.MAX_JSON_BYTES и chronicle.MAX_TREE_FILE_BYTES.
 MAX_POLICY_FILE_BYTES = 4 * 1024 * 1024
+# fah.config.yml из checkout (оператор-локальный доверенный конфиг): реальный
+# файл ~8 КБ; лимит выровнен с scripts/harness_config.MAX_FILE_BYTES (256 КиБ).
+MAX_CONFIG_FILE_BYTES = 256 * 1024
 _NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
 
 # Review-fix: на meta-review reject merger формирует masked task-спеку для
@@ -451,10 +454,10 @@ class UnconfirmedLabelError(ManualDevMergeError):
 def _unconfirmed_section(config_path: str | Path | None = None) -> dict[str, Any]:
     path = CONFIG_PATH if config_path is None else Path(config_path)
     try:
-        doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+        doc = yaml.safe_load(_read_config_text(path))
     except FileNotFoundError:
         return {}
-    except (OSError, yaml.YAMLError) as exc:
+    except (OSError, UnicodeDecodeError, yaml.YAMLError, RecursionError) as exc:
         print(
             f"manual_dev_merge: WARNING {path}: {exc} -- unconfirmed label "
             "использует встроенный default",
@@ -814,6 +817,22 @@ def _read_policy_text(path: Path) -> str:
             errno.EFBIG,
             f"channel policy too large (> {MAX_POLICY_FILE_BYTES} bytes; "
             f"fail-closed): {path}",
+        )
+    return raw.decode("utf-8")
+
+
+def _read_config_text(path: Path) -> str:
+    """Прочитать fah.config.yml с лимитом байт (symlink-follow допустим).
+
+    Конфиг — строго оператор-локальный доверенный вход из checkout'а, не из
+    registry/PR; лимит всё равно fail-closed до чтения целиком.
+    """
+    with path.open("rb") as fh:
+        raw = fh.read(MAX_CONFIG_FILE_BYTES + 1)
+    if len(raw) > MAX_CONFIG_FILE_BYTES:
+        raise OSError(
+            errno.EFBIG,
+            f"config too large (> {MAX_CONFIG_FILE_BYTES} bytes; fail-closed): {path}",
         )
     return raw.decode("utf-8")
 
@@ -3509,10 +3528,10 @@ def _review_fix_config_defaults() -> dict[str, Any]:
     env и дефолты. Ошибка чтения не роняет merger -- встроенные дефолты.
     """
     try:
-        doc = yaml.safe_load(REVIEW_FIX_CONFIG_FILE.read_text(encoding="utf-8"))
+        doc = yaml.safe_load(_read_config_text(REVIEW_FIX_CONFIG_FILE))
     except FileNotFoundError:
         return {}
-    except (OSError, yaml.YAMLError) as exc:
+    except (OSError, UnicodeDecodeError, yaml.YAMLError, RecursionError) as exc:
         print(
             f"manual_dev_merge: WARNING {REVIEW_FIX_CONFIG_FILE}: {exc} -- "
             "review_fix гейты используют встроенные дефолты",

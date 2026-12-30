@@ -13,6 +13,13 @@ from typing import Any
 
 API = "https://api.github.com"
 USER_AGENT = "free-autonomy-harness-settings"
+# Ответы REST API (PR/файлы/contents/comments) — недоверенный вход из PR и
+# registry; самые большие реальные ответы — единицы МиБ. 16 МиБ с запасом,
+# больше — fail-closed до json.loads (не читаем тело целиком).
+MAX_RESPONSE_BYTES = 16 * 1024 * 1024
+# Тело HTTP-ошибки GitHub идёт только в текст сообщения (GitHubError.body
+# затем режется до 600 символов) — читаем ограниченный префикс.
+MAX_ERROR_BODY_BYTES = 64 * 1024
 
 
 def parse_retry_after(raw: Any) -> float | None:
@@ -83,12 +90,18 @@ class GitHub:
         req = urllib.request.Request(url, data=body, headers=headers, method=method)
         try:
             with urllib.request.urlopen(req, timeout=60) as resp:
-                payload = resp.read()
+                payload = resp.read(MAX_RESPONSE_BYTES + 1)
+                if len(payload) > MAX_RESPONSE_BYTES:
+                    raise RuntimeError(
+                        f"GitHub API response too large for {url} "
+                        f"(> {MAX_RESPONSE_BYTES} bytes; fail-closed)"
+                    )
         except urllib.error.HTTPError as exc:
             headers = exc.headers or {}
+            body = exc.read(MAX_ERROR_BODY_BYTES).decode("utf-8", "replace")
             raise GitHubError(
                 exc.code,
-                exc.read().decode("utf-8", "replace"),
+                body,
                 url,
                 retry_after=parse_retry_after(headers.get("Retry-After")),
             ) from exc
