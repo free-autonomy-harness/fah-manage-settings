@@ -21499,3 +21499,21 @@ channels:
     allowed_paths:
       - manual-dev-channels.yml
       - tests/test_manual_dev_merge.py
+
+  fah-verify-99:
+    # Verified head 806c434aa5c54f7879a681e955aa7f1f3eff53b5; native test=success,verify=success
+    # mergeable_state=clean; added 2026-12-30 for free-autonomy-harness/fah-verify#99
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-verify
+    base_ref: main
+    head_ref: fix/verify-actor-gate
+    pr: 99
+    native_checks: [test, verify]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - .github/workflows/meta-review.yml
+      - fah.config.yml
+      - scripts/actor_gate.py
+      - tests/test_actor_gate.py
