@@ -21047,3 +21047,18 @@ channels:
       - scripts/meta_review_report.py
       - scripts/probe_budget.py
       - tests/test_shell_audit11_ab_json_safety.py
+
+  fah-manage-settings-708:
+    # Self-channel for #708 auto/channel/fah-shell-110-a4a2dc388646; generated_at 2026-12-30
+    # head/native/mergeable are validated live by the trusted merger; snapshot is not authoritative
+    enabled: true
+    repository: free-autonomy-harness/fah-manage-settings
+    base_ref: main
+    head_ref: auto/channel/fah-shell-110-a4a2dc388646
+    pr: 708
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - manual-dev-channels.yml
+      - tests/test_manual_dev_merge.py
