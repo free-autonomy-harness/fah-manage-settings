@@ -21517,3 +21517,18 @@ channels:
       - fah.config.yml
       - scripts/actor_gate.py
       - tests/test_actor_gate.py
+
+  fah-manage-settings-683:
+    # Self-channel for #683 auto/channel/fah-verify-99-806c434aa5c5; generated_at 2026-12-30
+    # head/native/mergeable are validated live by the trusted merger; snapshot is not authoritative
+    enabled: true
+    repository: free-autonomy-harness/fah-manage-settings
+    base_ref: main
+    head_ref: auto/channel/fah-verify-99-806c434aa5c5
+    pr: 683
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - manual-dev-channels.yml
+      - tests/test_manual_dev_merge.py
