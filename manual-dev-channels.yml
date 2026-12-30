@@ -21027,3 +21027,19 @@ channels:
     allowed_paths:
       - manual-dev-channels.yml
       - tests/test_manual_dev_merge.py
+
+  fah-manage-settings-679:
+    # Verified head fce8819e87515482556d979623dbd8f066cf9022; native test=success
+    # mergeable_state=clean; added 2026-12-30 for free-autonomy-harness/fah-manage-settings#679
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-manage-settings
+    base_ref: main
+    head_ref: fix/self-policy-older-base
+    pr: 679
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - scripts/manual_dev_merge.py
+      - tests/test_manual_dev_merge.py
