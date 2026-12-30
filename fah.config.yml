@@ -133,7 +133,6 @@ spec_merge:
   allowed_files:
     - SPEC.md
   max_files: 1000
-=======
 # Harness² decision panel для PR, затрагивающих immune-пути (verify/,
 # manage-settings/). Зеркало fah-verify (секция immune_review). enabled: true
 # (default) — жёсткий path-бан в check_path_policy снят; merge требует
