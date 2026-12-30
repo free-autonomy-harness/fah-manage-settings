@@ -20720,3 +20720,18 @@ channels:
     allowed_paths:
       - .github/workflows/unconfirmed-review.yml
       - tests/test_unconfirmed_review.py
+
+  fah-manage-settings-689:
+    # Self-channel for #689 auto/channel/fah-core-491-aee18d793de7; generated_at 2026-12-30
+    # head/native/mergeable are validated live by the trusted merger; snapshot is not authoritative
+    enabled: true
+    repository: free-autonomy-harness/fah-manage-settings
+    base_ref: main
+    head_ref: auto/channel/fah-core-491-aee18d793de7
+    pr: 689
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - manual-dev-channels.yml
+      - tests/test_manual_dev_merge.py
