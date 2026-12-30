@@ -20551,3 +20551,18 @@ channels:
       - tests/test_core_audit8_audit.py
       - tests/test_project_report.py
       - tests/test_repo_new.py
+
+  fah-manage-settings-688:
+    # Self-channel for #688 auto/channel/fah-core-494-354f1dda3285; generated_at 2026-12-30
+    # head/native/mergeable are validated live by the trusted merger; snapshot is not authoritative
+    enabled: true
+    repository: free-autonomy-harness/fah-manage-settings
+    base_ref: main
+    head_ref: auto/channel/fah-core-494-354f1dda3285
+    pr: 688
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - manual-dev-channels.yml
+      - tests/test_manual_dev_merge.py
