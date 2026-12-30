@@ -21298,3 +21298,25 @@ channels:
     allowed_paths:
       - manual-dev-channels.yml
       - tests/test_manual_dev_merge.py
+
+  fah-connection-45:
+    # Verified head ac28e3b567b75b9684d7c8028fd8ef632602d405; native test=success
+    # mergeable_state=clean; added 2026-12-30 for free-autonomy-harness/fah-connection#45
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-connection
+    base_ref: main
+    head_ref: fix/conn-bounded-reads
+    pr: 45
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - connectors/telegram/send.py
+      - connectors/telegram/test_send.py
+      - fah_connection/bus.py
+      - fah_connection/durable_store.py
+      - fah_connection/event_store.py
+      - tests/test_bus.py
+      - tests/test_durable_store.py
+      - tests/test_event_store.py
