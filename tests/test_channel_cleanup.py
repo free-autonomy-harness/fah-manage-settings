@@ -1029,3 +1029,59 @@ class ChannelCleanupWorkflowTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class BoundedReadsTest(unittest.TestCase):
+    """Bounded чтение gh JSON и маркера тела PR (fail-closed)."""
+
+    def test_recorded_channels_at_marker_limit_parses(self) -> None:
+        base = cc.body_marker(["core-2", "core-3"])
+        prefix = "<!-- channel-cleanup: "
+        suffix = " -->"
+        pad = cc.MAX_CLEANUP_MARKER_BYTES - len(base.encode("utf-8"))
+        self.assertGreater(pad, 0)
+        # Дополняем пробелами внутри JSON-объекта — валидный JSON на лимите.
+        padded = (
+            prefix
+            + '{"channels":["core-2","core-3"]' + " " * pad + "}"
+            + suffix
+        )
+        self.assertLessEqual(
+            len(padded.encode("utf-8")), cc.MAX_CLEANUP_BODY_BYTES
+        )
+        self.assertEqual(len(padded.encode("utf-8")), len(base.encode("utf-8")) + pad)
+        self.assertEqual(cc.recorded_channels(padded), {"core-2", "core-3"})
+
+    def test_oversized_body_or_marker_is_rejected_as_broken(self) -> None:
+        marker = cc.body_marker(["core-2"])
+        self.assertIsNone(
+            cc.recorded_channels(marker + " " * cc.MAX_CLEANUP_BODY_BYTES)
+        )
+        big_marker = (
+            "<!-- channel-cleanup: {"
+            + " " * cc.MAX_CLEANUP_MARKER_BYTES
+            + '"channels":["core-2"]} -->'
+        )
+        self.assertIsNone(cc.recorded_channels(big_marker))
+
+    def test_list_open_prs_oversized_output_fails_closed(self) -> None:
+        class Runner:
+            def run(self, argv, *, cwd=None, check=False):
+                return ac.CommandResult(0, "[]" + " " * cc.MAX_CLEANUP_GH_JSON_BYTES)
+
+        with self.assertRaises(cc.ChannelCleanupError) as ctx:
+            cc.list_open_prs(Runner(), Path("."))
+        self.assertIn("gh pr list: не JSON", str(ctx.exception))
+        self.assertIn("too large", str(ctx.exception))
+
+    def test_list_open_prs_at_limit_parses(self) -> None:
+        payload = json.dumps([{"number": 1}])
+        pad = cc.MAX_CLEANUP_GH_JSON_BYTES - len(payload)
+        padded = payload + " " * pad
+        self.assertEqual(len(padded), cc.MAX_CLEANUP_GH_JSON_BYTES)
+
+        class Runner:
+            def run(self, argv, *, cwd=None, check=False):
+                return ac.CommandResult(0, padded)
+
+        self.assertEqual(cc.list_open_prs(Runner(), Path(".")), [{"number": 1}])

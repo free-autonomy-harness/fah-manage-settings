@@ -2873,6 +2873,131 @@ class WriteSafetyTest(ChannelGenCase):
         self.assertIn("    allowed_paths: null", rendered)
 
 
+class BoundedReadsTest(ChannelGenCase):
+    """Bounded no-follow чтение файлов канала (манифест/guard) и gh JSON."""
+
+    def test_manifest_at_limit_parses_identically(self) -> None:
+        base = manifest_text(channel_yaml("core-1", pr=1, enabled=False))
+        pad_len = cg.MAX_CHANNEL_FILE_BYTES - len(base.encode("utf-8"))
+        self.assertGreater(pad_len, 0)
+        # Ровно на лимите: хвостовой YAML-комментарий, байты канала не меняются.
+        filler = "#" * (pad_len - len("# bounded-at-limit\n")) + "# bounded-at-limit\n"
+        text = base + filler
+        self.assertEqual(len(text.encode("utf-8")), cg.MAX_CHANNEL_FILE_BYTES)
+        path = self.dir / "manual-dev-channels.yml"
+        path.write_text(text, encoding="utf-8")
+        manifest = cg.PolicyManifest(path)
+        self.assertEqual(manifest.text, text)
+        self.assertEqual(manifest.raw_ids(), ["core-1"])
+        policies = manifest.policies()
+        self.assertEqual(list(policies), ["core-1"])
+        self.assertFalse(policies["core-1"].enabled)
+
+    def test_oversized_manifest_uses_existing_error_path(self) -> None:
+        base = manifest_text(channel_yaml("core-1", pr=1, enabled=False))
+        path = self.dir / "manual-dev-channels.yml"
+        path.write_text(
+            base + "#" * (cg.MAX_CHANNEL_FILE_BYTES + 1), encoding="utf-8"
+        )
+        with self.assertRaises(cg.ChannelGenError) as ctx:
+            cg.PolicyManifest(path)
+        self.assertIn("cannot read manifest", str(ctx.exception))
+        self.assertIn("too large", str(ctx.exception))
+
+    def test_symlink_manifest_rejected_without_following(self) -> None:
+        target = self.write(
+            "real.yml", manifest_text(channel_yaml("core-1", pr=1, enabled=False))
+        )
+        link = self.dir / "link.yml"
+        link.symlink_to(target)
+        with self.assertRaises(cg.ChannelGenError) as ctx:
+            cg.PolicyManifest(link)
+        self.assertIn("cannot read manifest", str(ctx.exception))
+        self.assertIn("symlink", str(ctx.exception))
+
+    def test_non_regular_manifest_rejected(self) -> None:
+        path = self.dir / "dir.yml"
+        path.mkdir()
+        with self.assertRaises(cg.ChannelGenError) as ctx:
+            cg.PolicyManifest(path)
+        self.assertIn("cannot read manifest", str(ctx.exception))
+
+    def test_oversized_policy_load_fails_closed(self) -> None:
+        path = self.dir / "policy.yml"
+        path.write_text("#" * (mdm.MAX_POLICY_FILE_BYTES + 1), encoding="utf-8")
+        with self.assertRaises(mdm.ManualDevMergeError) as ctx:
+            mdm.load_policy(path)
+        self.assertIn("cannot read channel policy", str(ctx.exception))
+        self.assertIn("too large", str(ctx.exception))
+
+    def test_symlink_policy_load_rejected(self) -> None:
+        target = self.write(
+            "real.yml", manifest_text(channel_yaml("core-1", pr=1, enabled=False))
+        )
+        link = self.dir / "policy-link.yml"
+        link.symlink_to(target)
+        with self.assertRaises(mdm.ManualDevMergeError) as ctx:
+            mdm.load_policy(link)
+        self.assertIn("cannot read channel policy", str(ctx.exception))
+        self.assertIn("symlink", str(ctx.exception))
+
+    def test_guard_at_limit_parses_identically(self) -> None:
+        base = guard_text({"core-1"}, set())
+        pad_len = cg.MAX_CHANNEL_FILE_BYTES - len(base.encode("utf-8"))
+        filler = "#" * (pad_len - len("# end\n")) + "# end\n"
+        text = base + filler
+        self.assertEqual(len(text.encode("utf-8")), cg.MAX_CHANNEL_FILE_BYTES)
+        path = self.dir / "test_guard.py"
+        path.write_text(text, encoding="utf-8")
+        guard = cg.GuardTest(path)
+        self.assertEqual(guard.text, text)
+        self.assertEqual(guard.literal_ids(cg.ID_GUARD_TEST), {"core-1"})
+
+    def test_oversized_and_symlink_guard_fail_closed(self) -> None:
+        over = self.dir / "over_guard.py"
+        over.write_text("#" * (cg.MAX_CHANNEL_FILE_BYTES + 1), encoding="utf-8")
+        with self.assertRaises(cg.ChannelGenError) as ctx:
+            cg.GuardTest(over)
+        self.assertIn("cannot read guard", str(ctx.exception))
+        self.assertIn("too large", str(ctx.exception))
+        real = self.write("real_guard.py", guard_text({"core-1"}, set()))
+        link = self.dir / "link_guard.py"
+        link.symlink_to(real)
+        with self.assertRaises(cg.ChannelGenError) as ctx:
+            cg.GuardTest(link)
+        self.assertIn("cannot read guard", str(ctx.exception))
+        self.assertIn("symlink", str(ctx.exception))
+
+    def test_missing_guard_still_means_not_exists(self) -> None:
+        guard = cg.GuardTest(self.dir / "missing-guard.py")
+        self.assertFalse(guard.exists)
+        self.assertIsNone(guard.text)
+
+    def test_write_reload_reads_bounded_no_follow(self) -> None:
+        gh = FakeGH()
+        manifest = manifest_text(channel_yaml("core-1", pr=1, enabled=False))
+        guard = guard_text({"core-1"}, set())
+        manifest_path = self.write("manual-dev-channels.yml", manifest)
+        guard_path = self.write("test_guard.py", guard)
+        gen = cg.ChannelGen(
+            cg.ApiCache(gh),
+            cg.PolicyManifest(manifest_path),
+            cg.GuardTest(guard_path),
+        )
+        route_pr(gh, CORE, pull(309, head_ref="feat/pr-309"))
+        # Подмена guard на симлинк после конструирования: add обязан
+        # отвергнуть её bounded/no-follow чтением (fail-closed, без записи).
+        outside = self.dir.parent / f"outside-{os.getpid()}.txt"
+        outside.write_text(guard, encoding="utf-8")
+        self.addCleanup(lambda: outside.unlink(missing_ok=True))
+        guard_path.unlink()
+        guard_path.symlink_to(outside)
+        with self.assertRaises(cg.ChannelGenError) as ctx:
+            gen.add(CORE, [309], write=True)
+        self.assertIn("guard", str(ctx.exception))
+        self.assertEqual(manifest_path.read_text(encoding="utf-8"), manifest)
+
+
 class RealManifestSmokeTest(unittest.TestCase):
     def test_check_offline_on_repository_manifest(self) -> None:
         before = cg.DEFAULT_MANIFEST.read_text(encoding="utf-8")
@@ -2899,3 +3024,54 @@ class RealManifestSmokeTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class GhClientBoundTest(unittest.TestCase):
+    """gh.GitHub: ограниченное чтение HTTP-ответа (fail-closed)."""
+
+    def test_oversized_response_fails_closed(self) -> None:
+        import gh as gh_mod
+
+        class Resp:
+            def __init__(self, data: bytes) -> None:
+                self._data = data
+
+            def read(self, n: int = -1) -> bytes:
+                return self._data if n < 0 else self._data[:n]
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+        padded = b"[" + b" " * gh_mod.MAX_RESPONSE_BYTES + b"]"
+        with mock.patch.object(
+            gh_mod.urllib.request, "urlopen", return_value=Resp(padded)
+        ):
+            with self.assertRaises(RuntimeError) as ctx:
+                gh_mod.GitHub(token="x").get("/repos/o/r")
+        self.assertIn("too large", str(ctx.exception))
+
+    def test_at_limit_response_parses(self) -> None:
+        import gh as gh_mod
+
+        class Resp:
+            def __init__(self, data: bytes) -> None:
+                self._data = data
+
+            def read(self, n: int = -1) -> bytes:
+                return self._data if n < 0 else self._data[:n]
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+        payload = b"[]"
+        padded = payload + b" " * (gh_mod.MAX_RESPONSE_BYTES - len(payload))
+        with mock.patch.object(
+            gh_mod.urllib.request, "urlopen", return_value=Resp(padded)
+        ):
+            self.assertEqual(gh_mod.GitHub(token="x").get("/repos/o/r"), [])

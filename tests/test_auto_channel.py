@@ -11,8 +11,9 @@ argv.
 """
 from __future__ import annotations
 
-import json
+import contextlib
 import io
+import json
 import os
 import subprocess
 import sys
@@ -290,6 +291,50 @@ class ExtractTest(unittest.TestCase):
             self.assertEqual(code, 0)
             data = json.loads(out_path.read_text(encoding="utf-8"))
             self.assertEqual(data[0]["channel_id"], "fah-shell-5")
+
+
+    def test_main_plan_oversized_fails_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            plan_path = Path(tmp) / "plan.json"
+            plan_path.write_text(
+                json.dumps(plan_with(proposal_dict()))
+                + " " * cg.MAX_CHANNEL_FILE_BYTES,
+                encoding="utf-8",
+            )
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                code = ac.main(["extract", "--plan", str(plan_path)])
+            self.assertEqual(code, 2)
+            self.assertIn("plan не читается", err.getvalue())
+            self.assertIn("too large", err.getvalue())
+
+    def test_main_plan_symlink_is_followed_as_operator_input(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            real = Path(tmp) / "real.json"
+            out_path = Path(tmp) / "out.json"
+            real.write_text(
+                json.dumps(plan_with(proposal_dict())), encoding="utf-8"
+            )
+            link = Path(tmp) / "plan-link.json"
+            link.symlink_to(real)
+            code = ac.main(
+                ["extract", "--plan", str(link), "--out", str(out_path)]
+            )
+            self.assertEqual(code, 0)
+            self.assertEqual(
+                json.loads(out_path.read_text(encoding="utf-8"))[0]["channel_id"],
+                "fah-shell-5",
+            )
+
+    def test_list_open_prs_oversized_output_fails_closed(self) -> None:
+        class Runner:
+            def run(self, argv, *, cwd=None, check=False):
+                return ac.CommandResult(0, "[]" + " " * cg.MAX_GH_JSON_BYTES)
+
+        with self.assertRaises(ac.AutoChannelError) as ctx:
+            ac.list_open_prs(Runner(), Path("."))
+        self.assertIn("gh pr list: не JSON", str(ctx.exception))
+        self.assertIn("too large", str(ctx.exception))
 
 
 # -------------------------------------------------------------------- apply

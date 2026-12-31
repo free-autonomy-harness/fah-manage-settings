@@ -59,9 +59,11 @@ import ast
 import bisect
 import datetime
 import difflib
+import errno
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
 import urllib.parse
@@ -100,6 +102,94 @@ ENABLED_GUARD_TEST = "test_enabled_channels_are_exactly_the_current_open_wave"
 
 MAX_PAGES = 50
 PER_PAGE = 100
+
+# Файлы канала (манифест и guard-тест) читаются из checkout: реальный
+# манифест — сотни КБ, guard-тест — сотни КБ, 4 МиБ с большим запасом.
+# Лимит выровнен с fah-core scripts.common.MAX_JSON_BYTES и
+# chronicle.MAX_TREE_FILE_BYTES (4 МиБ); больше — fail-closed до чтения
+# целиком (как _read_capped в fah-core).
+MAX_CHANNEL_FILE_BYTES = 4 * 1024 * 1024
+# Вывод ``gh pr list --json ... --limit 1000`` включает тела PR (GitHub
+# ограничивает тело PR 65536 символами): 1000 * 64 KiB = 64 МиБ с запасом.
+MAX_GH_JSON_BYTES = 64 * 1024 * 1024
+# Machine-маркер ``channel-cleanup`` в теле PR: тело PR <= 64 KiB (лимит
+# GitHub), маркер с id каналов заведомо меньше.
+MAX_CLEANUP_MARKER_BYTES = 64 * 1024
+
+_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
+
+
+def _read_bounded_bytes(
+    path: Path,
+    *,
+    max_bytes: int = MAX_CHANNEL_FILE_BYTES,
+    follow_symlinks: bool = False,
+) -> bytes:
+    """Прочитать обычный файл с лимитом байт; по умолчанию без симлинков.
+
+    lstat + O_NOFOLLOW + fstat(S_ISREG): симлинк (в т.ч. подменённый между
+    проверкой пути и open) или не обычный файл отвергаются до чтения.
+    Размер проверяется по fstat до чтения и повторно по факту (гонка роста
+    после stat). Ошибка — OSError(errno), как у read_bytes, чтобы вызывающие
+    сохраняли свои существующие error-пути. ``follow_symlinks=True`` — только
+    для строго оператор-локальных доверенных входов (например, --plan).
+    """
+    flags = os.O_RDONLY
+    if not follow_symlinks:
+        lst = os.lstat(path)
+        if stat.S_ISLNK(lst.st_mode):
+            raise OSError(
+                errno.ELOOP, f"symlink rejected (fail-closed): {path}"
+            )
+        flags |= _NOFOLLOW
+    try:
+        fd = os.open(path, flags)
+    except OSError as exc:
+        if not follow_symlinks and exc.errno == errno.ELOOP:
+            # ELOOP — подмена на симлинк между lstat и open.
+            raise OSError(
+                errno.ELOOP, f"symlink rejected (fail-closed): {path}"
+            ) from exc
+        raise
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise OSError(
+                errno.EINVAL, f"not a regular file (fail-closed): {path}"
+            )
+        if st.st_size > max_bytes:
+            raise OSError(
+                errno.EFBIG,
+                f"file too large ({st.st_size} bytes > {max_bytes}; "
+                f"fail-closed): {path}",
+            )
+        with os.fdopen(fd, "rb") as fh:
+            fd = -1
+            raw = fh.read(max_bytes + 1)
+    finally:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+    if len(raw) > max_bytes:
+        raise OSError(
+            errno.EFBIG,
+            f"file too large (> {max_bytes} bytes; fail-closed): {path}",
+        )
+    return raw
+
+
+def _read_bounded_text(
+    path: Path,
+    *,
+    max_bytes: int = MAX_CHANNEL_FILE_BYTES,
+    follow_symlinks: bool = False,
+) -> str:
+    """UTF-8-текст через ``_read_bounded_bytes`` (те же лимит и no-follow)."""
+    return _read_bounded_bytes(
+        path, max_bytes=max_bytes, follow_symlinks=follow_symlinks
+    ).decode("utf-8")
 
 # Native checks по repo-конвенции (§4.1 спеки).  Неизвестный repo без
 # --native-check = fail-closed ошибка, а не догадка.
@@ -900,8 +990,8 @@ class PolicyManifest:
     def __init__(self, path: Path | str) -> None:
         self.path = Path(path)
         try:
-            self.text = self.path.read_text(encoding="utf-8")
-        except OSError as exc:
+            self.text = _read_bounded_text(self.path)
+        except (OSError, UnicodeDecodeError) as exc:
             raise ChannelGenError(f"cannot read manifest {self.path}: {exc}") from exc
         self.lines = self.text.splitlines()
         self.blocks = self._parse_blocks()
@@ -944,13 +1034,16 @@ class PolicyManifest:
         return None
 
     def policies(self) -> dict[str, ChannelPolicy]:
+        # load_policy читает файл bounded/no-follow (см. manual_dev_merge).
         return load_policy(self.path)
 
     def lenient_channels(self) -> dict[str, dict[str, Any]]:
         """YAML без strict schema: для scan/duplicates, даже если schema битая."""
         try:
             raw = yaml.safe_load(self.text)
-        except yaml.YAMLError:
+        except (yaml.YAMLError, RecursionError):
+            # RecursionError — глубокая вложенность YAML: lenient-разбор
+            # используется для scan/дублей и не должен ронять процесс.
             return {}
         if not isinstance(raw, dict):
             return {}
@@ -1769,9 +1862,11 @@ class GuardTest:
     def __init__(self, path: Path | str) -> None:
         self.path = Path(path)
         try:
-            self.text = self.path.read_text(encoding="utf-8")
-        except OSError:
+            self.text = _read_bounded_text(self.path)
+        except FileNotFoundError:
             self.text = None
+        except (OSError, UnicodeDecodeError) as exc:
+            raise ChannelGenError(f"cannot read guard {self.path}: {exc}") from exc
 
     @property
     def exists(self) -> bool:
@@ -2482,9 +2577,16 @@ class ChannelGen:
                 "рабочее дерево содержит чужие правки целевых файлов "
                 f"({len(dirty)}); запись отменена"
             )
-        before_manifest = manifest_path.read_text(encoding="utf-8")
-        before_guard = guard_path.read_text(encoding="utf-8")
-        backups = [(path, path.read_bytes()) for path, _ in targets]
+        try:
+            before_manifest = _read_bounded_text(manifest_path)
+            before_guard = _read_bounded_text(guard_path)
+            backups = [
+                (path, _read_bounded_bytes(path)) for path, _ in targets
+            ]
+        except (OSError, UnicodeDecodeError) as exc:
+            raise ChannelGenError(
+                f"{label}: cannot read write targets: {exc}"
+            ) from exc
         try:
             for path, text in targets:
                 tmp = path.with_name(path.name + ".channel-gen.tmp")

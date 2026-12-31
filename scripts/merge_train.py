@@ -202,6 +202,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import errno
 import binascii
 import io
 import json
@@ -567,6 +568,19 @@ class RetryPolicy:
         }
 
 
+def _read_config_text(path: Path) -> str:
+    """fah.config.yml с лимитом байт; symlink-follow допустим (локальный
+    доверенный конфиг), превышение — OSError до парсинга."""
+    with path.open("rb") as fh:
+        raw = fh.read(MAX_CONFIG_FILE_BYTES + 1)
+    if len(raw) > MAX_CONFIG_FILE_BYTES:
+        raise OSError(
+            errno.EFBIG,
+            f"config too large (> {MAX_CONFIG_FILE_BYTES} bytes; fail-closed): {path}",
+        )
+    return raw.decode("utf-8")
+
+
 def _config_retry_defaults(
     path: str | Path | None = None,
 ) -> dict[str, Any]:
@@ -577,12 +591,12 @@ def _config_retry_defaults(
     """
     config_path = CONFIG_PATH if path is None else Path(path)
     try:
-        doc = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+        doc = yaml.safe_load(_read_config_text(config_path))
     except FileNotFoundError:
         # Нет файла -- штатно: действуют встроенные дефолты (как у
         # decision_model для models).
         return {}
-    except (OSError, yaml.YAMLError) as exc:
+    except (OSError, UnicodeDecodeError, yaml.YAMLError, RecursionError) as exc:
         print(
             f"merge_train: WARNING {config_path}: {exc} -- retry policy "
             "использует встроенные дефолты",
@@ -988,9 +1002,14 @@ def _policy_document(
         raw = base64.b64decode(compact, validate=True)
     except (binascii.Error, ValueError) as exc:
         raise MergeTrainError(f"contents API: невалидный base64: {exc}") from exc
+    if len(raw) > mdm.MAX_POLICY_FILE_BYTES:
+        raise MergeTrainError(
+            f"policy blob too large ({len(raw)} > {mdm.MAX_POLICY_FILE_BYTES} "
+            "bytes; fail-closed)"
+        )
     try:
         doc = yaml.safe_load(raw)
-    except yaml.YAMLError as exc:
+    except (yaml.YAMLError, RecursionError) as exc:
         raise MergeTrainError(f"policy не YAML: {exc}") from exc
     if not isinstance(doc, dict) or not isinstance(doc.get("channels"), dict):
         raise MergeTrainError("policy не содержит channels mapping")
@@ -1380,8 +1399,12 @@ def read_event(name: str, path: str | None) -> EventContext:
     if not path or not Path(path).is_file():
         return EventContext(name=name)
     try:
-        payload = json.loads(Path(path).read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
+        # GITHUB_EVENT_PATH — файл раннера Actions (оператор-локальный
+        # доверенный вход): symlink-follow допустим, размер ограничен.
+        payload = json.loads(
+            cg._read_bounded_text(Path(path), follow_symlinks=True)
+        )
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError, RecursionError) as exc:
         raise MergeTrainError(f"не читается event payload {path}: {exc}") from exc
     if not isinstance(payload, dict):
         return EventContext(name=name)
@@ -1806,11 +1829,40 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+def _read_http_bounded(response: Any, url: str) -> bytes:
+    # Читаем не больше MAX_ARTIFACT_BYTES + 1: превышение — fail-closed.
+    raw = response.read(MAX_ARTIFACT_BYTES + 1)
+    if len(raw) > MAX_ARTIFACT_BYTES:
+        raise MergeTrainError(
+            f"artifact {url.split('?', 1)[0]} too large "
+            f"(> {MAX_ARTIFACT_BYTES} bytes; fail-closed)"
+        )
+    return raw
+
+
+# Result-artifact merge-train — единицы КБ (history только оптимизация/лог);
+# zip с artisan-логами может быть больше, поэтому 16 МиБ с запасом.
+MAX_ARTIFACT_BYTES = 16 * 1024 * 1024
+# JSON-блок review-fix ledger в комментарии PR: GitHub ограничивает тело
+# комментария 64 KiB символов, 256 KiB — с запасом; больше — fail-closed
+# (merge отложен), без парсинга гигантского блока.
+MAX_REVIEW_FIX_LEDGER_BYTES = 256 * 1024
+# fah.config.yml из checkout (доверенный оператор-локальный конфиг, ~8 КБ):
+# symlink-follow допустим, лимит выровнен с scripts/harness_config.MAX_FILE_BYTES.
+MAX_CONFIG_FILE_BYTES = 256 * 1024
+
+
 def _download_artifact_bytes(gh_read: Any, url: str) -> bytes:
     """Скачать artifact zip: DI-хук ``download`` или raw HTTP с токеном."""
     download = getattr(gh_read, "download", None)
     if callable(download):
-        return download(url)
+        raw = download(url)
+        if len(raw) > MAX_ARTIFACT_BYTES:
+            raise MergeTrainError(
+                f"artifact too large ({len(raw)} > {MAX_ARTIFACT_BYTES} bytes; "
+                "fail-closed)"
+            )
+        return raw
     token = str(getattr(gh_read, "token", "") or "")
     headers = {
         "Accept": "application/vnd.github+json",
@@ -1823,7 +1875,7 @@ def _download_artifact_bytes(gh_read: Any, url: str) -> bytes:
     opener = urllib.request.build_opener(_NoRedirect)
     try:
         with opener.open(request, timeout=60) as response:
-            return response.read()
+            return _read_http_bounded(response, url)
     except urllib.error.HTTPError as exc:
         if exc.code not in (301, 302, 303, 307, 308):
             raise
@@ -1834,7 +1886,7 @@ def _download_artifact_bytes(gh_read: Any, url: str) -> bytes:
         # Явный Request без заголовков -- токен остаётся только у api.github.com.
         redirect = urllib.request.Request(location)
         with urllib.request.urlopen(redirect, timeout=60) as response:
-            return response.read()
+            return _read_http_bounded(response, url)
 
 
 def artifact_result(gh_read: Any, artifact: dict[str, Any]) -> dict[str, Any] | None:
@@ -3266,10 +3318,10 @@ def review_fix_settings(
     source: Mapping[str, str] = os.environ if env is None else env
     config_path_obj = CONFIG_PATH if config_path is None else Path(config_path)
     try:
-        doc = yaml.safe_load(config_path_obj.read_text(encoding="utf-8"))
+        doc = yaml.safe_load(_read_config_text(config_path_obj))
     except FileNotFoundError:
         doc = {}
-    except (OSError, yaml.YAMLError) as exc:
+    except (OSError, UnicodeDecodeError, yaml.YAMLError, RecursionError) as exc:
         print(
             f"merge_train: WARNING {config_path_obj}: {exc} -- review_fix "
             "гейты используют встроенные дефолты",
@@ -3406,9 +3458,19 @@ def review_fix_ledger_state(
             "review-fix ledger: битый JSON-блок -- merge отложен (fail-closed)"
         )
         return result
+    if (
+        len(body.encode("utf-8", "replace")) > MAX_REVIEW_FIX_LEDGER_BYTES
+        or end - start + 1 > MAX_REVIEW_FIX_LEDGER_BYTES
+    ):
+        result["active"] = True
+        result["reason"] = (
+            "review-fix ledger: JSON-блок слишком большой -- merge отложен "
+            "(fail-closed)"
+        )
+        return result
     try:
         data = json.loads(json_text[start : end + 1])
-    except ValueError:
+    except (ValueError, RecursionError):
         result["active"] = True
         result["reason"] = (
             "review-fix ledger: битый JSON-блок -- merge отложен (fail-closed)"
@@ -4514,9 +4576,14 @@ class PolicyDraftIndex:
             raw = base64.b64decode(compact, validate=True)
         except (binascii.Error, ValueError) as exc:
             raise MergeTrainError(f"policy {ref}: невалидный base64: {exc}") from exc
+        if len(raw) > mdm.MAX_POLICY_FILE_BYTES:
+            raise MergeTrainError(
+                f"policy {ref}: blob too large ({len(raw)} > "
+                f"{mdm.MAX_POLICY_FILE_BYTES} bytes; fail-closed)"
+            )
         try:
             doc = yaml.safe_load(raw)
-        except yaml.YAMLError as exc:
+        except (yaml.YAMLError, RecursionError) as exc:
             raise MergeTrainError(f"policy {ref}: не YAML: {exc}") from exc
         entries = doc.get("channels") if isinstance(doc, dict) else None
         if not isinstance(entries, dict):

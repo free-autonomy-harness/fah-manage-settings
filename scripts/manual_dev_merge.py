@@ -100,9 +100,11 @@ from __future__ import annotations
 import argparse
 import base64
 import binascii
+import errno
 import json
 import os
 import re
+import stat
 import sys
 import time
 import urllib.parse
@@ -244,6 +246,14 @@ MAX_RETRY_BACKOFF_SECONDS = 300.0
 # textual patch (большой текстовый файл).  Лимит совпадает с практическим
 # пределом contents payload и не даёт раздуть проверку произвольным blob.
 MAX_TEXT_BLOB_BYTES = 1_048_576
+# Локальный манифест каналов (manual-dev-channels.yml) читается из checkout:
+# реальный файл — сотни КБ, 4 МиБ с большим запасом. Лимит выровнен с
+# fah-core scripts.common.MAX_JSON_BYTES и chronicle.MAX_TREE_FILE_BYTES.
+MAX_POLICY_FILE_BYTES = 4 * 1024 * 1024
+# fah.config.yml из checkout (оператор-локальный доверенный конфиг): реальный
+# файл ~8 КБ; лимит выровнен с scripts/harness_config.MAX_FILE_BYTES (256 КиБ).
+MAX_CONFIG_FILE_BYTES = 256 * 1024
+_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
 
 # Review-fix: на meta-review reject merger формирует masked task-спеку для
 # следующего агентского прогона на ветке PR.  Issue не резолвится, не
@@ -444,10 +454,10 @@ class UnconfirmedLabelError(ManualDevMergeError):
 def _unconfirmed_section(config_path: str | Path | None = None) -> dict[str, Any]:
     path = CONFIG_PATH if config_path is None else Path(config_path)
     try:
-        doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+        doc = yaml.safe_load(_read_config_text(path))
     except FileNotFoundError:
         return {}
-    except (OSError, yaml.YAMLError) as exc:
+    except (OSError, UnicodeDecodeError, yaml.YAMLError, RecursionError) as exc:
         print(
             f"manual_dev_merge: WARNING {path}: {exc} -- unconfirmed label "
             "использует встроенный default",
@@ -762,11 +772,76 @@ def _validate_channel(channel_id: str, raw: Any) -> ChannelPolicy:
     )
 
 
+def _read_policy_text(path: Path) -> str:
+    """Прочитать policy-файл checkout'а без симлинков и с лимитом байт.
+
+    lstat + O_NOFOLLOW + fstat(S_ISREG), как fah-core chronicle
+    ``_read_regular_nofollow``: симлинк/не обычный файл/превышение лимита —
+    OSError до чтения целиком (fail-closed), вызывающий отдаёт
+    ManualDevMergeError. Повторная проверка длины ловит гонку роста.
+    """
+    lst = os.lstat(path)
+    if stat.S_ISLNK(lst.st_mode):
+        raise OSError(errno.ELOOP, f"symlink rejected (fail-closed): {path}")
+    try:
+        fd = os.open(path, os.O_RDONLY | _NOFOLLOW)
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise OSError(
+                errno.ELOOP, f"symlink rejected (fail-closed): {path}"
+            ) from exc
+        raise
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise OSError(
+                errno.EINVAL, f"not a regular file (fail-closed): {path}"
+            )
+        if st.st_size > MAX_POLICY_FILE_BYTES:
+            raise OSError(
+                errno.EFBIG,
+                f"channel policy too large ({st.st_size} bytes > "
+                f"{MAX_POLICY_FILE_BYTES}; fail-closed): {path}",
+            )
+        with os.fdopen(fd, "rb") as fh:
+            fd = -1
+            raw = fh.read(MAX_POLICY_FILE_BYTES + 1)
+    finally:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+    if len(raw) > MAX_POLICY_FILE_BYTES:
+        raise OSError(
+            errno.EFBIG,
+            f"channel policy too large (> {MAX_POLICY_FILE_BYTES} bytes; "
+            f"fail-closed): {path}",
+        )
+    return raw.decode("utf-8")
+
+
+def _read_config_text(path: Path) -> str:
+    """Прочитать fah.config.yml с лимитом байт (symlink-follow допустим).
+
+    Конфиг — строго оператор-локальный доверенный вход из checkout'а, не из
+    registry/PR; лимит всё равно fail-closed до чтения целиком.
+    """
+    with path.open("rb") as fh:
+        raw = fh.read(MAX_CONFIG_FILE_BYTES + 1)
+    if len(raw) > MAX_CONFIG_FILE_BYTES:
+        raise OSError(
+            errno.EFBIG,
+            f"config too large (> {MAX_CONFIG_FILE_BYTES} bytes; fail-closed): {path}",
+        )
+    return raw.decode("utf-8")
+
+
 def load_policy(path: Path) -> dict[str, ChannelPolicy]:
     """Загрузить strict frozen policy; неизвестные/пропущенные поля = reject."""
     try:
-        raw = yaml.safe_load(path.read_text(encoding="utf-8"))
-    except (OSError, yaml.YAMLError) as exc:
+        raw = yaml.safe_load(_read_policy_text(path))
+    except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
         raise ManualDevMergeError(f"cannot read channel policy {path}: {exc}") from exc
     return parse_policy_document(raw)
 
@@ -3453,10 +3528,10 @@ def _review_fix_config_defaults() -> dict[str, Any]:
     env и дефолты. Ошибка чтения не роняет merger -- встроенные дефолты.
     """
     try:
-        doc = yaml.safe_load(REVIEW_FIX_CONFIG_FILE.read_text(encoding="utf-8"))
+        doc = yaml.safe_load(_read_config_text(REVIEW_FIX_CONFIG_FILE))
     except FileNotFoundError:
         return {}
-    except (OSError, yaml.YAMLError) as exc:
+    except (OSError, UnicodeDecodeError, yaml.YAMLError, RecursionError) as exc:
         print(
             f"manual_dev_merge: WARNING {REVIEW_FIX_CONFIG_FILE}: {exc} -- "
             "review_fix гейты используют встроенные дефолты",
