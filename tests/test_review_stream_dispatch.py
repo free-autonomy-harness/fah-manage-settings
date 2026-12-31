@@ -106,12 +106,16 @@ class StreamAnchorTest(unittest.TestCase):
                 "lease_ttl_seconds": 2700,
                 "lease_per_page": 100,
                 "streams": [
-                    {"stream": 1, "models": ["nvidia/nemotron-3.5-super-vl-120b-a12b"]},
-                    {"stream": 2, "models": ["nvidia/nemotron-3.5-super-vl-120b-a12b"]},
-                    {"stream": 3, "models": ["nvidia/nemotron-3.5-super-vl-120b-a12b"]},
-                    {"stream": 4, "models": ["nvidia/nemotron-3.5-super-vl-120b-a12b"]},
+                    {"stream": 1, "models": ["nvidia/nemotron-3-ultra-550b-a55b"]},
+                    {"stream": 2, "models": ["nvidia/nemotron-3-ultra-550b-a55b"]},
+                    {"stream": 3, "models": ["nvidia/nemotron-3-ultra-550b-a55b"]},
+                    {"stream": 4, "models": ["nvidia/nemotron-3-ultra-550b-a55b"]},
                     {"stream": 5, "models": ["freellmapi/auto"]},
-                    {"stream": 6, "models": ["nvidia/nemotron-3.5-super-vl-120b-a12b"]},
+                    {"stream": 6, "models": ["nvidia/nemotron-3-ultra-550b-a55b"]},
+                    {"stream": 7, "models": ["nvidia/nemotron-3-ultra-550b-a55b"]},
+                    {"stream": 8, "models": ["nvidia/nemotron-3-ultra-550b-a55b"]},
+                    {"stream": 9, "models": ["nvidia/nemotron-3-ultra-550b-a55b"]},
+                    {"stream": 10, "models": ["nvidia/nemotron-3-ultra-550b-a55b"]},
                 ],
             },
         )
@@ -247,7 +251,7 @@ class ListBusyStreamsTest(unittest.TestCase):
 
     def test_unknown_stream_is_explicit_anchor_drift_error(self) -> None:
         with self.assertRaises(ReviewStreamPayloadError):
-            list_busy_review_streams(_RawGH([_lease_row(100, 7)]), "o/fah-verify")
+            list_busy_review_streams(_RawGH([_lease_row(100, 11)]), "o/fah-verify")
 
     def test_started_at_is_used_for_live_payload(self) -> None:
         # Live check-runs API не отдаёт created_at у check run: TTL считается
@@ -335,13 +339,17 @@ class ListBusyStreamsTest(unittest.TestCase):
 class SelectReviewStreamTest(unittest.TestCase):
     def test_no_active_leases_picks_stream1(self) -> None:
         gh = _LeaseGH([])
-        self.assertEqual(select_review_stream(gh, "o/fah-verify"), (1, [], "2,3,4,5,6"))
+        self.assertEqual(
+            select_review_stream(gh, "o/fah-verify"),
+            (1, [], "2,3,4,5,6,7,8,9,10"),
+        )
 
     def test_lowest_free_by_actual_busy_ids(self) -> None:
         # Заняты 1 и 3 → свободный lowest = 2 (не по счётчику прогонов).
         gh = _LeaseGH([_lease_row(100, 1), _lease_row(101, 3)])
         self.assertEqual(
-            select_review_stream(gh, "o/fah-verify"), (2, [1, 3], "1,3,4,5,6")
+            select_review_stream(gh, "o/fah-verify"),
+            (2, [1, 3], "1,3,4,5,6,7,8,9,10"),
         )
 
     def test_exhaustion_is_not_masked(self) -> None:
@@ -355,10 +363,15 @@ class SelectReviewStreamTest(unittest.TestCase):
                 _lease_row(103, 4),
                 _lease_row(104, 5),
                 _lease_row(105, 6),
+                _lease_row(106, 7),
+                _lease_row(107, 8),
+                _lease_row(108, 9),
+                _lease_row(109, 10),
             ]
         )
         self.assertEqual(
-            select_review_stream(gh, "o/fah-verify"), (None, [1, 2, 3, 4, 5, 6], None)
+            select_review_stream(gh, "o/fah-verify"),
+            (None, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10], None),
         )
 
     def test_api_error_fails_soft(self) -> None:

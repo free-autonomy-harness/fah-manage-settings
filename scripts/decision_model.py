@@ -18,7 +18,7 @@ issue, классификация producer-сбоя. Решение остаёт
         provider: nvidia
         base_url: https://integrate.api.nvidia.com/v1
         key_env: NVIDIA_API_KEY   # ИМЯ переменной окружения, а не ключ
-        model: nvidia/nemotron-3.5-super-vl-120b-a12b
+        model: nvidia/nemotron-3-ultra-550b-a55b
         timeout: 60
         queue: service
 
@@ -58,7 +58,7 @@ DEFAULT_BASE_URL = "https://integrate.api.nvidia.com/v1"
 DEFAULT_KEY_ENV = "NVIDIA_API_KEY"
 # Тот же единственный NVIDIA model id, что в каноне NEMOTRON_ALL_NVIDIA:
 # конкретную модель переопределяет конфиг/env, дефолт здесь один.
-DEFAULT_MODEL = "nvidia/nemotron-3.5-super-vl-120b-a12b"
+DEFAULT_MODEL = "nvidia/nemotron-3-ultra-550b-a55b"
 DEFAULT_TIMEOUT = 60.0
 
 BASE_URL_ENV = "HARNESS_DECISION_BASE_URL"

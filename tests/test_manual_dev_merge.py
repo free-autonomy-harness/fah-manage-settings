@@ -7389,7 +7389,7 @@ class HappyPathTest(unittest.TestCase):
                     # Свободных lease нет → lowest free = поток 1
                     # (minimax → glm), fallback — остальные по возрастанию.
                     "stream": 1,
-                    "fallback_streams": "2,3,4,5,6",
+                    "fallback_streams": "2,3,4,5,6,7,8,9,10",
                 },
             },
         )

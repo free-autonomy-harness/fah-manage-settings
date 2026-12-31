@@ -70,7 +70,7 @@ class ConfigLoadTest(unittest.TestCase):
         self.assertEqual(snap["provider"], "nvidia")
         self.assertTrue(snap["base_url"].startswith("https://"))
         self.assertEqual(snap["key_env"], "NVIDIA_API_KEY")
-        self.assertEqual(snap["model"], "nvidia/nemotron-3.5-super-vl-120b-a12b")
+        self.assertEqual(snap["model"], "nvidia/nemotron-3-ultra-550b-a55b")
         # Только имя переменной (UPPER_SNAKE), не значение ключа.
         self.assertRegex(snap["key_env"], r"^[A-Z][A-Z0-9_]*$")
         self.assertNotIn("api_key", snap)
