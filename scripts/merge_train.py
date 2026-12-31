@@ -5390,8 +5390,33 @@ def plan_policy_pr_bootstrap(
         except (GitHubError, MergeTrainError) as exc:
             plan["reason"] = f"policy main не читается: {exc}"
             return BootstrapPlan(plan)
+    unconfirmed_label = mdm.pr_unconfirmed_label(prefix="merge_train")
     for pull in sorted(policy_prs, key=lambda item: int(item["number"])):
         number = int(pull["number"])
+        # Unconfirmed-лейбл: bootstrap пропускает PR на ВЫБОРЕ, а не тратит
+        # цикл на TOCTOU-отмену уже выбранного dispatch'а (live-кейс 31.12:
+        # policy-PR #758 с лейблом оставался первым в очереди, и каждый тик
+        # выбирал именно его -- остальные policy-PR не доходили).
+        labeled = mdm.pr_has_unconfirmed_label(pull, unconfirmed_label)
+        if labeled is None:
+            plan["skipped"].append(
+                {
+                    "pr": number,
+                    "reason": "labels PR не распознаны -- bootstrap отложен (fail-closed)",
+                }
+            )
+            continue
+        if labeled:
+            plan["skipped"].append(
+                {
+                    "pr": number,
+                    "reason": (
+                        f"PR помечен {unconfirmed_label}: bootstrap отложен "
+                        "до снятия (unconfirmed issue)"
+                    ),
+                }
+            )
+            continue
         policy, branch_document, problem = policy_pr_self_channel(gh_read, pull)
         if policy is None:
             plan["skipped"].append({"pr": number, "reason": problem})
