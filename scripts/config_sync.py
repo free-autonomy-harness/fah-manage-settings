@@ -43,6 +43,7 @@ TARGETS: dict[str, tuple[str | None, str | None]] = {
     "manage": ("scripts/fah_config.py", "tests/test_repo_config.py"),
     "shell": ("scripts/key_select.py", "tests/test_repo_config.py"),
     "console": (None, None),
+    "proxy": (None, None),
     "connection": (None, None),
     "docs": (None, None),
 }

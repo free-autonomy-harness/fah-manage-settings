@@ -30,6 +30,7 @@ class RepoAnchorPinTest(unittest.TestCase):
                     "docs": "fah-docs",
                     "connection": "fah-connection",
                     "console": "fah-console",
+                    "proxy": "fah-proxy",
                 },
             },
         )
@@ -37,6 +38,18 @@ class RepoAnchorPinTest(unittest.TestCase):
             fah_config._repo_map_digest(
                 fah_config.REPO_ANCHOR["owner"], fah_config.REPO_ANCHOR["repos"]
             ),
+            fah_config.REPO_MAP_SHA256,
+        )
+
+    def test_config_repos_match_anchor_and_pin(self) -> None:
+        import yaml
+
+        cfg = yaml.safe_load((ROOT / "fah.config.yml").read_text(encoding="utf-8"))
+        self.assertEqual(cfg["owner"], fah_config.REPO_ANCHOR["owner"])
+        self.assertEqual(cfg["repos"], fah_config.REPO_ANCHOR["repos"])
+        self.assertEqual(cfg["repos"]["proxy"], "fah-proxy")
+        self.assertEqual(
+            fah_config._repo_map_digest(cfg["owner"], cfg["repos"]),
             fah_config.REPO_MAP_SHA256,
         )
 
