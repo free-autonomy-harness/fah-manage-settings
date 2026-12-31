@@ -1562,12 +1562,14 @@ class ManifestTest(unittest.TestCase):
                 "fah-manage-settings-722",
                 "fah-manage-settings-720",
                 "fah-manage-settings-724",
+                "fah-work-201",
+                "fah-manage-settings-725",
             },
         )
 
     def test_required_channels_and_frozen_policy_are_exact(self) -> None:
-        self.assertEqual(len(POLICIES), 1287)
-        self.assertEqual(sum(1 for policy in POLICIES.values() if policy.enabled), 754)
+        self.assertEqual(len(POLICIES), 1289)
+        self.assertEqual(sum(1 for policy in POLICIES.values() if policy.enabled), 756)
         self.assertEqual(
             set(POLICIES),
             {
@@ -2916,6 +2918,8 @@ class ManifestTest(unittest.TestCase):
                 "fah-manage-settings-722",
                 "fah-manage-settings-720",
                 "fah-manage-settings-724",
+                "fah-work-201",
+                "fah-manage-settings-725",
             },
         )
         # P4 cleanup: merged-enabled channels are audit records now.
