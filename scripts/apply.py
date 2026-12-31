@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import argparse
+import errno
 import re
 import sys
 import urllib.parse
@@ -20,14 +21,31 @@ ALLOWED_TASK_AUTHORS = frozenset({"OWNER", "MEMBER", "COLLABORATOR", "CONTRIBUTO
 import yaml  # noqa: E402
 
 from gh import GitHub, GitHubError  # noqa: E402
+import harness_config as hc  # noqa: E402
+
+# settings.yml — оператор-локальный доверенный конфиг из checkout'а;
+# лимит выровнен с harness_config.MAX_FILE_BYTES (256 КиБ).
+MAX_CONFIG_FILE_BYTES = hc.MAX_FILE_BYTES
 
 
 def log(message: str) -> None:
     print(f"[manage] {message}", flush=True)
 
 
+def _read_config_text(path: Path) -> str:
+    """Прочитать settings.yml с лимитом байт (symlink-follow допустим)."""
+    with path.open("rb") as fh:
+        raw = fh.read(MAX_CONFIG_FILE_BYTES + 1)
+    if len(raw) > MAX_CONFIG_FILE_BYTES:
+        raise OSError(
+            errno.EFBIG,
+            f"config too large (> {MAX_CONFIG_FILE_BYTES} bytes; fail-closed): {path}",
+        )
+    return raw.decode("utf-8")
+
+
 def load_manifest(path: Path) -> dict[str, Any]:
-    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    data = yaml.safe_load(_read_config_text(path))
     if not isinstance(data, dict) or data.get("version") != 1:
         raise RuntimeError(f"unsupported manifest: {path}")
     for key in ("owner", "task_repo", "task_label", "repositories", "targets"):

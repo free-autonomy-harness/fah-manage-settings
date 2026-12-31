@@ -316,5 +316,45 @@ class SettingsManifestProtectionTest(unittest.TestCase):
         self.assertFalse(body["allow_deletions"])
 
 
+class BoundedManifestReadTest(unittest.TestCase):
+    """settings.yml читается с лимитом harness_config.MAX_FILE_BYTES."""
+
+    TEXT = (
+        "version: 1\nowner: acme\ntask_repo: acme/core\ntask_label: task\n"
+        "repositories: []\ntargets: {}\n"
+    )
+
+    def test_oversized_manifest_fails_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "settings.yml"
+            path.write_text(
+                self.TEXT + "#" * apply.MAX_CONFIG_FILE_BYTES + "\n",
+                encoding="utf-8",
+            )
+            with self.assertRaises(OSError) as ctx:
+                apply.load_manifest(path)
+        self.assertIn("too large", str(ctx.exception))
+
+    def test_at_limit_manifest_is_identical(self) -> None:
+        head = self.TEXT + "# "
+        pad = apply.MAX_CONFIG_FILE_BYTES - len(head.encode()) - 1
+        text = head + "x" * pad + "\n"
+        self.assertEqual(len(text.encode()), apply.MAX_CONFIG_FILE_BYTES)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "settings.yml"
+            path.write_text(text, encoding="utf-8")
+            self.assertEqual(apply.load_manifest(path), yaml.safe_load(self.TEXT))
+
+    def test_symlink_config_followed(self) -> None:
+        # settings.yml — оператор-локальный доверенный конфиг из checkout'а,
+        # symlink-follow допустим (как у остальных config-read сайтов).
+        with tempfile.TemporaryDirectory() as tmp:
+            real = Path(tmp) / "real.yml"
+            real.write_text(self.TEXT, encoding="utf-8")
+            link = Path(tmp) / "settings.yml"
+            link.symlink_to(real)
+            self.assertEqual(apply.load_manifest(link), yaml.safe_load(self.TEXT))
+
+
 if __name__ == "__main__":
     unittest.main()

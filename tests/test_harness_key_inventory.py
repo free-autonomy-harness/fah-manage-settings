@@ -546,5 +546,47 @@ class InventoryTest(unittest.TestCase):
             self.assertEqual(subq["slots"], 4)
 
 
+class BoundedConfigReadTest(unittest.TestCase):
+    """fah.config.yml читается с лимитом harness_config.MAX_FILE_BYTES."""
+
+    BODY = (
+        "version: 1\n"
+        "providers:\n"
+        "  nvidia:\n"
+        "    secret: NVIDIA_API_KEY\n"
+        "    numbered: {from: 1, to: 1}\n"
+        "    limit: 1\n"
+    )
+
+    def test_oversized_config_fails_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = write_config(
+                Path(tmp), self.BODY + "#" * ki.MAX_CONFIG_FILE_BYTES + "\n"
+            )
+            with self.assertRaises(OSError) as ctx:
+                ki.load_providers(path)
+        self.assertIn("too large", str(ctx.exception))
+
+    def test_at_limit_config_is_identical(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            baseline_path = write_config(Path(tmp), self.BODY)
+            baseline = ki.load_providers(baseline_path)
+            head = self.BODY + "# "
+            pad = ki.MAX_CONFIG_FILE_BYTES - len(head.encode()) - 1
+            path_text = head + "x" * pad + "\n"
+            self.assertEqual(len(path_text.encode()), ki.MAX_CONFIG_FILE_BYTES)
+            at_limit = write_config(Path(tmp), path_text)
+            self.assertEqual(ki.load_providers(at_limit), baseline)
+
+    def test_symlink_config_followed(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            real = write_config(Path(tmp), self.BODY)
+            link = Path(tmp) / "link.yml"
+            link.symlink_to(real)
+            self.assertEqual(
+                [p.name for p in ki.load_providers(link)], ["nvidia"]
+            )
+
+
 if __name__ == "__main__":
     unittest.main()

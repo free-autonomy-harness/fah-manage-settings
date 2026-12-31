@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import errno
 import hashlib
 import json
 import os
@@ -38,6 +39,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from fah_config import canonical_owner  # noqa: E402
 from gh import GitHub  # noqa: E402  (после sys.path — чтобы работало и из tests)
+import harness_config as hc  # noqa: E402
+
+# bootstrap/app-manifest.yml — оператор-локальный доверенный конфиг; лимит
+# переиспользует harness_config.MAX_FILE_BYTES (256 КиБ).
+MAX_MANIFEST_FILE_BYTES = hc.MAX_FILE_BYTES
 
 DEFAULT_MANIFEST = "bootstrap/app-manifest.yml"
 DEFAULT_REPO = f"{canonical_owner()}/fain"
@@ -62,6 +68,18 @@ def level(value: Any) -> int:
     return LEVELS.get(str(value or "").strip().lower(), 0)
 
 
+def _read_bounded_text(path: Path, max_bytes: int) -> str:
+    """Прочитать манифест с лимитом байт (symlink-follow допустим)."""
+    with path.open("rb") as fh:
+        raw = fh.read(max_bytes + 1)
+    if len(raw) > max_bytes:
+        raise OSError(
+            errno.EFBIG,
+            f"manifest too large (> {max_bytes} bytes; fail-closed): {path}",
+        )
+    return raw.decode("utf-8")
+
+
 def load_manifest(path: str | os.PathLike[str]) -> dict[str, Any]:
     """Прочитать манифест прав (источник истины)."""
     file = Path(path)
@@ -73,7 +91,11 @@ def load_manifest(path: str | os.PathLike[str]) -> dict[str, Any]:
         raise PermissionsError(
             "нужен PyYAML: pip install -r requirements.txt"
         ) from exc
-    data = yaml.safe_load(file.read_text(encoding="utf-8")) or {}
+    try:
+        text = _read_bounded_text(file, MAX_MANIFEST_FILE_BYTES)
+    except (OSError, UnicodeDecodeError) as exc:
+        raise PermissionsError(f"манифест {file}: {exc}") from exc
+    data = yaml.safe_load(text) or {}
     if not isinstance(data, dict):
         raise PermissionsError(f"манифест {file} — не словарь")
     return data

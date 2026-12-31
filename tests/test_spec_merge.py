@@ -655,5 +655,43 @@ class WorkflowActorGateTest(unittest.TestCase):
         self.assertNotIn("${{", run)
 
 
+class BoundedConfigReadTest(unittest.TestCase):
+    """fah.config.yml в spec_merge читается с лимитом MAX_CONFIG_FILE_BYTES."""
+
+    BODY = "spec_merge:\n  allowed_files: [A.md]\n  max_files: 5\n"
+
+    def test_oversized_config_fails_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "fah.config.yml"
+            path.write_text(
+                self.BODY + "#" * spec_merge.MAX_CONFIG_FILE_BYTES + "\n",
+                encoding="utf-8",
+            )
+            with self.assertRaises(spec_merge.SpecMergeError) as ctx:
+                spec_merge.load_config({}, config_path=path)
+        self.assertIn("cannot read", str(ctx.exception))
+
+    def test_at_limit_config_is_identical(self) -> None:
+        head = self.BODY + "# "
+        pad = spec_merge.MAX_CONFIG_FILE_BYTES - len(head.encode()) - 1
+        text = head + "x" * pad + "\n"
+        self.assertEqual(len(text.encode()), spec_merge.MAX_CONFIG_FILE_BYTES)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "fah.config.yml"
+            path.write_text(text, encoding="utf-8")
+            cfg = spec_merge.load_config({}, config_path=path)
+        self.assertEqual(cfg.allowed_files, ("A.md",))
+        self.assertEqual(cfg.max_files, 5)
+
+    def test_symlink_config_followed(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            real = Path(tmp) / "real.yml"
+            real.write_text(self.BODY, encoding="utf-8")
+            link = Path(tmp) / "fah.config.yml"
+            link.symlink_to(real)
+            cfg = spec_merge.load_config({}, config_path=link)
+        self.assertEqual(cfg.allowed_files, ("A.md",))
+
+
 if __name__ == "__main__":
     unittest.main()
