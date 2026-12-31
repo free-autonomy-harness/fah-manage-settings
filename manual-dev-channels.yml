@@ -22984,3 +22984,18 @@ channels:
       - src/consoleAudit11.test.ts
       - src/issueTasks.ts
       - src/keyVaultPanel.audit11.test.tsx
+
+  fah-manage-settings-761:
+    # Self-channel for #761 auto/channel/fah-console-86-ddc28cda803a; generated_at 2026-12-31
+    # head/native/mergeable are validated live by the trusted merger; snapshot is not authoritative
+    enabled: true
+    repository: free-autonomy-harness/fah-manage-settings
+    base_ref: main
+    head_ref: auto/channel/fah-console-86-ddc28cda803a
+    pr: 761
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - manual-dev-channels.yml
+      - tests/test_manual_dev_merge.py
