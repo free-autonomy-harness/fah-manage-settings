@@ -22142,3 +22142,19 @@ channels:
       - tests/test_auto_channel.py
       - tests/test_channel_cleanup.py
       - tests/test_channel_gen.py
+
+  fah-manage-settings-724:
+    # Self-channel for #724 auto/channel/fah-manage-settings-720-f0c890f5d46d
+    # generated_at 2026-12-31; head/native/mergeable are validated live by the trusted merger
+    # snapshot is not authoritative
+    enabled: true
+    repository: free-autonomy-harness/fah-manage-settings
+    base_ref: main
+    head_ref: auto/channel/fah-manage-settings-720-f0c890f5d46d
+    pr: 724
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - manual-dev-channels.yml
+      - tests/test_manual_dev_merge.py
