@@ -299,20 +299,44 @@ def _replace_anchor(text: str, shared: dict[str, Any]) -> str:
     for role, name in shared["repos"].items():
         block, count = re.subn(rf'"{role}": "[^"]*"', f'"{role}": "{name}"', block, count=1)
         if not count:
-            # Новая роль (напр. proxy): вставить строку перед закрывающей
-            # скобкой словаря якоря, отступ как у соседних записей.
-            close = block.rstrip().rfind("}")
-            if close < 0:
-                raise ConfigSyncError(f"anchor: нет роли {role}")
-            existing = re.search(r"^(\s+)\"", block, re.M)
-            indent = existing.group(1) if existing else "        "
-            entry = f'{indent}"{role}": "{name}",\n'
-            head = block[:close].rstrip("\n")
-            tail = block[close:]
-            if not head.endswith(("{", ",")):
-                head += ","
-            block = head + "\n" + entry + tail
+            block = _insert_anchor_role(block, role, name)
     return text[:start] + block + text[end:]
+
+
+def _insert_anchor_role(block: str, role: str, name: str) -> str:
+    """Вставить новую роль в вложенный dict ``repos`` якоря (напр. proxy).
+
+    Якорь — ``{"owner": ..., "repos": {role: name, ...}}``. Новая роль
+    добавляется ПОСЛЕДНЕЙ записью внутри repos (не на верхний уровень!):
+    границы repos ищутся по балансу скобок, отступ берётся у соседней
+    записи, закрывающая скобка сохраняет свой отступ.
+    """
+    m = re.search(r'"repos"\s*:\s*\{', block)
+    if not m:
+        raise ConfigSyncError(f"anchor: нет repos-словаря для роли {role}")
+    open_at = block.index("{", m.start())
+    depth = 0
+    close_at = -1
+    for idx in range(open_at, len(block)):
+        if block[idx] == "{":
+            depth += 1
+        elif block[idx] == "}":
+            depth -= 1
+            if depth == 0:
+                close_at = idx
+                break
+    if close_at < 0:
+        raise ConfigSyncError(f"anchor: незакрытый repos-словарь для роли {role}")
+    body = block[open_at + 1 : close_at]
+    existing = re.search(r'^(\s+)"[^"]+": "[^"]*"', body, re.M)
+    indent = existing.group(1) if existing else "        "
+    line_start = block.rfind("\n", 0, close_at) + 1
+    close_indent = block[line_start:close_at] or "    "
+    stripped = body.rstrip()
+    if stripped and not stripped.endswith(","):
+        stripped += ","
+    new_body = stripped + "\n" + indent + f'"{role}": "{name}",\n' + close_indent
+    return block[: open_at + 1] + new_body + block[close_at:]
 
 
 def _replace_full_literals(text: str, old: dict[str, Any] | None, new: dict[str, Any]) -> str:

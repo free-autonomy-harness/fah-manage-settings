@@ -364,5 +364,29 @@ class PerRepoSectionsAndNewRoleTest(unittest.TestCase):
             self.assertIn('"proxy": "fah-proxy"', loader)
 
 
+class InsertAnchorRoleShapeTest(unittest.TestCase):
+    def test_insert_goes_inside_repos_dict_not_top_level(self) -> None:
+        text = _loader_text(
+            "free-autonomy-harness",
+            {"core": "fah-core", "console": "fah-console"},
+            "deadbeef",
+        )
+        out = config_sync._replace_anchor(
+            text,
+            _shared("free-autonomy-harness", "fah-manage-settings"),
+        )
+        self.assertIn('"repos": {', out)
+        # роль внутри repos: до закрывающей скобки repos-словаря
+        repos_at = out.index('"repos": {')
+        close = out.index("}", repos_at)
+        self.assertIn('"proxy": "fah-proxy"', out[repos_at:close])
+        # и блок остаётся валидным Python-словарём
+        ns: dict = {}
+        block = out[out.index("REPO_ANCHOR = {"):out.index("REPO_MAP_SHA256")]
+        exec(block, ns)
+        self.assertEqual(ns["REPO_ANCHOR"]["repos"]["proxy"], "fah-proxy")
+        self.assertNotIn("proxy", [k for k in ns["REPO_ANCHOR"] if k != "repos"])
+
+
 if __name__ == "__main__":
     unittest.main()
