@@ -1235,6 +1235,222 @@ class LifecycleTest(unittest.TestCase):
         self.assertEqual(again.count(ac.LIFECYCLE_MARKER), 1)
         self.assertTrue(again.startswith("base body"))
 
+    def test_lifecycle_changed_only_on_real_pr_mutations(self) -> None:
+        # Heartbeat: skip/noop/ERROR/dry-run "would ..." -- не изменение,
+        # иначе train<->auto-channel зациклились бы на пустых циклах.
+        self.assertFalse(ac.lifecycle_changed([]))
+        self.assertFalse(
+            ac.lifecycle_changed(
+                [
+                    "#77: skip -- fresh/clean (MERGEABLE/CLEAN)",
+                    "#77: skip -- mergeability unknown",
+                    "#77: noop -- ветка уже содержит main",
+                    "#77: ERROR boom",
+                    "#77: would refresh (CONFLICTING/DIRTY)",
+                    "#77: would close -- канал в main",
+                ]
+            )
+        )
+        for report in (
+            "#77: updated (merge main -> abcdef123456)",
+            "#77: rebuilt on main (конфликт)",
+            "#77: recreated (X) -> opened #78",
+            "#77: closed (канал уже в main)",
+        ):
+            with self.subTest(report=report):
+                self.assertTrue(ac.lifecycle_changed([report]))
+
+    def test_apply_outcome_changed_only_when_pr_opened(self) -> None:
+        self.assertTrue(ac.apply_outcome_changed("opened #12: x + self"))
+        self.assertFalse(ac.apply_outcome_changed("skipped: live head"))
+        self.assertFalse(ac.apply_outcome_changed("skipped: no-op"))
+        self.assertFalse(ac.apply_outcome_changed(""))
+
+
+class _HeartbeatRunner:
+    """Runner-двойник: фиксирует gh workflow run и отдаёт заданный rc."""
+
+    def __init__(self, rc: int = 0, stderr: str = "") -> None:
+        self.calls: list[list[str]] = []
+        self.rc = rc
+        self.stderr = stderr
+
+    def run(self, argv, *, cwd=None, check=False):
+        argv = [str(arg) for arg in argv]
+        self.calls.append(argv)
+        if check and self.rc != 0:
+            raise ac.AutoChannelError("boom")
+        return ac.CommandResult(self.rc, "", self.stderr)
+
+
+class HeartbeatTest(unittest.TestCase):
+    """Heartbeat train без петли: dispatch только после изменений."""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.out: list[str] = []
+
+    def test_changed_false_does_not_call_gh(self) -> None:
+        runner = _HeartbeatRunner()
+        self.assertFalse(
+            ac.dispatch_train(
+                runner=runner, root=self.root, changed=False, out=self.out.append
+            )
+        )
+        self.assertEqual(runner.calls, [])
+
+    def test_changed_true_dispatches_train_on_main_dry_run_false(self) -> None:
+        runner = _HeartbeatRunner()
+        self.assertTrue(
+            ac.dispatch_train(
+                runner=runner, root=self.root, changed=True, out=self.out.append
+            )
+        )
+        self.assertEqual(len(runner.calls), 1)
+        argv = runner.calls[0]
+        self.assertEqual(argv[:3], ["gh", "workflow", "run"])
+        self.assertEqual(argv[3], "merge-train.yml")
+        self.assertEqual(argv[argv.index("--repo") + 1], ac.SELF_REPO)
+        self.assertEqual(argv[argv.index("--ref") + 1], "main")
+        self.assertEqual(argv[argv.index("-f") + 1], "dry_run=false")
+        # Поля и данные в argv не интерполируются.
+        self.assertNotIn("${{", " ".join(argv))
+
+    def test_dispatch_failure_is_warning_not_crash(self) -> None:
+        runner = _HeartbeatRunner(rc=1, stderr="HTTP 403")
+        self.assertFalse(
+            ac.dispatch_train(
+                runner=runner, root=self.root, changed=True, out=self.out.append
+            )
+        )
+        self.assertTrue(any("WARNING" in line for line in self.out), self.out)
+
+    def test_main_lifecycle_dispatches_only_when_changed(self) -> None:
+        runner = _HeartbeatRunner()
+        with mock.patch.object(ac, "_ensure_git_identity"), mock.patch.object(ac, "GitHub"), mock.patch.object(
+            ac, "run_lifecycle", return_value=["#77: skip -- fresh/clean"]
+        ):
+            code = ac.main(
+                ["lifecycle", "--pause-value", "false"],
+                runner=runner,
+                read_client=FakeReadGH(),
+                root=self.root,
+                out=self.out.append,
+            )
+        self.assertEqual(code, 0)
+        self.assertEqual(runner.calls, [])
+
+        runner = _HeartbeatRunner()
+        with mock.patch.object(ac, "_ensure_git_identity"), mock.patch.object(ac, "GitHub"), mock.patch.object(
+            ac,
+            "run_lifecycle",
+            return_value=["#77: rebuilt on main (конфликт)"],
+        ):
+            code = ac.main(
+                ["lifecycle", "--pause-value", "false"],
+                runner=runner,
+                read_client=FakeReadGH(),
+                root=self.root,
+                out=self.out.append,
+            )
+        self.assertEqual(code, 0)
+        self.assertEqual(len(runner.calls), 1)
+        self.assertEqual(runner.calls[0][:4], ["gh", "workflow", "run", "merge-train.yml"])
+
+    def test_main_lifecycle_dry_run_and_paused_never_dispatch(self) -> None:
+        for argv, pause in (
+            (["lifecycle", "--pause-value", "false", "--dry-run"], "false"),
+            (["lifecycle", "--pause-value", "true"], "true"),
+            (["lifecycle", "--pause-value", "true"], "false"),
+        ):
+            with self.subTest(argv=argv):
+                runner = _HeartbeatRunner()
+                with mock.patch.object(ac, "_ensure_git_identity"), mock.patch.object(ac, "GitHub"), mock.patch.object(
+                    ac,
+                    "run_lifecycle",
+                    return_value=["#77: would refresh (CONFLICTING/DIRTY)"],
+                ):
+                    code = ac.main(
+                        argv,
+                        runner=runner,
+                        read_client=FakeReadGH(),
+                        root=self.root,
+                        out=self.out.append,
+                    )
+                self.assertEqual(code, 0)
+                self.assertEqual(runner.calls, [])
+
+    def test_main_lifecycle_unknown_pause_fails_closed_without_dispatch(self) -> None:
+        runner = _HeartbeatRunner()
+        with mock.patch.object(ac, "_ensure_git_identity"), mock.patch.object(ac, "GitHub"), mock.patch.object(ac, "run_lifecycle") as lifecycle:
+            code = ac.main(
+                ["lifecycle", "--pause-value", ""],
+                runner=runner,
+                read_client=FakeReadGH(),
+                root=self.root,
+                out=self.out.append,
+            )
+        self.assertEqual(code, 2)
+        lifecycle.assert_not_called()
+        self.assertEqual(runner.calls, [])
+
+    def test_main_apply_all_dispatches_once_for_opened_only(self) -> None:
+        plan_path = self.root / "plan.json"
+        plan_path.write_text(
+            json.dumps(plan_with(proposal_dict())), encoding="utf-8"
+        )
+        runner = _HeartbeatRunner()
+        with mock.patch.object(ac, "_ensure_git_identity"), mock.patch.object(ac, "GitHub"), mock.patch.object(
+            ac, "apply_proposal", return_value="skipped: live head"
+        ):
+            code = ac.main(
+                ["apply-all", "--plan", str(plan_path), "--pause-value", "false"],
+                runner=runner,
+                read_client=FakeReadGH(),
+                root=self.root,
+                out=self.out.append,
+            )
+        self.assertEqual(code, 0)
+        self.assertEqual(runner.calls, [])
+
+        runner = _HeartbeatRunner()
+        with mock.patch.object(ac, "_ensure_git_identity"), mock.patch.object(ac, "GitHub"), mock.patch.object(
+            ac,
+            "apply_proposal",
+            side_effect=["opened #12: fah-shell-5", "skipped: branch exists"],
+        ):
+            code = ac.main(
+                ["apply-all", "--plan", str(plan_path), "--pause-value", "false"],
+                runner=runner,
+                read_client=FakeReadGH(),
+                root=self.root,
+                out=self.out.append,
+            )
+        self.assertEqual(code, 0)
+        self.assertEqual(len(runner.calls), 1)
+        self.assertEqual(runner.calls[0][:4], ["gh", "workflow", "run", "merge-train.yml"])
+
+    def test_main_apply_failure_does_not_dispatch(self) -> None:
+        plan_path = self.root / "plan.json"
+        plan_path.write_text(
+            json.dumps(plan_with(proposal_dict())), encoding="utf-8"
+        )
+        runner = _HeartbeatRunner()
+        with mock.patch.object(ac, "_ensure_git_identity"), mock.patch.object(ac, "GitHub"), mock.patch.object(
+            ac, "apply_proposal", side_effect=ac.AutoChannelError("boom")
+        ):
+            code = ac.main(
+                ["apply-all", "--plan", str(plan_path), "--pause-value", "false"],
+                runner=runner,
+                read_client=FakeReadGH(),
+                root=self.root,
+                out=self.out.append,
+            )
+        self.assertEqual(code, 1)
+        self.assertEqual(runner.calls, [])
+
 
 if __name__ == "__main__":
     unittest.main()

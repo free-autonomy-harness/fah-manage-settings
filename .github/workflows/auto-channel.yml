@@ -12,6 +12,11 @@ name: manage / auto-channel
 #     второй порядок deadlock): dirty/behind policy-PR обновляется merge'ем
 #     main или пересборкой на свежем main; если канал больше нельзя перенести,
 #     PR закрывается с audit-комментарием.  Уважает HARNESS_PAUSED.
+#   * Heartbeat (scripts/auto_channel.py: dispatch_train): ТОЛЬКО если
+#     lifecycle/apply реально изменили policy-PR (создан/обновлён/пересобран/
+#     закрыт), workflow диспатчит `manage / merge-train` (workflow_dispatch,
+#     dry_run=false) своим App-токеном. Без изменений dispatch'а нет, поэтому
+#     цикл train -> auto-channel -> train затухает за один пустой прогон.
 #
 # Триггер -- завершение merge-train на main: plan artifact существует только
 # у такого run'а; workflow_run всегда исполняется из default branch.
@@ -43,8 +48,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      # App-токен -- единственная запись этого workflow: ветка, commit, PR.
-      # contents/pull-requests: write; никаких actions/variables.
+      # App-токен -- единственная запись этого workflow: ветка, commit, PR
+      # и heartbeat-dispatch merge-train (`gh workflow run` -> actions: write).
+      # permission-* намеренно НЕ сужаем: суженный permission-actions токен
+      # получал 403 на dispatch (run 51265634396, см. merge-train.yml).
+      # Сужение -- только repositories: токен действует лишь в этом репо.
       - name: Admin App token
         id: app
         uses: actions/create-github-app-token@v2
@@ -52,11 +60,9 @@ jobs:
           app-id: ${{ secrets.MANAGE_APP_ID }}
           private-key: ${{ secrets.MANAGE_APP_PRIVATE_KEY }}
           owner: ${{ github.repository_owner }}
-          # Токен нужен только этому репозиторию: ветка/PR создаются здесь,
-          # target-репо читаются read-only workflow-токеном.
+          # Токен нужен только этому репозиторию: ветка/PR/heartbeat создаются
+          # здесь, target-репо читаются read-only workflow-токеном.
           repositories: fah-manage-settings
-          permission-contents: write
-          permission-pull-requests: write
 
       # Checkout с App-токеном: git push ветки идёт его credentials'ами
       # (токен не попадает в argv и не печатается).
