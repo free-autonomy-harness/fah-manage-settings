@@ -214,6 +214,50 @@ class ConfigSyncTest(unittest.TestCase):
             with self.assertRaises(config_sync.ConfigSyncError):
                 config_sync.load_shared(path)
 
+    def test_review_fix_is_per_repo_top(self) -> None:
+        self.assertIn("review_fix", config_sync._PER_REPO_TOP)
+        self.assertNotIn("review_fix", config_sync._SHARED_TOP)
+        self.assertNotIn("review_fix", config_sync._SHARED_SECTIONS)
+
+    def test_load_shared_real_manage_config(self) -> None:
+        # Регрессия: review_fix в живом fah.config.yml валил load_shared
+        # («top-level 'review_fix' не скаляр и не shared»).
+        shared = config_sync.load_shared(ROOT / "fah.config.yml")
+        self.assertEqual(shared["owner"], "free-autonomy-harness")
+        self.assertIn("manage", shared["repos"])
+        self.assertNotIn("review_fix", shared.get("extras") or {})
+
+    def test_load_shared_still_rejects_unknown_non_scalar(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "fah.config.yml"
+            path.write_text(
+                (ROOT / "fah.config.yml").read_text(encoding="utf-8")
+                + "\nunknown_section:\n  nested: true\n",
+                encoding="utf-8",
+            )
+            with self.assertRaises(config_sync.ConfigSyncError) as ctx:
+                config_sync.load_shared(path)
+        self.assertIn("unknown_section", str(ctx.exception))
+
+    def test_review_fix_section_is_preserved_not_synced(self) -> None:
+        source = config_sync.load_shared(ROOT / "fah.config.yml")
+        with tempfile.TemporaryDirectory() as tmp:
+            target = _make_target(Path(tmp), _shared(
+                "free-autonomy-harness", "fah-manage-settings"
+            ), with_loader=False)
+            config = target / "fah.config.yml"
+            config.write_text(
+                config.read_text(encoding="utf-8")
+                + "review_fix:\n  HARNESS_REVIEW_FIX_ACTIVE_TTL_MINUTES: 45\n",
+                encoding="utf-8",
+            )
+            config_sync.apply_target(target, source, "console")
+            text = config.read_text(encoding="utf-8")
+            self.assertIn(
+                "review_fix:\n  HARNESS_REVIEW_FIX_ACTIVE_TTL_MINUTES: 45\n", text
+            )
+            self.assertEqual(config_sync.check_target(target, source, "console"), [])
+
 
 if __name__ == "__main__":
     unittest.main()
