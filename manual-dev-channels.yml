@@ -22707,3 +22707,18 @@ channels:
       - tests/test_harness2_report.py
       - tests/test_meta_review_report.py
       - tests/test_structured_memory.py
+
+  fah-manage-settings-752:
+    # Self-channel for #752 auto/channel/fah-shell-113-c7113550c115; generated_at 2026-12-31
+    # head/native/mergeable are validated live by the trusted merger; snapshot is not authoritative
+    enabled: true
+    repository: free-autonomy-harness/fah-manage-settings
+    base_ref: main
+    head_ref: auto/channel/fah-shell-113-c7113550c115
+    pr: 752
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - manual-dev-channels.yml
+      - tests/test_manual_dev_merge.py
