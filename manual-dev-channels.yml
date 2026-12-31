@@ -22229,3 +22229,18 @@ channels:
     allowed_paths:
       - manual-dev-channels.yml
       - tests/test_manual_dev_merge.py
+
+  fah-console-88:
+    # Verified head 0c58ee7214aa344122d2241433fa1cc31c91d98e; native test=success
+    # mergeable_state=clean; added 2026-12-31 for free-autonomy-harness/fah-console#88
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-console
+    base_ref: main
+    head_ref: config-sync/d593a3571133
+    pr: 88
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - fah.config.yml
