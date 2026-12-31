@@ -27,7 +27,8 @@ api_keys:
 model_templates:
   nemotron:
     provider: nvidia
-    model: nvidia/nemotron-3.5-super-vl-120b-a12b
+    # model: nvidia/nemotron-3.5-super-vl-120b-a12b
+    model: nvidia/nemotron-3-ultra-550b-a55b
     api_key_family: NVIDIA_API_KEY
 
 # fah.config.yml v1 — декларативный конфиг ключей провайдеров.
@@ -63,7 +64,8 @@ models:
     provider: nvidia
     base_url: https://integrate.api.nvidia.com/v1
     key_env: NVIDIA_API_KEY   # имя переменной, не ключ
-    model: nvidia/nemotron-3.5-super-vl-120b-a12b
+    # model: nvidia/nemotron-3.5-super-vl-120b-a12b
+    model: nvidia/nemotron-3-ultra-550b-a55b
     timeout: 60
     queue: service
 

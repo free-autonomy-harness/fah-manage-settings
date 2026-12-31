@@ -68,7 +68,7 @@ def _noul_question(name: str = "gate") -> dict:
 
 def _noul_payload(value: float = 0.8, name: str = "gate") -> dict:
     return {
-        "model": "nvidia/nemotron-3.5-super-vl-120b-a12b",
+        "model": "nvidia/nemotron-3-ultra-550b-a55b",
         "answers": {name: {"type": "noul", "noul": value}},
         "usage": {"input_tokens": 12, "output_tokens": 0},
     }
@@ -436,7 +436,7 @@ class FailClosedTest(DecisionTestCase):
             decide("s", [_noul_question()])
 
     def test_response_without_answers(self) -> None:
-        self.urlopen(_response({"model": "nvidia/nemotron-3.5-super-vl-120b-a12b"}))
+        self.urlopen(_response({"model": "nvidia/nemotron-3-ultra-550b-a55b"}))
         with self.assertRaisesRegex(DecisionModelError, "answers"):
             decide("s", [_noul_question()])
 
