@@ -321,5 +321,48 @@ class ConfigSyncTest(unittest.TestCase):
             self.assertEqual(config_sync.check_target(target, source, "console"), [])
 
 
+class PerRepoSectionsAndNewRoleTest(unittest.TestCase):
+    def test_target_per_repo_sections_load_and_survive(self) -> None:
+        # Per-repo секции целей (operators/triage/issue_watcher/harness2/
+        # test_user) не роняют load_shared и не вырезаются apply_target.
+        base = _shared("free-autonomy-harness", "fah-manage-settings")
+        with tempfile.TemporaryDirectory() as tmp:
+            target = _make_target(Path(tmp), base, with_loader=False)
+            cfg = target / "fah.config.yml"
+            cfg.write_text(
+                cfg.read_text(encoding="utf-8")
+                + "operators:\n  - beassaf01\n"
+                + "triage:\n  enabled: true\n"
+                + "harness2:\n  enabled: false\n",
+                encoding="utf-8",
+            )
+            config_sync.apply_target(target, base, "console")
+            text = cfg.read_text(encoding="utf-8")
+            for line in ("operators:", "  - beassaf01", "triage:", "harness2:"):
+                self.assertIn(line, text)
+            self.assertEqual(config_sync.check_target(target, base, "console"), [])
+
+    def test_replace_anchor_adds_new_role(self) -> None:
+        # Новая роль в карте (proxy) добавляется в REPO_ANCHOR загрузчика,
+        # а не роняет синк «anchor: нет роли proxy».
+        old = {"owner": "free-autonomy-harness",
+               "repos": {r: n for r, n in
+                         _shared("free-autonomy-harness", "fah-manage-settings")["repos"].items()
+                         if r != "proxy"}}
+        new = _shared("free-autonomy-harness", "fah-manage-settings")
+        text = _loader_text(old["owner"], old["repos"], "deadbeef")
+        out = config_sync._replace_anchor(text, new)
+        self.assertIn('"proxy": "fah-proxy"', out)
+        self.assertIn('"console": "fah-console"', out)
+        # и apply_target на конфиге с loader-ом проходит
+        with tempfile.TemporaryDirectory() as tmp:
+            target = _make_target(Path(tmp), old)
+            changed = config_sync.apply_target(target, new, "core")
+            self.assertIn("scripts/common.py", changed)
+            self.assertEqual(config_sync.check_target(target, new, "core"), [])
+            loader = (target / "scripts" / "common.py").read_text(encoding="utf-8")
+            self.assertIn('"proxy": "fah-proxy"', loader)
+
+
 if __name__ == "__main__":
     unittest.main()
