@@ -369,6 +369,7 @@ class MergeTrainTestCase(unittest.TestCase):
                 # должны ждать/повторять. Retry-тесты включают его сами.
                 mt.RETRY_BUDGET_ENV: "0",
                 mt.RETRY_INTERVAL_ENV: "",
+                mt.CYCLE_BUDGET_ENV: "",
                 # Авто-каналы -- опциональная ёмкость: ambient env не должен
                 # незаметно включать scan/API-вызовы в чужих тестах.
                 mt.AUTO_CHANNELS_ENV: "",
@@ -1337,6 +1338,30 @@ class RetryConfigTest(unittest.TestCase):
                 self.assertEqual(value, mt.DEFAULT_RETRY_INTERVAL_SECONDS)
                 self.assertIn("WARNING", stderr.getvalue())
                 self.assertIn(mt.RETRY_INTERVAL_ENV, stderr.getvalue())
+
+
+class CycleBudgetConfigTest(unittest.TestCase):
+    def test_default_and_zero(self) -> None:
+        self.assertEqual(
+            mt.cycle_budget_seconds({}), mt.DEFAULT_CYCLE_BUDGET_SECONDS
+        )
+        self.assertEqual(mt.cycle_budget_seconds({mt.CYCLE_BUDGET_ENV: ""}), 1200.0)
+        self.assertEqual(
+            mt.cycle_budget_seconds({mt.CYCLE_BUDGET_ENV: "300"}), 300.0
+        )
+        self.assertEqual(
+            mt.cycle_budget_seconds({mt.CYCLE_BUDGET_ENV: " 0 "}), 0.0
+        )
+
+    def test_invalid_falls_back_with_warning(self) -> None:
+        for raw in ("garbage", "-1"):
+            with self.subTest(raw=raw):
+                stderr = io.StringIO()
+                with redirect_stderr(stderr):
+                    value = mt.cycle_budget_seconds({mt.CYCLE_BUDGET_ENV: raw})
+                self.assertEqual(value, mt.DEFAULT_CYCLE_BUDGET_SECONDS)
+                self.assertIn("WARNING", stderr.getvalue())
+                self.assertIn(mt.CYCLE_BUDGET_ENV, stderr.getvalue())
 
 
 # ------------------------------------------------- retry policy (PR-M1)
@@ -5666,6 +5691,195 @@ class RetryTest(MergeTrainTestCase):
         self.assertEqual(json.loads(stdout)["retry"]["attempts"], 0)
         self.assertEqual(clock.now, 0.0)
 
+    def test_self_retry_sleep_never_exceeds_cycle_budget(self) -> None:
+        # (a) Жёсткий бюджет цикла: пауза self-retry ограничена остатком
+        # бюджета, а не только retry_budget/interval: 60 + 40 = 100, дальше
+        # цикл выходит, а не спит ещё 60с за дедлайном.
+        policy = channel("aaa")
+        self.setup_channel(policy)
+        self.dynamic_review(policy, ready_after=10**6)
+        manifest = self.write_manifest(policy)
+        clock = FakeClock()
+        sleeps: list[float] = []
+
+        def sleep(seconds: float) -> None:
+            sleeps.append(seconds)
+            clock.sleep(seconds)
+
+        with mock.patch.dict(
+            os.environ,
+            {
+                mt.RETRY_BUDGET_ENV: "600",
+                mt.RETRY_INTERVAL_ENV: "60",
+                mt.CYCLE_BUDGET_ENV: "100",
+            },
+        ):
+            code, stdout, stderr = self.run_cli(
+                self.base_argv(manifest) + ["--apply"],
+                clock=clock,
+                sleep=sleep,
+            )
+        self.assertEqual(code, 0, stderr)
+        plan = json.loads(stdout)
+        self.assertEqual(sleeps, [60.0, 40.0])
+        self.assertEqual(clock.now, 100.0)
+        self.assertEqual(plan["retry"]["attempts"], 2)
+        self.assertLessEqual(clock.now, 100.0)
+
+    def test_scan_loop_stops_at_cycle_budget_before_job_timeout(self) -> None:
+        # (b) Оценка каналов не может съесть job timeout: после исчерпания
+        # бюджета цикла оставшиеся каналы не читаются (deferred), цикл
+        # завершается штатно с планом.
+        policies = [
+            channel(f"c-{index}", pr=index + 1, head_ref=f"manual/c-{index}")
+            for index in range(3)
+        ]
+        clock = FakeClock()
+        for policy in policies:
+            self.setup_channel(
+                policy,
+                review_runs=[
+                    review_run(status="in_progress", conclusion="")
+                ],
+            )
+            pr_route = f"/repos/{policy.repository}/pulls/{policy.pr}"
+            original = next(
+                payload
+                for prefix, payload in self.reader._gets
+                if prefix == pr_route
+            )
+
+            def slow_payload(_path: str, original=original) -> dict:
+                clock.now += 60.0
+                return original
+
+            self.reader.on_get(pr_route, slow_payload)
+        manifest = self.write_manifest(*policies)
+        with mock.patch.dict(
+            os.environ,
+            {
+                mt.RETRY_BUDGET_ENV: "600",
+                mt.RETRY_INTERVAL_ENV: "60",
+                mt.CYCLE_BUDGET_ENV: "100",
+            },
+        ):
+            code, stdout, stderr = self.run_cli(
+                self.base_argv(manifest) + ["--apply"],
+                clock=clock,
+                sleep=clock.sleep,
+            )
+        self.assertEqual(code, 0, stderr)
+        plan = json.loads(stdout)
+        # Первый канал (0->60) и второй (60->120) оценены, третий -- нет.
+        self.assertEqual(plan["scan_deferred"], ["c-2"])
+        self.assertEqual(
+            [d["channel_id"] for d in plan["decisions"]], ["c-0", "c-1"]
+        )
+        self.assertFalse(
+            any("/pulls/3" in path for path in self.reader.gets),
+            "канал за дедлайном не должен читаться",
+        )
+        self.assertEqual(plan["retry"]["attempts"], 0)
+        self.assertEqual(clock.now, 120.0)
+
+    def test_rate_limit_backoff_capped_by_cycle_budget(self) -> None:
+        # 429 с большим Retry-After не спит дольше остатка бюджета цикла.
+        policy = channel("aaa")
+        self.setup_channel(policy)
+        # meta-review 429 с Retry-After больше остатка бюджета цикла:
+        # внутренний _api_get не спит (backoff 0), ошибка доходит до
+        # evaluate_with_backoff, и пауза урезается до remaining.
+        calls = {"n": 0}
+
+        def rate_handler(path: str) -> dict:
+            query = parse_qs(urlparse(path).query)
+            name = (query.get("check_name") or [""])[0]
+            if name != "meta-review":
+                return {"check_runs": [native_run(name=name)]}
+            calls["n"] += 1
+            error = GitHubError(429, "rate limited", path)
+            if calls["n"] >= 2:
+                # Финальная ошибка (после внутреннего повтора _api_get):
+                # Retry-After больше остатка бюджета цикла.
+                error.retry_after = 500
+            raise error
+
+        self.reader.on_get(
+            f"/repos/{policy.repository}/commits/{HEAD_SHA}/check-runs",
+            rate_handler,
+        )
+        manifest = self.write_manifest(policy)
+        clock = FakeClock()
+        sleeps: list[float] = []
+
+        def sleep(seconds: float) -> None:
+            sleeps.append(seconds)
+            clock.sleep(seconds)
+
+        with mock.patch.dict(
+            os.environ,
+            {
+                mt.RETRY_BUDGET_ENV: "600",
+                mt.RETRY_INTERVAL_ENV: "10",
+                mt.CYCLE_BUDGET_ENV: "100",
+                mdm.RETRY_BACKOFF_ENV: "0",
+            },
+        ):
+            code, _stdout, stderr = self.run_cli(
+                self.base_argv(manifest) + ["--apply"],
+                clock=clock,
+                sleep=sleep,
+            )
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual(sleeps, [100.0])
+        self.assertEqual(clock.now, 100.0)
+        self.assertEqual(calls["n"], 2)  # 1 вызов + внутренний retry _api_get
+        self.assertIn("class=http_429", stderr)
+
+    def test_closed_channels_skipped_without_per_channel_reads(self) -> None:
+        # (c) На большом манифесте заведомо закрытые/смерженные каналы
+        # (нет в списке открытых PR) -- terminal skip без поканальных GET'ов
+        # и не попадают в self-retry pending.
+        count = mt.OPEN_PR_FILTER_MIN_CHANNELS
+        policies = [
+            channel(f"c-{index}", pr=index + 1, head_ref=f"manual/c-{index}")
+            for index in range(count)
+        ]
+        open_policy = policies[1]  # pr=2
+        self.setup_channel(open_policy)
+        self.dynamic_review(open_policy, ready_after=10**6)
+        self.reader.on_get(
+            f"/repos/{open_policy.repository}/pulls?state=open",
+            [{"number": open_policy.pr}],
+        )
+        manifest = self.write_manifest(*policies)
+        clock = FakeClock()
+        with mock.patch.dict(os.environ, {mt.RETRY_BUDGET_ENV: "60"}):
+            code, stdout, stderr = self.run_cli(
+                self.base_argv(manifest) + ["--apply"],
+                clock=clock,
+                sleep=clock.sleep,
+            )
+        self.assertEqual(code, 0, stderr)
+        plan = json.loads(stdout)
+        self.assertEqual(plan["scan_filtered_terminal"], count - 1)
+        self.assertEqual(len(plan["decisions"]), count)
+        by_id = {d["channel_id"]: d for d in plan["decisions"]}
+        for policy in policies:
+            if policy is open_policy:
+                continue
+            self.assertEqual(by_id[policy.channel_id]["action"], "skip")
+            self.assertIn("отсутствует в списке открытых PR", by_id[policy.channel_id]["reason"])
+            self.assertFalse(
+                any(
+                    f"/pulls/{policy.pr}" in path
+                    for path in self.reader.gets
+                ),
+                f"закрытый канал {policy.channel_id} не должен читаться",
+            )
+        self.assertEqual(plan["retry"]["pending"], [open_policy.channel_id])
+        self.assertEqual(plan["retry"]["attempts"], 1)
+
 
 # --------------------------------------- retry matrix acceptance (PR-M1)
 class RetryMatrixTest(MergeTrainTestCase):
@@ -6398,6 +6612,69 @@ class AutoChannelsTest(MergeTrainTestCase):
         ]
         self.assertEqual(len(dispatched), 1)
         self.assertTrue(dispatched[0]["dispatched"])
+
+    def test_unavailable_auto_candidate_is_redispatched_within_cap(self) -> None:
+        # Live-кейс 31.12: свежий head получил unavailable в бурсте 429;
+        # panel восстановилась, но auto-путь кандидата больше не трогал
+        # (kind=unavailable -> skip навсегда). В пределах cap'а повторов
+        # (max_merger_attempts=2, unavailable_count=1) харнес обязан
+        # передиспатчить meta-review сам.
+        existing = channel(
+            "shell-1", repository=self.REPO, pr=1, head_ref="feat/existing"
+        )
+        self.setup_channel(existing, draft=True)
+        target = channel(
+            "fah-shell-5",
+            repository=self.REPO,
+            pr=5,
+            head_ref="feat/new",
+            native_checks=("unit", "parity"),
+        )
+        self.route_target_pull(target, review_runs=[unavailable_run(101, OTHER_SHA)])
+        self.route_open_pulls([{"number": 5}])
+        manifest = self.write_manifest(existing)
+        guard = self.write_guard({"shell-1"}, {"shell-1"})
+        self.route_policy_main(existing)
+        self.route_manage_open_pulls([])
+        code, stdout, _ = self.run_auto(manifest, guard, "--apply")
+        self.assertEqual(code, 0)
+        plan = json.loads(stdout)
+        auto = plan["auto_channels"]
+        self.assertEqual(auto["proposed"], [])
+        self.assertEqual(len(auto["meta_review_dispatches"]), 1, auto)
+        self.assertEqual(auto["meta_review_dispatches"][0]["channel_id"], "fah-shell-5")
+
+    def test_unavailable_auto_candidate_stops_at_cap(self) -> None:
+        # Два unavailable подряд на SHA = cap исчерпан (как в канальном
+        # пути): кандидат скипается, передиспатча нет.
+        existing = channel(
+            "shell-1", repository=self.REPO, pr=1, head_ref="feat/existing"
+        )
+        self.setup_channel(existing, draft=True)
+        target = channel(
+            "fah-shell-5",
+            repository=self.REPO,
+            pr=5,
+            head_ref="feat/new",
+            native_checks=("unit", "parity"),
+        )
+        self.route_target_pull(
+            target,
+            review_runs=[unavailable_run(101, OTHER_SHA), unavailable_run(102, OTHER_SHA)],
+        )
+        self.route_open_pulls([{"number": 5}])
+        manifest = self.write_manifest(existing)
+        guard = self.write_guard({"shell-1"}, {"shell-1"})
+        self.route_policy_main(existing)
+        self.route_manage_open_pulls([])
+        code, stdout, _ = self.run_auto(manifest, guard, "--apply")
+        self.assertEqual(code, 0)
+        auto = json.loads(stdout)["auto_channels"]
+        self.assertEqual(auto["meta_review_dispatches"], [])
+        self.assertTrue(
+            any("unavailable" in item["reason"] for item in auto["skipped"]),
+            auto["skipped"],
+        )
 
     def test_meta_review_api_error_skips_candidate(self) -> None:
         # 5xx на чтении meta-review -- сбой одного кандидата: train скипает

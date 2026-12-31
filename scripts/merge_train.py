@@ -322,6 +322,19 @@ DEFAULT_RETRY_INTERVAL_SECONDS = 120.0
 # Жёсткий кап раундов: защита от замороженных часов/нулевого sleep в тестах.
 # При штатных budget/interval раундов не больше budget/interval.
 MAX_RETRY_ROUNDS = 100
+# Жёсткий бюджет ВСЕГО цикла train'а (первичная оценка каналов + self-retry),
+# от старта run_train до emit: job timeout-minutes: 30 (1800 c), поэтому
+# default 1200 c оставляет ~10 мин запаса на checkout/pip/токены/upload.
+# Дедлайн проверяется внутри циклов оценки и перед каждым sleep: исчерпание
+# бюджета не отменяет уже принятые решения и не ослабляет гейты -- оставшиеся
+# каналы пропускаются как deferred и будут оценены следующим тиком.
+CYCLE_BUDGET_ENV = "HARNESS_TRAIN_CYCLE_BUDGET_SECONDS"
+DEFAULT_CYCLE_BUDGET_SECONDS = 1200.0
+# Фильтр терминальных каналов по списку открытых PR включается только на
+# большом манифесте (в проде сотни enabled-каналов, большинство -- старые
+# merged/closed PR). На малых манифестах (тесты/ручной запуск) лишних
+# запросов нет: каждый канал оценивается как раньше.
+OPEN_PR_FILTER_MIN_CHANNELS = 16
 
 # ------------------------------------------------ retry policy (T133(3) PR-M1)
 # Единая декларативная политика повторов merge-train. Значения -- только
@@ -511,6 +524,31 @@ def retry_interval_seconds(env: Mapping[str, str] | None = None) -> float:
             file=sys.stderr,
         )
         return DEFAULT_RETRY_INTERVAL_SECONDS
+    return value
+
+
+def cycle_budget_seconds(env: Mapping[str, str] | None = None) -> float:
+    """Бюджет всего цикла train'а (оценка + self-retry), default 1200 c.
+
+    Должен быть с запасом меньше job timeout-minutes: 30 (1800 c). ``0``
+    выключает бюджет (тесты/ручной разбор); мусор/отрицательное -> default.
+    """
+    source = os.environ if env is None else env
+    raw = str(source.get(CYCLE_BUDGET_ENV) or "").strip()
+    if not raw:
+        return DEFAULT_CYCLE_BUDGET_SECONDS
+    try:
+        value = float(raw)
+    except ValueError:
+        value = -1.0
+    if value != value or value < 0:
+        print(
+            f"merge_train: WARNING {CYCLE_BUDGET_ENV}={raw!r} "
+            "некорректен (нужно число >= 0) — используется "
+            f"default {DEFAULT_CYCLE_BUDGET_SECONDS:.0f}",
+            file=sys.stderr,
+        )
+        return DEFAULT_CYCLE_BUDGET_SECONDS
     return value
 
 
@@ -4905,12 +4943,25 @@ def plan_auto_channels(
                     f"meta-review недоступен: HTTP {exc.status}",
                 )
                 continue
-            if review.kind == "none":
-                # Чека на exact SHA ещё нет: харнес запускает review сам
-                # (оператор больше не нужен для каждого PR). В apply-фазе
-                # main dispatch'ит meta-review с proposed channel_id;
-                # approve придёт следующим циклом -> proposal канала.
-                # Cached reject сюда не попадает (kind=reject -> skip ниже).
+            # kind=unavailable в пределах cap'а повторов тоже передиспатчится:
+            # без этого auto-кандидат на SHA с cached unavailable (напр. бурст
+            # 429 в момент первого ревью) зависал навсегда -- никто не запускал
+            # повторное ревью (live-кейс 31.12: четыре PR, availability
+            # восстановилась, а auto-путь их больше не трогал).
+            # unavailable_count -- подряд после последнего success на SHA;
+            # cap -- тот же max_merger_attempts, что и у канального пути.
+            _unavailable_retryable = (
+                review.kind == "unavailable"
+                and review.unavailable_count
+                < retry_policy(env).max_merger_attempts
+            )
+            if review.kind == "none" or _unavailable_retryable:
+                # Чека на exact SHA ещё нет (или он unavailable в пределах
+                # cap'а): харнес запускает review сам (оператор больше не
+                # нужен для каждого PR). В apply-фазе main dispatch'ит
+                # meta-review с proposed channel_id; approve придёт следующим
+                # циклом -> proposal канала. Cached reject сюда не попадает
+                # (kind=reject -> skip ниже).
                 if len(plan["meta_review_dispatches"]) < AUTO_REVIEW_DISPATCH_LIMIT:
                     plan["meta_review_dispatches"].append(
                         {
@@ -5928,8 +5979,19 @@ def run_train(
     protection_cache: dict[tuple[str, str], tuple[str, ...] | None] = {}
     retry_budget = retry_budget_seconds()
     retry_interval = retry_interval_seconds()
-    deadline = clock() + retry_budget
+    # Жёсткий дедлайн ВСЕГО цикла (оценка + self-retry), а не только окна
+    # ожидания: job timeout-minutes: 30 обязан быть недостижим. Ноль
+    # выключает дедлайн (тесты/ручной разбор) -- тогда действует только
+    # retry_budget для self-retry, как раньше.
+    cycle_budget = cycle_budget_seconds()
+    cycle_start = clock()
+    cycle_deadline = (
+        cycle_start + cycle_budget if cycle_budget > 0 else math.inf
+    )
+    deadline = min(cycle_start + retry_budget, cycle_deadline)
     retry_rounds = 0
+    scan_deferred: list[str] = []
+    rate_limit_hit = False
     # GITHUB_TOKEN привязан к repository этого job'а: чужой repository может
     # ответить 403/404. Это не повод валить весь train -- канал пропускается
     # с явной причиной в плане, остальные каналы продолжают обрабатываться.
@@ -5977,6 +6039,7 @@ def run_train(
         Rate limit -- не ошибка конфигурации: один выдержанный backoff
         (Retry-After, если клиент его отдал, иначе экспонента с капом) вместо
         tight-retry-цикла. Остальные ошибки пробрасываются как прежде.
+        Пауза никогда не длиннее оставшегося бюджета цикла.
         """
         try:
             return evaluate(channel_id), False
@@ -5985,6 +6048,14 @@ def run_train(
                 raise
             hint = retry_delay_seconds(exc, retry, attempt=retry_rounds)
             previous = decisions_by_id.get(channel_id)
+            remaining = max(0.0, deadline - clock())
+            explicit = retry_after_seconds(exc)
+            wait = min(
+                explicit
+                if explicit is not None
+                else max(retry_interval, hint),
+                remaining,
+            )
             log_retry_decision(
                 channel_id=channel_id,
                 pr=channels[channel_id].pr,
@@ -5993,38 +6064,141 @@ def run_train(
                 attempt=retry_rounds,
                 cap=MAX_RETRY_ROUNDS,
                 retry_class=f"http_{exc.status}",
-                action=f"backoff {hint:.0f}s",
-            )
-            explicit = retry_after_seconds(exc)
-            wait = min(
-                explicit
-                if explicit is not None
-                else max(retry_interval, hint),
-                max(0.0, deadline - clock()),
+                action=f"backoff {wait:.0f}s",
             )
             if wait > 0:
                 sleep(wait)
             return None, True
 
-    for channel_id in channel_ids:
-        decision, _rate_limited = evaluate_with_backoff(channel_id)
+    report_channel_ids = list(channel_ids)
+    # Крупный манифест (прод: сотни enabled-каналов, большинство -- старые
+    # merged/closed PR): открытые PR читаются одним списком на repository, и
+    # заведомо закрытые/смерженные каналы не сканируются поканальными
+    # GET'ами (PR/files/check-runs/statuses/comments). Фильтр fail-open:
+    # любая ошибка чтения списка -- оцениваем все каналы как раньше. Гейты не
+    # ослабляются: отсутствие PR в списке открытых = PR не open (terminal).
+    if len(channel_ids) >= OPEN_PR_FILTER_MIN_CHANNELS:
+        open_prs: dict[str, set[int]] = {}
+        filter_repos = sorted(
+            {
+                channels[channel_id].repository
+                for channel_id in channel_ids
+            }
+        )
+        filter_ok = True
+        for repo in filter_repos:
+            numbers: set[int] = set()
+            page = 1
+            try:
+                while page <= MAX_RUN_PAGES:
+                    pulls = gh_read.get(
+                        f"/repos/{repo}/pulls?state=open&per_page=100&page={page}"
+                    ) or []
+                    if not isinstance(pulls, list):
+                        raise MergeTrainError(
+                            "GitHub вернул неожиданный payload открытых PR"
+                        )
+                    for pull in pulls:
+                        if isinstance(pull, dict) and isinstance(
+                            pull.get("number"), int
+                        ):
+                            numbers.add(int(pull["number"]))
+                    if len(pulls) < 100:
+                        break
+                    page += 1
+            except (GitHubError, MergeTrainError) as exc:
+                print(
+                    "merge_train: WARNING список открытых PR недоступен "
+                    f"({repo}: {exc}) — оцениваются все каналы",
+                    file=sys.stderr,
+                )
+                filter_ok = False
+                break
+            open_prs[repo.casefold()] = numbers
+        if filter_ok:
+            terminal_closed: list[str] = []
+            for channel_id in channel_ids:
+                policy = channels[channel_id]
+                if policy.pr not in open_prs.get(
+                    policy.repository.casefold(), set()
+                ):
+                    terminal_closed.append(channel_id)
+            if terminal_closed:
+                closed_set = set(terminal_closed)
+                for channel_id in terminal_closed:
+                    policy = channels[channel_id]
+                    decisions_by_id[channel_id] = Decision(
+                        channel_id=policy.channel_id,
+                        action="skip",
+                        reason=(
+                            "PR не open: отсутствует в списке открытых PR "
+                            f"{policy.repository}#{policy.pr} "
+                            "(merged/closed; terminal)"
+                        ),
+                        repository=policy.repository,
+                        pr=policy.pr,
+                        terminal=True,
+                    )
+                channel_ids = [
+                    cid for cid in channel_ids if cid not in closed_set
+                ]
+                plan["scan_filtered_terminal"] = len(terminal_closed)
+                print(
+                    "merge_train: фильтр открытых PR: пропущено терминальных "
+                    f"каналов {len(terminal_closed)}, к оценке {len(channel_ids)}",
+                    file=sys.stderr,
+                )
+
+    for index, channel_id in enumerate(channel_ids):
+        # Жёсткий бюджет цикла: оценка каналов не может съесть job timeout.
+        # Оставшиеся каналы не сканируются этим прогоном (deferred): их
+        # решения просто не попадают в план, гейты не ослабляются.
+        if clock() >= cycle_deadline:
+            scan_deferred = channel_ids[index:]
+            print(
+                "merge_train: WARNING бюджет цикла оценки исчерпан — "
+                f"пропущено каналов: {len(scan_deferred)} (deferred до "
+                "следующего тика)",
+                file=sys.stderr,
+            )
+            break
+        decision, rate_limited = evaluate_with_backoff(channel_id)
         if decision is not None:
             decisions_by_id[channel_id] = decision
+        if rate_limited:
+            # Одного выдержанного backoff на канал достаточно: продолжать
+            # долбить API сотнями оставшихся каналов нельзя -- они уйдут в
+            # deferred и повторятся на следующем тике.
+            rate_limit_hit = True
+            scan_deferred = channel_ids[index + 1:]
+            if scan_deferred:
+                print(
+                    "merge_train: WARNING rate limit на канале "
+                    f"{channel_id}: оставшиеся каналы ({len(scan_deferred)}) "
+                    "отложены до следующего тика",
+                    file=sys.stderr,
+                )
+            break
+    if scan_deferred:
+        plan["scan_deferred"] = list(scan_deferred)
     decisions = [
-        decisions_by_id[cid] for cid in channel_ids if cid in decisions_by_id
+        decisions_by_id[cid]
+        for cid in report_channel_ids
+        if cid in decisions_by_id
     ]
 
     # T133(2): авто-каналы -- read-only proposal готовых PR без канала. Флаг
     # off (default) не делает ни одного дополнительного API-вызова; включённый
     # флаг ничего не мутирует и не диспатчит: план лишь несёт policy-драфты,
     # которые применяет отдельный workflow (auto-channel.yml).
-    plan["auto_channels"] = plan_auto_channels(
-        gh_read,
-        channels,
-        manifest_path=Path(args.manifest),
-        guard_path=Path(args.guard_test),
-        reviewer_app_id=reviewer_app_id,
-    )
+    if clock() < cycle_deadline:
+        plan["auto_channels"] = plan_auto_channels(
+            gh_read,
+            channels,
+            manifest_path=Path(args.manifest),
+            guard_path=Path(args.guard_test),
+            reviewer_app_id=reviewer_app_id,
+        )
 
     pending: list[str] = []
     # Каналы, из-за которых реально был запланирован отложенный повтор.
@@ -6134,16 +6308,38 @@ def run_train(
             file=sys.stderr,
         )
         sleep(delay)
-        for channel_id in pending:
-            decision, _rate_limited = evaluate_with_backoff(channel_id)
+        for index, channel_id in enumerate(pending):
+            if clock() >= cycle_deadline:
+                # Бюджет цикла исчерпан: оставшиеся pending-каналы не
+                # переоцениваются этим прогоном (прежние решения сохраняются,
+                # их подхватит следующий тик). Гейты не ослабляются.
+                retry_deferred = pending[index:]
+                plan.setdefault("scan_deferred", []).extend(retry_deferred)
+                print(
+                    "merge_train: WARNING бюджет цикла исчерпан на self-retry — "
+                    f"не переоценено каналов: {len(retry_deferred)}",
+                    file=sys.stderr,
+                )
+                break
+            decision, rate_limited = evaluate_with_backoff(channel_id)
+            if rate_limited:
+                retry_deferred = pending[index + 1:]
+                if retry_deferred:
+                    plan.setdefault("scan_deferred", []).extend(retry_deferred)
+                    print(
+                        "merge_train: WARNING rate limit на self-retry — "
+                        f"не переоценено каналов: {len(retry_deferred)}",
+                        file=sys.stderr,
+                    )
+                break
             if decision is None:
-                # Ошибка чтения/rate limit: прежнее (не терминальное)
-                # решение сохраняется, канал повторится в следующем раунде.
+                # Ошибка чтения: прежнее (не терминальное) решение
+                # сохраняется, канал повторится в следующем раунде.
                 continue
             decisions_by_id[channel_id] = decision
         decisions = [
             decisions_by_id[cid]
-            for cid in channel_ids
+            for cid in report_channel_ids
             if cid in decisions_by_id
         ]
     plan["retry"] = {
