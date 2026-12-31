@@ -4943,12 +4943,25 @@ def plan_auto_channels(
                     f"meta-review недоступен: HTTP {exc.status}",
                 )
                 continue
-            if review.kind == "none":
-                # Чека на exact SHA ещё нет: харнес запускает review сам
-                # (оператор больше не нужен для каждого PR). В apply-фазе
-                # main dispatch'ит meta-review с proposed channel_id;
-                # approve придёт следующим циклом -> proposal канала.
-                # Cached reject сюда не попадает (kind=reject -> skip ниже).
+            # kind=unavailable в пределах cap'а повторов тоже передиспатчится:
+            # без этого auto-кандидат на SHA с cached unavailable (напр. бурст
+            # 429 в момент первого ревью) зависал навсегда -- никто не запускал
+            # повторное ревью (live-кейс 31.12: четыре PR, availability
+            # восстановилась, а auto-путь их больше не трогал).
+            # unavailable_count -- подряд после последнего success на SHA;
+            # cap -- тот же max_merger_attempts, что и у канального пути.
+            _unavailable_retryable = (
+                review.kind == "unavailable"
+                and review.unavailable_count
+                < retry_policy(env).max_merger_attempts
+            )
+            if review.kind == "none" or _unavailable_retryable:
+                # Чека на exact SHA ещё нет (или он unavailable в пределах
+                # cap'а): харнес запускает review сам (оператор больше не
+                # нужен для каждого PR). В apply-фазе main dispatch'ит
+                # meta-review с proposed channel_id; approve придёт следующим
+                # циклом -> proposal канала. Cached reject сюда не попадает
+                # (kind=reject -> skip ниже).
                 if len(plan["meta_review_dispatches"]) < AUTO_REVIEW_DISPATCH_LIMIT:
                     plan["meta_review_dispatches"].append(
                         {

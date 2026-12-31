@@ -6613,6 +6613,69 @@ class AutoChannelsTest(MergeTrainTestCase):
         self.assertEqual(len(dispatched), 1)
         self.assertTrue(dispatched[0]["dispatched"])
 
+    def test_unavailable_auto_candidate_is_redispatched_within_cap(self) -> None:
+        # Live-кейс 31.12: свежий head получил unavailable в бурсте 429;
+        # panel восстановилась, но auto-путь кандидата больше не трогал
+        # (kind=unavailable -> skip навсегда). В пределах cap'а повторов
+        # (max_merger_attempts=2, unavailable_count=1) харнес обязан
+        # передиспатчить meta-review сам.
+        existing = channel(
+            "shell-1", repository=self.REPO, pr=1, head_ref="feat/existing"
+        )
+        self.setup_channel(existing, draft=True)
+        target = channel(
+            "fah-shell-5",
+            repository=self.REPO,
+            pr=5,
+            head_ref="feat/new",
+            native_checks=("unit", "parity"),
+        )
+        self.route_target_pull(target, review_runs=[unavailable_run(101, OTHER_SHA)])
+        self.route_open_pulls([{"number": 5}])
+        manifest = self.write_manifest(existing)
+        guard = self.write_guard({"shell-1"}, {"shell-1"})
+        self.route_policy_main(existing)
+        self.route_manage_open_pulls([])
+        code, stdout, _ = self.run_auto(manifest, guard, "--apply")
+        self.assertEqual(code, 0)
+        plan = json.loads(stdout)
+        auto = plan["auto_channels"]
+        self.assertEqual(auto["proposed"], [])
+        self.assertEqual(len(auto["meta_review_dispatches"]), 1, auto)
+        self.assertEqual(auto["meta_review_dispatches"][0]["channel_id"], "fah-shell-5")
+
+    def test_unavailable_auto_candidate_stops_at_cap(self) -> None:
+        # Два unavailable подряд на SHA = cap исчерпан (как в канальном
+        # пути): кандидат скипается, передиспатча нет.
+        existing = channel(
+            "shell-1", repository=self.REPO, pr=1, head_ref="feat/existing"
+        )
+        self.setup_channel(existing, draft=True)
+        target = channel(
+            "fah-shell-5",
+            repository=self.REPO,
+            pr=5,
+            head_ref="feat/new",
+            native_checks=("unit", "parity"),
+        )
+        self.route_target_pull(
+            target,
+            review_runs=[unavailable_run(101, OTHER_SHA), unavailable_run(102, OTHER_SHA)],
+        )
+        self.route_open_pulls([{"number": 5}])
+        manifest = self.write_manifest(existing)
+        guard = self.write_guard({"shell-1"}, {"shell-1"})
+        self.route_policy_main(existing)
+        self.route_manage_open_pulls([])
+        code, stdout, _ = self.run_auto(manifest, guard, "--apply")
+        self.assertEqual(code, 0)
+        auto = json.loads(stdout)["auto_channels"]
+        self.assertEqual(auto["meta_review_dispatches"], [])
+        self.assertTrue(
+            any("unavailable" in item["reason"] for item in auto["skipped"]),
+            auto["skipped"],
+        )
+
     def test_meta_review_api_error_skips_candidate(self) -> None:
         # 5xx на чтении meta-review -- сбой одного кандидата: train скипает
         # его с причиной, а не падает целиком.
