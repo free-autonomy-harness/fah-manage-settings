@@ -154,7 +154,7 @@ jobs:
             else
               gh pr create --repo "${OWNER}/${bare}" --head "$branch" --base main \
                 --title "A-39: sync canonical repo config from manage" \
-                --body "Автоматическая синхронизация shared-блока (owner/repos/repo_aliases) и REPO_MAP_SHA256-пина из fah-manage-settings@${SOURCE_SHA} (scripts/config_sync.py, workflow manage / config-sync). Merge — только штатный гейт по exact SHA."
+                --body "Автоматическая синхронизация shared-блока (owner/repos/repo_aliases + shared-секции api_keys и model_templates) и REPO_MAP_SHA256-пина (загрузчик + пин-тест) из fah-manage-settings@${SOURCE_SHA} (scripts/config_sync.py, workflow manage / config-sync). Источник правды — fah-manage-settings/fah.config.yml; ручная правка shared-секций в этом репо запрещена. Merge — только штатный гейт по exact SHA."
               echo "config-sync: ${bare}: PR создан"
             fi
           done
