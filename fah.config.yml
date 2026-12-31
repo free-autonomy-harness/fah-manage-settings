@@ -75,11 +75,6 @@ providers:
     secret: NVIDIA_API_KEY      # NVIDIA_API_KEY + _1.._16
     numbered: {from: 1, to: 16}
     limit: 5
-  subq:
-    secret: SUBQ_API_KEY        # SUBQ_API_KEY + _2.._16 (_1 не существует)
-    numbered: {from: 2, to: 16}
-    limit: 5
-
 # merge: retry-policy merge-train (T133(3) PR-M1). Только имена env и
 # дефолты: значения задаются repository variables в merge-train.yml или
 # остаются дефолтом scripts/merge_train.py. Секретов здесь нет и быть не

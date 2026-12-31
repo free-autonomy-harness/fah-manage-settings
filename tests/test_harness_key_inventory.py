@@ -46,13 +46,11 @@ class ConfigLoadTest(unittest.TestCase):
     def test_canonical_config_declares_allowlist_and_limits(self) -> None:
         data = yaml.safe_load(CANONICAL.read_text(encoding="utf-8"))
         providers = data["providers"]
-        self.assertEqual(set(providers), {"nvidia", "subq"})
+        # Владелец 31.12: providers.subq удалён из shipped-конфига целиком.
+        self.assertEqual(set(providers), {"nvidia"})
         self.assertEqual(providers["nvidia"]["secret"], "NVIDIA_API_KEY")
         self.assertEqual(providers["nvidia"]["numbered"], {"from": 1, "to": 16})
         self.assertEqual(providers["nvidia"]["limit"], 5)
-        self.assertEqual(providers["subq"]["secret"], "SUBQ_API_KEY")
-        self.assertEqual(providers["subq"]["numbered"], {"from": 2, "to": 16})
-        self.assertEqual(providers["subq"]["limit"], 5)
         # В конфиге только имена/числа: полей со значениями секретов нет.
         text = json.dumps(data).lower()
         for forbidden in ("token", "value", "password"):
@@ -118,11 +116,10 @@ class ConfigLoadTest(unittest.TestCase):
 
     def test_canonical_providers_load(self) -> None:
         providers = {provider.name: provider for provider in ki.load_providers(CANONICAL)}
+        # Владелец 31.12: providers.subq удалён из shipped-конфига целиком.
+        self.assertEqual(set(providers), {"nvidia"})
         self.assertEqual(providers["nvidia"].candidates()[0], "NVIDIA_API_KEY")
         self.assertEqual(providers["nvidia"].candidates()[-1], "NVIDIA_API_KEY_16")
-        self.assertEqual(providers["subq"].candidates()[0], "SUBQ_API_KEY")
-        self.assertNotIn("SUBQ_API_KEY_1", providers["subq"].candidates())
-        self.assertEqual(providers["subq"].candidates()[-1], "SUBQ_API_KEY_16")
 
     def test_merge_retry_section_is_allowed_and_secret_free(self) -> None:
         # PR-M1: top-level merge: (имена env + дефолты) не должен валить
@@ -262,7 +259,21 @@ class ConfigErrorTest(unittest.TestCase):
 
 class InventoryTest(unittest.TestCase):
     def setUp(self) -> None:
-        self.providers = ki.load_providers(CANONICAL)
+        # Синтетический конфиг: shipped fah.config.yml providers.subq больше
+        # не объявляет (владелец 31.12); machinery inventory (в т.ч. нумерация
+        # subq с _2) тестируется на явной декларации обоих провайдеров.
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.providers = ki.load_providers(
+            write_config(
+                Path(tmp.name),
+                CONFIG_HEAD
+                + "  nvidia:\n    secret: NVIDIA_API_KEY\n"
+                "    numbered: {from: 1, to: 16}\n    limit: 5\n"
+                + "  subq:\n    secret: SUBQ_API_KEY\n"
+                "    numbered: {from: 2, to: 16}\n    limit: 5\n",
+            )
+        )
 
     @staticmethod
     def provider(inventory: ki.KeyInventory, name: str) -> ki.ProviderInventory:
@@ -507,21 +518,32 @@ class InventoryTest(unittest.TestCase):
         self.assertIn("5", str(ctx.warning))
 
     def test_cli_json_uses_env_limit(self) -> None:
-        out = io.StringIO()
-        with mock.patch.dict(
-            os.environ,
-            {"SUBQ_API_KEY": "s", "HARNESS_KEY_LIMIT_SUBQ": "4"},
-            clear=True,
-        ):
-            with contextlib.redirect_stdout(out):
-                code = ki.main(["--config", str(CANONICAL), "--json"])
-        self.assertEqual(code, 0)
-        payload = json.loads(out.getvalue())
-        subq = next(
-            item for item in payload["providers"] if item["name"] == "subq"
-        )
-        self.assertEqual(subq["limit"], 4)
-        self.assertEqual(subq["slots"], 4)
+        # Shipped-конфиг subq больше не объявляет: CLI env-limit путь
+        # проверяем на временном конфиге с явной декларацией subq.
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = write_config(
+                Path(tmp),
+                CONFIG_HEAD
+                + "  nvidia:\n    secret: NVIDIA_API_KEY\n"
+                "    numbered: {from: 1, to: 16}\n    limit: 5\n"
+                + "  subq:\n    secret: SUBQ_API_KEY\n"
+                "    numbered: {from: 2, to: 16}\n    limit: 5\n",
+            )
+            out = io.StringIO()
+            with mock.patch.dict(
+                os.environ,
+                {"SUBQ_API_KEY": "s", "HARNESS_KEY_LIMIT_SUBQ": "4"},
+                clear=True,
+            ):
+                with contextlib.redirect_stdout(out):
+                    code = ki.main(["--config", str(cfg_path), "--json"])
+            self.assertEqual(code, 0)
+            payload = json.loads(out.getvalue())
+            subq = next(
+                item for item in payload["providers"] if item["name"] == "subq"
+            )
+            self.assertEqual(subq["limit"], 4)
+            self.assertEqual(subq["slots"], 4)
 
 
 if __name__ == "__main__":
