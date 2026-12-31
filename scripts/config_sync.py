@@ -65,6 +65,15 @@ _PER_REPO_TOP = (
     "review",
     "immune_review",
     "review_fix",
+    # Per-repo секции целей (не разносятся и не вырезаются): allowlist
+    # операторов (core/work/verify), triage/issue_watcher (core), harness2/
+    # test_user (work). Список расширяется по мере появления секций в
+    # конфигах целей; load_shared на цели обязан их пропускать.
+    "operators",
+    "triage",
+    "issue_watcher",
+    "harness2",
+    "test_user",
 )
 
 
@@ -290,7 +299,19 @@ def _replace_anchor(text: str, shared: dict[str, Any]) -> str:
     for role, name in shared["repos"].items():
         block, count = re.subn(rf'"{role}": "[^"]*"', f'"{role}": "{name}"', block, count=1)
         if not count:
-            raise ConfigSyncError(f"anchor: нет роли {role}")
+            # Новая роль (напр. proxy): вставить строку перед закрывающей
+            # скобкой словаря якоря, отступ как у соседних записей.
+            close = block.rstrip().rfind("}")
+            if close < 0:
+                raise ConfigSyncError(f"anchor: нет роли {role}")
+            existing = re.search(r"^(\s+)\"", block, re.M)
+            indent = existing.group(1) if existing else "        "
+            entry = f'{indent}"{role}": "{name}",\n'
+            head = block[:close].rstrip("\n")
+            tail = block[close:]
+            if not head.endswith(("{", ",")):
+                head += ","
+            block = head + "\n" + entry + tail
     return text[:start] + block + text[end:]
 
 
