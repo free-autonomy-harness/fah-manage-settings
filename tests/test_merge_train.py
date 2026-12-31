@@ -7935,11 +7935,18 @@ class AutoChannelWorkflowTest(unittest.TestCase):
         self.assertEqual(str(self.job.get("if") or ""), self.GUARD)
         self.assertEqual(self.job.get("environment"), "merge-train")
         token = self.steps["Admin App token"]["with"]
-        self.assertEqual(token["permission-contents"], "write")
-        self.assertEqual(token["permission-pull-requests"], "write")
+        # permission-* не сужаем (как в merge-train.yml: суженный
+        # permission-actions токен получал 403 на dispatch, run 51265634396);
+        # heartbeat использует полный installation token этого App.
+        self.assertFalse(
+            [key for key in token if str(key).startswith("permission-")]
+        )
         # Токен сужен до одного репозитория: target-репо только читаются.
         self.assertEqual(token["repositories"], "fah-manage-settings")
-        self.assertNotIn("permission-actions", token)
+        self.assertEqual(
+            set(token),
+            {"app-id", "private-key", "owner", "repositories"},
+        )
 
     def test_checkout_uses_app_token_and_plan_is_downloaded_read_only(self) -> None:
         checkout = next(

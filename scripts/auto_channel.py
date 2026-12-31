@@ -61,6 +61,16 @@ from merge_train import MAX_ARTIFACT_BYTES, review_fix_ledger_state  # noqa: E40
 
 SELF_REPO = cg.SELF_REPO
 POLICY_FILES = ("manual-dev-channels.yml", "tests/test_manual_dev_merge.py")
+# Heartbeat: после изменений (создан/обновлён/закрыт policy-PR) auto-channel
+# будит merge-train workflow_dispatch'ем с dry_run=false. Без изменений
+# dispatch не делается -- цепочка train -> auto-channel -> train затухает за
+# один пустой цикл, петли нет. Workflow лежит только в main (App-токен с
+# actions: write), поля события не интерполируются.
+TRAIN_WORKFLOW_FILE = "merge-train.yml"
+TRAIN_HEARTBEAT_REF = "main"
+_CHANGED_LIFECYCLE_RE = re.compile(
+    r"^#\d+: (updated|rebuilt|recreated|closed) "
+)
 AUTO_CHANNEL_MARKER = "[auto-channel]"
 AUTO_BRANCH_PREFIX = "auto/channel/"
 # Git identity для policy-коммитов: в CI runner'е global config нет,
@@ -1402,6 +1412,75 @@ def _review_fix_active_for_keeper(
     return bool(ledger["active"]), str(ledger["reason"] or "")
 
 
+def lifecycle_changed(reports: Sequence[str]) -> bool:
+    """Были ли реальные изменения policy-PR в отчётах lifecycle.
+
+    ``skip``/``noop``/``ERROR``/dry-run ``would ...`` -- не изменение.
+    ``updated``/``rebuilt``/``recreated``/``closed`` -- изменение.
+    Незнакомая строка про конкретный PR трактуется консервативно как
+    изменение: лишний тик train безопасен (следующий цикл без изменений
+    затухает), потеря пробуждения -- нет.
+    """
+    for report in reports:
+        if _CHANGED_LIFECYCLE_RE.match(report):
+            return True
+        text = str(report or "")
+        if "would " in text or ": skip " in text or ": noop " in text:
+            continue
+        if re.match(r"^#\d+: ERROR ", text):
+            continue
+        if re.match(r"^#\d+: ", text):
+            return True
+    return False
+
+
+def apply_outcome_changed(outcome: str) -> bool:
+    """apply_proposal: изменение -- только реально созданный policy-PR."""
+    return str(outcome or "").startswith("opened ")
+
+
+def dispatch_train(
+    *,
+    runner: Runner,
+    root: Path,
+    changed: bool,
+    out: Callable[[str], None] = print,
+) -> bool:
+    """Heartbeat: разбудить merge-train после изменений auto-channel.
+
+    Без изменений -- no-op (никакого POST). Ошибка dispatch'а не роняет
+    прогон: применённые изменения уже в PR, следующий тик/событие подхватит.
+    Токен -- App-токен runner'а (actions: write), в argv не попадает.
+    """
+    if not changed:
+        out("heartbeat: изменений нет -- merge-train не диспатчится")
+        return False
+    result = runner.run(
+        [
+            "gh",
+            "workflow",
+            "run",
+            TRAIN_WORKFLOW_FILE,
+            "--repo",
+            SELF_REPO,
+            "--ref",
+            TRAIN_HEARTBEAT_REF,
+            "-f",
+            "dry_run=false",
+        ],
+        cwd=root,
+        check=False,
+    )
+    if result.returncode != 0:
+        out(
+            "heartbeat: WARNING dispatch merge-train не удался: "
+            f"{((result.stderr or result.stdout) or '').strip()[:200]}"
+        )
+        return False
+    out("heartbeat: merge-train разбужен (workflow_dispatch dry_run=false)")
+    return True
+
+
 def run_lifecycle(
     *,
     runner: Runner,
@@ -1634,7 +1713,7 @@ def main(
         read_client = GitHub(token=read_token)
     if args.command == "lifecycle":
         try:
-            run_lifecycle(
+            reports = run_lifecycle(
                 runner=runner,
                 root=root_path,
                 read_client=read_client,
@@ -1654,8 +1733,11 @@ def main(
         ) as exc:
             print(f"auto_channel: {exc}", file=sys.stderr)
             return 1
+        if not args.dry_run and lifecycle_changed(reports):
+            dispatch_train(runner=runner, root=root_path, changed=True, out=out)
         return 0
     failures = 0
+    changed = False
     for proposal in proposals:
         try:
             outcome = apply_proposal(
@@ -1670,6 +1752,10 @@ def main(
             out(f"{proposal.channel_id}: ERROR {exc}")
             continue
         out(f"{proposal.channel_id}: {outcome}")
+        if apply_outcome_changed(outcome):
+            changed = True
+    if failures == 0 and changed:
+        dispatch_train(runner=runner, root=root_path, changed=True, out=out)
     return 1 if failures else 0
 
 
