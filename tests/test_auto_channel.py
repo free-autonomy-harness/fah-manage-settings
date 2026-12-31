@@ -28,6 +28,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 
 import auto_channel as ac  # noqa: E402
 import channel_gen as cg  # noqa: E402
+import merge_train as mt  # noqa: E402
 import manual_dev_merge as mdm  # noqa: E402
 from gh import GitHubError  # noqa: E402
 
@@ -294,11 +295,14 @@ class ExtractTest(unittest.TestCase):
 
 
     def test_main_plan_oversized_fails_closed(self) -> None:
+        # Кап плана = писательский MAX_ARTIFACT_BYTES merge_train (16 MiB),
+        # а не канала (4 MiB): план на ~800 decisions уже превышает 4 MiB
+        # (live-кейс 31.12) -- oversized только за пределами 16 MiB.
         with tempfile.TemporaryDirectory() as tmp:
             plan_path = Path(tmp) / "plan.json"
             plan_path.write_text(
                 json.dumps(plan_with(proposal_dict()))
-                + " " * cg.MAX_CHANNEL_FILE_BYTES,
+                + " " * (mt.MAX_ARTIFACT_BYTES + 1),
                 encoding="utf-8",
             )
             err = io.StringIO()
@@ -307,6 +311,25 @@ class ExtractTest(unittest.TestCase):
             self.assertEqual(code, 2)
             self.assertIn("plan не читается", err.getvalue())
             self.assertIn("too large", err.getvalue())
+
+    def test_main_plan_between_channel_and_artifact_caps_is_read(self) -> None:
+        # План > 4 MiB (канал-кап), но < 16 MiB (артефакт-кап): читается.
+        with tempfile.TemporaryDirectory() as tmp:
+            plan_path = Path(tmp) / "plan.json"
+            out_path = Path(tmp) / "out.json"
+            plan_path.write_text(
+                json.dumps(plan_with(proposal_dict()))
+                + " " * (cg.MAX_CHANNEL_FILE_BYTES + 1024),
+                encoding="utf-8",
+            )
+            code = ac.main(
+                ["extract", "--plan", str(plan_path), "--out", str(out_path)]
+            )
+            self.assertEqual(code, 0)
+            self.assertEqual(
+                json.loads(out_path.read_text(encoding="utf-8"))[0]["channel_id"],
+                "fah-shell-5",
+            )
 
     def test_main_plan_symlink_is_followed_as_operator_input(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

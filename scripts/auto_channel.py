@@ -57,7 +57,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import channel_gen as cg  # noqa: E402
 import manual_dev_merge as mdm  # noqa: E402
 from gh import GitHub, GitHubError  # noqa: E402
-from merge_train import review_fix_ledger_state  # noqa: E402
+from merge_train import MAX_ARTIFACT_BYTES, review_fix_ledger_state  # noqa: E402
 
 SELF_REPO = cg.SELF_REPO
 POLICY_FILES = ("manual-dev-channels.yml", "tests/test_manual_dev_merge.py")
@@ -1571,10 +1571,13 @@ def main(
             return 2
         try:
             # --plan -- строго оператор-локальный доверенный вход (не из
-            # checkout/registry/PR): symlink-follow допустим, но размер
-            # ограничен тем же лимитом, что и файлы канала (fail-closed).
+            # checkout/registry/PR): symlink-follow допустим, размер --
+            # кап писательского артефакта merge_train (MAX_ARTIFACT_BYTES,
+            # 16 MiB), а не канала (4 MiB): план с ~800 decisions уже
+            # превышает 4 MiB, и чтение падало fail-closed на живом пути
+            # (live-кейс 31.12, auto-channel run 53020154904).
             plan_text = cg._read_bounded_text(
-                Path(args.plan), follow_symlinks=True
+                Path(args.plan), max_bytes=MAX_ARTIFACT_BYTES, follow_symlinks=True
             )
             plan = json.loads(plan_text)
             proposals = extract_proposals(plan)
