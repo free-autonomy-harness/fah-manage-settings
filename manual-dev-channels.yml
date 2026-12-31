@@ -22654,3 +22654,22 @@ channels:
     allowed_paths:
       - manual-dev-channels.yml
       - tests/test_manual_dev_merge.py
+
+  core-507:
+    # Verified head 95f3dab830749d3e1e6527cfd228ff6bd876dac2; native test=success
+    # mergeable_state=blocked; added 2026-12-31 for free-autonomy-harness/fah-core#507
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-core
+    base_ref: main
+    head_ref: fix/core-manifest-nofollow
+    pr: 507
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - scripts/bench_manifest.py
+      - scripts/check_config.py
+      - scripts/module_manifest.py
+      - tests/test_readbytes_cap.py
+      - tests/test_unbounded_reads.py
