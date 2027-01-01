@@ -23638,3 +23638,18 @@ channels:
       - scripts/dispatch.py
       - tests/test_unconfirmed_review.py
       - tests/test_unconfirmed_review_trigger.py
+
+  fah-manage-settings-786:
+    # Self-channel for #786 auto/channel/fah-core-528-530d0bf384b7; generated_at 2027-01-01
+    # head/native/mergeable are validated live by the trusted merger; snapshot is not authoritative
+    enabled: true
+    repository: free-autonomy-harness/fah-manage-settings
+    base_ref: main
+    head_ref: auto/channel/fah-core-528-530d0bf384b7
+    pr: 786
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - manual-dev-channels.yml
+      - tests/test_manual_dev_merge.py
