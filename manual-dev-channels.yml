@@ -23342,3 +23342,37 @@ channels:
     allowed_paths:
       - manual-dev-channels.yml
       - tests/test_manual_dev_merge.py
+
+  core-525:
+    # Verified head 8feafff86459c2642c7115d642f2445b8b298058; native test=success
+    # mergeable_state=blocked; added 2027-01-01 for free-autonomy-harness/fah-core#525
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-core
+    base_ref: main
+    head_ref: fix/wake-train-on-ci-and-producer
+    pr: 525
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - .github/workflows/ci.yml
+      - .github/workflows/verify-pr.yml
+      - scripts/wake_train.py
+      - tests/test_verify_pr.py
+      - tests/test_wake_train.py
+
+  fah-manage-settings-778:
+    # Self-channel for #778 auto/channel/fah-core-525-8feafff86459; generated_at 2027-01-01
+    # head/native/mergeable are validated live by the trusted merger; snapshot is not authoritative
+    enabled: true
+    repository: free-autonomy-harness/fah-manage-settings
+    base_ref: main
+    head_ref: auto/channel/fah-core-525-8feafff86459
+    pr: 778
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - manual-dev-channels.yml
+      - tests/test_manual_dev_merge.py
