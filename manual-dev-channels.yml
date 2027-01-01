@@ -23258,3 +23258,18 @@ channels:
       - scripts/test_user_requests.py
       - tests/test_test_user_browser.py
       - tests/test_test_user_daily_wiring.py
+
+  fah-manage-settings-774:
+    # Self-channel for #774 auto/channel/fah-work-221-870db01c1095; generated_at 2027-01-01
+    # head/native/mergeable are validated live by the trusted merger; snapshot is not authoritative
+    enabled: true
+    repository: free-autonomy-harness/fah-manage-settings
+    base_ref: main
+    head_ref: auto/channel/fah-work-221-870db01c1095
+    pr: 774
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - manual-dev-channels.yml
+      - tests/test_manual_dev_merge.py
