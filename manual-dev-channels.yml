@@ -23949,3 +23949,19 @@ channels:
     allowed_paths:
       - manual-dev-channels.yml
       - tests/test_manual_dev_merge.py
+
+  fah-docs-80:
+    # Verified head ae13954c1a9fbf9d1e5c6a048b71ac0b9579e924; native docs=success
+    # mergeable_state=clean; added 2027-01-01 for free-autonomy-harness/fah-docs#80
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-docs
+    base_ref: main
+    head_ref: fix/docs-workflows-audit
+    pr: 80
+    native_checks: [docs]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - .github/workflows/test.yml
+      - tests/test_workflows.py
