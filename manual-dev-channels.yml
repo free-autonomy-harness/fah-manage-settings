@@ -23507,3 +23507,18 @@ channels:
       - tests/test_unconfirmed_review.py
       - tests/test_unconfirmed_triage.py
       - tests/test_unconfirmed_wiring.py
+
+  fah-manage-settings-771:
+    # Self-channel for #771 auto/channel/fah-core-521-23201276b5ca; generated_at 2027-01-01
+    # head/native/mergeable are validated live by the trusted merger; snapshot is not authoritative
+    enabled: true
+    repository: free-autonomy-harness/fah-manage-settings
+    base_ref: main
+    head_ref: auto/channel/fah-core-521-23201276b5ca
+    pr: 771
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - manual-dev-channels.yml
+      - tests/test_manual_dev_merge.py
