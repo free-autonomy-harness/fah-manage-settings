@@ -7379,6 +7379,8 @@ class PolicyPrBootstrapTest(MergeTrainTestCase):
                 "number": POLICY_PR_NUMBER,
                 "state": "open",
                 "merged": False,
+                "mergeable": True,
+                "mergeable_state": "clean",
                 "head": {"ref": POLICY_PR_BRANCH, "sha": HEAD_SHA},
             },
         )
@@ -7722,6 +7724,8 @@ class PolicyPrBootstrapTest(MergeTrainTestCase):
                 "number": 301,
                 "state": "open",
                 "merged": False,
+                "mergeable": True,
+                "mergeable_state": "clean",
                 "head": {"ref": fresh_branch, "sha": fresh_sha},
             },
         )
@@ -7797,6 +7801,8 @@ class PolicyPrBootstrapTest(MergeTrainTestCase):
                 "number": 301,
                 "state": "open",
                 "merged": False,
+                "mergeable": True,
+                "mergeable_state": "clean",
                 "head": {"ref": fresh_branch, "sha": fresh_sha},
             },
         )
@@ -7806,6 +7812,147 @@ class PolicyPrBootstrapTest(MergeTrainTestCase):
         skipped = plan["bootstrap"]["skipped"]
         self.assertEqual([item["pr"] for item in skipped], [POLICY_PR_NUMBER])
         self.assertIn("unconfirmed", skipped[0]["reason"])
+        self.assertEqual(plan["bootstrap"]["selected"]["pr"], 301)
+        self.assertTrue(plan["bootstrap"]["dispatched"]["dispatched"])
+        self.assertEqual(len(self.app.posts), 1)
+
+
+    def set_policy_pr_mergeability(
+        self, state: str | None, *, mergeable: bool | None = True
+    ) -> None:
+        payload = {
+            "number": POLICY_PR_NUMBER,
+            "state": "open",
+            "merged": False,
+            "head": {"ref": POLICY_PR_BRANCH, "sha": HEAD_SHA},
+        }
+        if state is not None:
+            payload["mergeable_state"] = state
+        if mergeable is not None:
+            payload["mergeable"] = mergeable
+        self.reader.on_get(
+            f"/repos/{MANAGE_REPO}/pulls/{POLICY_PR_NUMBER}", payload
+        )
+
+    def test_dirty_policy_pr_defers_without_dispatch(self) -> None:
+        # Транзиентный dirty после force-push rebuild ветки: merger упал бы
+        # мгновенно в «PR не mergeable» -> unconfirmed issue.  Bootstrap
+        # откладывает dispatch на следующий тик с явной причиной.
+        manifest = self.setup_bootstrap()
+        self.set_policy_pr_mergeability("dirty", mergeable=False)
+        code, stdout, stderr = self.run_bootstrap(manifest)
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual(self.app.posts, [])
+        plan = json.loads(stdout)
+        self.assertIsNone(plan["bootstrap"]["selected"])
+        self.assertIsNone(plan["bootstrap"]["dispatched"])
+        skipped = plan["bootstrap"]["skipped"]
+        self.assertEqual([item["pr"] for item in skipped], [POLICY_PR_NUMBER])
+        self.assertIn("mergeable_state=dirty", skipped[0]["reason"])
+        self.assertIn("отложен", skipped[0]["reason"])
+
+    def test_unknown_or_missing_policy_pr_defers_without_dispatch(self) -> None:
+        for state, mergeable in (
+            ("unknown", True),
+            ("unknown", None),
+            ("", True),
+            (None, None),
+        ):
+            with self.subTest(state=state, mergeable=mergeable):
+                manifest = self.setup_bootstrap()
+                self.set_policy_pr_mergeability(state, mergeable=mergeable)
+                code, stdout, stderr = self.run_bootstrap(manifest)
+                self.assertEqual(code, 0, stderr)
+                self.assertEqual(self.app.posts, [])
+                plan = json.loads(stdout)
+                self.assertIsNone(plan["bootstrap"]["selected"])
+                plan_skipped = plan["bootstrap"]["skipped"]
+                self.assertEqual(
+                    [item["pr"] for item in plan_skipped], [POLICY_PR_NUMBER]
+                )
+                self.assertIn("mergeable_state=", plan_skipped[0]["reason"])
+                self.assertIn("отложен", plan_skipped[0]["reason"])
+
+    def test_blocked_policy_pr_behaviour_unchanged(self) -> None:
+        manifest = self.setup_bootstrap()
+        self.set_policy_pr_mergeability("blocked")
+        code, stdout, stderr = self.run_bootstrap(manifest)
+        self.assertEqual(code, 0, stderr)
+        plan = json.loads(stdout)
+        self.assertEqual(plan["bootstrap"]["selected"]["pr"], POLICY_PR_NUMBER)
+        self.assertEqual(len(self.app.posts), 1)
+
+    def test_dirty_first_policy_pr_defers_not_blocks_clean_second(self) -> None:
+        fresh_sha = OTHER_SHA
+        fresh_branch = "auto/channel/fah-shell-78-def456"
+        fresh_title = (
+            "[auto-channel] fah-shell-78: policy для "
+            "free-autonomy-harness/fah-shell#78"
+        )
+        dirty_pull = self.policy_pull(mergeable_state="dirty", mergeable=False)
+        fresh_pull = self.policy_pull(
+            number=301,
+            title=fresh_title,
+            mergeable_state="clean",
+            mergeable=True,
+            head={
+                "ref": fresh_branch,
+                "sha": fresh_sha,
+                "repo": {"full_name": MANAGE_REPO},
+            },
+        )
+        fresh_self = self.self_policy(
+            channel_id="fah-manage-settings-301", pr=301, head_ref=fresh_branch
+        )
+        ordinary = channel("ordinary", pr=2, head_ref="manual/ordinary")
+        self.setup_channel(ordinary, draft=True)
+        manifest = self.write_manifest(ordinary)
+        self.reader.on_get(
+            f"/repos/{MANAGE_REPO}/pulls?state=open&per_page=100&page=1",
+            [dirty_pull, fresh_pull],
+        )
+        self.reader.on_get(
+            f"/repos/{MANAGE_REPO}/contents/manual-dev-channels.yml"
+            f"?ref={HEAD_SHA}",
+            contents_payload(policy_document(self.self_policy())),
+        )
+        self.reader.on_get(
+            f"/repos/{MANAGE_REPO}/contents/manual-dev-channels.yml"
+            f"?ref={fresh_sha}",
+            contents_payload(policy_document(fresh_self)),
+        )
+        self.reader.on_get(
+            f"/repos/{MANAGE_REPO}/contents/manual-dev-channels.yml?ref=main",
+            contents_payload(policy_document()),
+        )
+        self.reader.on_get(
+            f"/repos/{MANAGE_REPO}/pulls/{POLICY_PR_NUMBER}",
+            {
+                "number": POLICY_PR_NUMBER,
+                "state": "open",
+                "merged": False,
+                "mergeable": False,
+                "mergeable_state": "dirty",
+                "head": {"ref": POLICY_PR_BRANCH, "sha": HEAD_SHA},
+            },
+        )
+        self.reader.on_get(
+            f"/repos/{MANAGE_REPO}/pulls/301",
+            {
+                "number": 301,
+                "state": "open",
+                "merged": False,
+                "mergeable": True,
+                "mergeable_state": "clean",
+                "head": {"ref": fresh_branch, "sha": fresh_sha},
+            },
+        )
+        code, stdout, stderr = self.run_bootstrap(manifest)
+        self.assertEqual(code, 0, stderr)
+        plan = json.loads(stdout)
+        skipped = plan["bootstrap"]["skipped"]
+        self.assertEqual([item["pr"] for item in skipped], [POLICY_PR_NUMBER])
+        self.assertIn("mergeable_state=dirty", skipped[0]["reason"])
         self.assertEqual(plan["bootstrap"]["selected"]["pr"], 301)
         self.assertTrue(plan["bootstrap"]["dispatched"]["dispatched"])
         self.assertEqual(len(self.app.posts), 1)
