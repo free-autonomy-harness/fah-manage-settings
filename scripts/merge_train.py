@@ -1063,12 +1063,21 @@ def _policy_document_divergence(
     gh_read: Any,
     main_document: Mapping[str, Any],
     branch_document: Mapping[str, Any],
+    *,
+    policy_ref: str,
+    policy_ref_sha: str,
 ) -> list[str]:
     """Расхождения policy-ветки с main, которые merger отклонит (TOCTOU).
 
     Merger читает policy self-канала с exact SHA ветки и требует, чтобы
-    КАЖДАЯ main-запись существовала в ветке без изменений: пропавший канал
-    или другое значение поля -- отказ «расходится с main». Единственное
+    КАЖДАЯ main-запись, существовавшая на merge-base ветки и main, была в
+    ветке без изменений: пропавший канал или другое значение поля -- отказ
+    «расходится с main». Канал, добавленный в main уже ПОСЛЕ ответвления
+    ветки (отсутствует на merge-base), ветка не трогала -- merger его
+    пропускает (audit #639 p.5); train зеркалит это через тот же
+    ``mdm.policy_ref_merge_base``/``mdm._load_policy_blob_at_sha``. Merge-base
+    и policy на нём читаются лениво и только если в ветке чего-то не хватает;
+    любая ошибка чтения/сравнения -- fail-closed расхождение. Единственное
     исключение merger'а -- ``enabled: true→false`` для канала с мёртвым live
     PR; train повторяет и эту проверку через тот же ``_dead_pr_problem``
     (кэш на канал за вызов), иначе диспатчил бы заведомо красный run.
@@ -1087,9 +1096,56 @@ def _policy_document_divergence(
     """
     problems: list[str] = []
     dead_pr_cache: dict[tuple[str, int], str | None] = {}
+    merge_base_policies: dict[str, mdm.ChannelPolicy] | None = None
+    merge_base_error: str | None = None
+    merge_base_resolved = False
+
+    def resolve_merge_base() -> None:
+        nonlocal merge_base_policies, merge_base_error, merge_base_resolved
+        if merge_base_resolved:
+            return
+        merge_base_resolved = True
+        try:
+            raw_ref = str(policy_ref or "").strip()
+            if not raw_ref:
+                raise mdm.ManualDevMergeError("policy_ref пуст")
+            ref = mdm.normalize_policy_ref(raw_ref)
+            sha = str(policy_ref_sha or "").strip()
+            if not mdm.SHA_RE.fullmatch(sha):
+                raise mdm.ManualDevMergeError(
+                    f"policy_ref {ref!r}: нет exact head SHA "
+                    f"(got {sha or 'missing'!r})"
+                )
+            base_sha = mdm.policy_ref_merge_base(
+                gh_read, ref, sha, repository=MANAGE_REPO
+            )
+            merge_base_policies = mdm._load_policy_blob_at_sha(
+                gh_read,
+                base_sha,
+                repository=MANAGE_REPO,
+                label=f"policy_ref {ref!r}@{sha} merge-base {base_sha}",
+                source=f"{MANAGE_REPO}@{DEFAULT_BRANCH}@{base_sha}",
+            )
+        except Exception as exc:  # noqa: BLE001 — fail-closed, без исключений наружу
+            merge_base_error = f"{type(exc).__name__}: {exc}"
+
     for channel_id, main_entry in main_document.items():
         branch_entry = branch_document.get(channel_id)
         if branch_entry is None:
+            resolve_merge_base()
+            if merge_base_error is not None:
+                problems.append(
+                    f"{channel_id}: отсутствует в policy ветки; merge-base "
+                    f"не проверен (fail-closed): {merge_base_error}"
+                )
+                continue
+            if (
+                merge_base_policies is not None
+                and str(channel_id) not in merge_base_policies
+            ):
+                # Канал добавлен в main после ответвления ветки: ветка его не
+                # трогала, merger пропустит его так же (audit #639 p.5).
+                continue
             problems.append(f"{channel_id}: отсутствует в policy ветки")
             continue
         try:
@@ -1136,8 +1192,10 @@ def self_channel_policy_drift(
     pr/native/paths) и номер открытого PR на exact head SHA до мутаций.
 
     Дополнительно сверяется ВЕСЬ документ: merger отклонит policy_ref, если
-    любой main-канал отсутствует в ветке или отличается от main-записи.
-    Ветка -- снимок main на момент создания PR, поэтому старый снимок
+    любой main-канал, существовавший на merge-base ветки, отсутствует в
+    ветке или отличается от main-записи (канал, добавленный в main после
+    ответвления, merger пропускает -- см. ``_policy_document_divergence``).
+    Ветка -- снимок main на момент создания PR, поэтому устаревший снимок
     гарантирует красный run; dispatch в таком состоянии не делается.
     """
     try:
@@ -1185,7 +1243,11 @@ def self_channel_policy_drift(
                 "от main-записи -- dispatch отменён: " + "; ".join(problems)
             )
     divergence = _policy_document_divergence(
-        gh_read, main_document, branch_document
+        gh_read,
+        main_document,
+        branch_document,
+        policy_ref=policy.head_ref,
+        policy_ref_sha=head_sha,
     )
     if divergence:
         shown = "; ".join(divergence[:10])
@@ -5432,14 +5494,20 @@ def plan_policy_pr_bootstrap(
                 }
             )
             continue
+        head = pull.get("head") if isinstance(pull.get("head"), dict) else {}
         divergence = _policy_document_divergence(
-            gh_read, main_document, branch_document
+            gh_read,
+            main_document,
+            branch_document,
+            policy_ref=str(head.get("ref") or ""),
+            policy_ref_sha=str(head.get("sha") or ""),
         )
         if divergence:
             # Ветка -- снимок main на момент создания PR. Merger сверяет
-            # документ целиком и отклонит устаревший снимок, поэтому dispatch
-            # только сжёг бы run: lifecycle обновит ветку, новый head начнёт
-            # заново. Не первый в очереди PR не должен занимать слот.
+            # документ с main (с оглядкой на merge-base) и отклонит
+            # устаревший снимок, поэтому dispatch только сжёг бы run:
+            # lifecycle обновит ветку, новый head начнёт заново. Не первый в
+            # очереди PR не должен занимать слот.
             shown = "; ".join(divergence[:8])
             if len(divergence) > 8:
                 shown += f"; ... ещё {len(divergence) - 8}"
@@ -5453,7 +5521,6 @@ def plan_policy_pr_bootstrap(
                 }
             )
             continue
-        head = pull.get("head") if isinstance(pull.get("head"), dict) else {}
         candidate = PolicyPrCandidate(
             pr=number,
             head_ref=str(head.get("ref") or ""),

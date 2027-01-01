@@ -969,9 +969,108 @@ class DispatchTest(MergeTrainTestCase):
         )
 
     def test_self_channel_stale_document_cancels_post(self) -> None:
-        # Своя запись в ветке идентична main, но ветка -- старый снимок:
-        # другого main-канала в ней нет. Merger сверяет документ целиком и
-        # отклонит policy_ref, поэтому train не диспатчит заведомо красный run.
+        # Своя запись в ветке идентична main, но канал main-only был уже на
+        # merge-base ветки и ветка его удалила. Merger отклонит policy_ref,
+        # поэтому train не диспатчит заведомо красный run.
+        policy = channel(
+            "manage-self",
+            repository=MANAGE_REPO,
+            pr=7,
+            head_ref="feat/policy-wave",
+            allowed_paths=("manual-dev-channels.yml",),
+        )
+        self.setup_channel(policy, file_names=["manual-dev-channels.yml"])
+        newer = channel("main-only", pr=11, head_ref="manual/main-only")
+
+        def contents(path: str) -> dict:
+            if f"ref={HEAD_SHA}" in path:
+                return contents_payload(policy_document(policy))
+            if f"ref={BASE_SHA}" in path:
+                return contents_payload(policy_document(policy, newer))
+            self.assertIn("ref=main", path)
+            return contents_payload(policy_document(policy, newer))
+
+        self.reader.on_get(
+            f"/repos/{MANAGE_REPO}/contents/manual-dev-channels.yml", contents
+        )
+        self.reader.on_get(
+            f"/repos/{MANAGE_REPO}/compare/main...{HEAD_SHA}",
+            {"merge_base_commit": {"sha": BASE_SHA}},
+        )
+        manifest = self.write_manifest(policy)
+        code, stdout, _ = self.run_cli(self.base_argv(manifest) + ["--apply"])
+        self.assertEqual(code, 0)
+        self.assertEqual(self.app.posts, [])
+        plan = json.loads(stdout)
+        self.assertIn("устаревший снимок main", plan["reason"])
+        self.assertIn("main-only", plan["reason"])
+        self.assertIn("отсутствует в policy ветки", plan["reason"])
+
+    def test_self_channel_older_base_missing_new_main_channel_dispatches(
+        self,
+    ) -> None:
+        # main-only добавлен в main ПОСЛЕ ответвления ветки (на merge-base его
+        # нет): ветка его не трогала, merger пропустит -- train диспатчит.
+        policy = channel(
+            "manage-self",
+            repository=MANAGE_REPO,
+            pr=7,
+            head_ref="feat/policy-wave",
+            allowed_paths=("manual-dev-channels.yml",),
+        )
+        self.setup_channel(policy, file_names=["manual-dev-channels.yml"])
+        newer = channel("main-only", pr=11, head_ref="manual/main-only")
+
+        def contents(path: str) -> dict:
+            if f"ref={HEAD_SHA}" in path:
+                return contents_payload(policy_document(policy))
+            if f"ref={BASE_SHA}" in path:
+                return contents_payload(policy_document(policy))
+            self.assertIn("ref=main", path)
+            return contents_payload(policy_document(policy, newer))
+
+        self.reader.on_get(
+            f"/repos/{MANAGE_REPO}/contents/manual-dev-channels.yml", contents
+        )
+        self.reader.on_get(
+            f"/repos/{MANAGE_REPO}/compare/main...{HEAD_SHA}",
+            {"merge_base_commit": {"sha": BASE_SHA}},
+        )
+        manifest = self.write_manifest(policy)
+        code, _stdout, stderr = self.run_cli(
+            self.base_argv(manifest) + ["--apply"]
+        )
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual(len(self.app.posts), 1)
+        self.assertEqual(self.app.posts[0][1]["inputs"]["policy_ref"], policy.head_ref)
+
+    def test_self_channel_equal_documents_make_no_compare_calls(self) -> None:
+        policy = channel(
+            "manage-self",
+            repository=MANAGE_REPO,
+            pr=7,
+            head_ref="feat/policy-wave",
+            allowed_paths=("manual-dev-channels.yml",),
+        )
+        self.setup_channel(policy, file_names=["manual-dev-channels.yml"])
+        self.reader.on_get(
+            f"/repos/{MANAGE_REPO}/contents/manual-dev-channels.yml",
+            contents_payload(policy_document(policy)),
+        )
+        manifest = self.write_manifest(policy)
+        code, _stdout, stderr = self.run_cli(
+            self.base_argv(manifest) + ["--apply"]
+        )
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual(len(self.app.posts), 1)
+        self.assertFalse(
+            [path for path in self.reader.gets if "/compare/" in path]
+        )
+
+    def test_self_channel_compare_garbage_cancels_fail_closed(self) -> None:
+        # Compare API вернул мусор без merge_base_commit: merge-base не
+        # проверить -> missing-канал = расхождение (fail-closed), без
+        # исключения наружу и без dispatch.
         policy = channel(
             "manage-self",
             repository=MANAGE_REPO,
@@ -991,14 +1090,94 @@ class DispatchTest(MergeTrainTestCase):
         self.reader.on_get(
             f"/repos/{MANAGE_REPO}/contents/manual-dev-channels.yml", contents
         )
+        self.reader.on_get(
+            f"/repos/{MANAGE_REPO}/compare/main...{HEAD_SHA}",
+            {"unexpected": True},
+        )
         manifest = self.write_manifest(policy)
-        code, stdout, _ = self.run_cli(self.base_argv(manifest) + ["--apply"])
-        self.assertEqual(code, 0)
+        code, stdout, stderr = self.run_cli(
+            self.base_argv(manifest) + ["--apply"]
+        )
+        self.assertEqual(code, 0, stderr)
         self.assertEqual(self.app.posts, [])
         plan = json.loads(stdout)
         self.assertIn("устаревший снимок main", plan["reason"])
         self.assertIn("main-only", plan["reason"])
-        self.assertIn("отсутствует в policy ветки", plan["reason"])
+        self.assertIn("merge-base", plan["reason"])
+
+    def test_self_channel_compare_error_cancels_fail_closed(self) -> None:
+        policy = channel(
+            "manage-self",
+            repository=MANAGE_REPO,
+            pr=7,
+            head_ref="feat/policy-wave",
+            allowed_paths=("manual-dev-channels.yml",),
+        )
+        self.setup_channel(policy, file_names=["manual-dev-channels.yml"])
+        newer = channel("main-only", pr=11, head_ref="manual/main-only")
+
+        def contents(path: str) -> dict:
+            if f"ref={HEAD_SHA}" in path:
+                return contents_payload(policy_document(policy))
+            self.assertIn("ref=main", path)
+            return contents_payload(policy_document(policy, newer))
+
+        def compare_error(_path: str):
+            raise GitHubError(404, "Not Found", "compare")
+
+        self.reader.on_get(
+            f"/repos/{MANAGE_REPO}/contents/manual-dev-channels.yml", contents
+        )
+        self.reader.on_get(
+            f"/repos/{MANAGE_REPO}/compare/main...{HEAD_SHA}", compare_error
+        )
+        manifest = self.write_manifest(policy)
+        code, stdout, stderr = self.run_cli(
+            self.base_argv(manifest) + ["--apply"]
+        )
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual(self.app.posts, [])
+        plan = json.loads(stdout)
+        self.assertIn("устаревший снимок main", plan["reason"])
+        self.assertIn("main-only", plan["reason"])
+        self.assertIn("merge-base", plan["reason"])
+
+    def test_self_channel_changed_main_field_still_diverges(self) -> None:
+        # Канал есть в обоих документах, но поле изменено -> расхождение
+        # независимо от merge-base (compare не вызывается).
+        policy = channel(
+            "manage-self",
+            repository=MANAGE_REPO,
+            pr=7,
+            head_ref="feat/policy-wave",
+            allowed_paths=("manual-dev-channels.yml",),
+        )
+        self.setup_channel(policy, file_names=["manual-dev-channels.yml"])
+        other = channel("other", pr=11, head_ref="manual/other")
+        changed = channel("other", pr=11, head_ref="manual/renamed")
+
+        def contents(path: str) -> dict:
+            if f"ref={HEAD_SHA}" in path:
+                return contents_payload(policy_document(policy, other))
+            self.assertIn("ref=main", path)
+            return contents_payload(policy_document(policy, changed))
+
+        self.reader.on_get(
+            f"/repos/{MANAGE_REPO}/contents/manual-dev-channels.yml", contents
+        )
+        manifest = self.write_manifest(policy)
+        code, stdout, stderr = self.run_cli(
+            self.base_argv(manifest) + ["--apply"]
+        )
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual(self.app.posts, [])
+        plan = json.loads(stdout)
+        self.assertIn("устаревший снимок main", plan["reason"])
+        self.assertIn("other", plan["reason"])
+        self.assertIn("head_ref", plan["reason"])
+        self.assertFalse(
+            [path for path in self.reader.gets if "/compare/" in path]
+        )
 
     def test_self_channel_disable_transition_checks_live_pr(self) -> None:
         # enabled: true→false merger прощает только мёртвому live PR. Train
@@ -7155,6 +7334,8 @@ class PolicyPrBootstrapTest(MergeTrainTestCase):
         pull: dict | None = None,
         branch_policies: tuple[mdm.ChannelPolicy, ...] | None = None,
         main_policies: tuple[mdm.ChannelPolicy, ...] = (),
+        merge_base_sha: str | None = None,
+        merge_base_policies: tuple[mdm.ChannelPolicy, ...] | None = None,
         runs: list[dict] | None = None,
     ) -> str:
         # Обычный канал в manifest: draft, чтобы ничего не диспатчилось само.
@@ -7177,6 +7358,21 @@ class PolicyPrBootstrapTest(MergeTrainTestCase):
             f"/repos/{MANAGE_REPO}/contents/manual-dev-channels.yml?ref=main",
             contents_payload(policy_document(*main_policies)),
         )
+        if merge_base_sha is not None:
+            self.reader.on_get(
+                f"/repos/{MANAGE_REPO}/compare/main...{HEAD_SHA}",
+                {"merge_base_commit": {"sha": merge_base_sha}},
+            )
+            base_policies = (
+                main_policies
+                if merge_base_policies is None
+                else merge_base_policies
+            )
+            self.reader.on_get(
+                f"/repos/{MANAGE_REPO}/contents/manual-dev-channels.yml"
+                f"?ref={merge_base_sha}",
+                contents_payload(policy_document(*base_policies)),
+            )
         self.reader.on_get(
             f"/repos/{MANAGE_REPO}/pulls/{POLICY_PR_NUMBER}",
             {
@@ -7364,10 +7560,78 @@ class PolicyPrBootstrapTest(MergeTrainTestCase):
         self.assertIn("policy main", json.dumps(plan["bootstrap"]))
 
     def test_stale_branch_snapshot_is_skipped(self) -> None:
-        # Ветка -- снимок main на момент создания policy-PR: main успел
-        # получить канал, которого в ветке нет. Merger сверяет документ
-        # целиком и отклонит такой policy_ref, поэтому dispatch не делается:
-        # lifecycle обновит ветку, новый head начнёт заново.
+        # Ветка удалила канал, существовавший на merge-base (main-only был в
+        # main уже на ветвлении): merger отклонит такой policy_ref, поэтому
+        # dispatch не делается -- lifecycle обновит ветку, новый head начнёт
+        # заново.
+        newer = channel("main-only", pr=11, head_ref="manual/main-only")
+        manifest = self.setup_bootstrap(
+            main_policies=(newer,),
+            merge_base_sha=BASE_SHA,
+            merge_base_policies=(newer,),
+        )
+        code, stdout, stderr = self.run_bootstrap(manifest)
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual(self.app.posts, [])
+        plan = json.loads(stdout)
+        self.assertIsNone(plan["bootstrap"]["selected"])
+        skipped = plan["bootstrap"]["skipped"]
+        self.assertEqual([item["pr"] for item in skipped], [POLICY_PR_NUMBER])
+        self.assertIn("main-only", skipped[0]["reason"])
+        self.assertIn("отсутствует", skipped[0]["reason"])
+        self.assertIn("расходится с main", skipped[0]["reason"])
+        compare_gets = [
+            path for path in self.reader.gets if "/compare/" in path
+        ]
+        self.assertEqual(
+            compare_gets, [f"/repos/{MANAGE_REPO}/compare/main...{HEAD_SHA}"]
+        )
+
+    def test_older_base_missing_new_main_channel_dispatches(self) -> None:
+        # Канал добавлен в main уже ПОСЛЕ ответвления ветки (на merge-base
+        # его нет): ветка его не трогала, merger пропустит его так же, как
+        # train -- dispatch разрешён.
+        newer = channel("main-only", pr=11, head_ref="manual/main-only")
+        manifest = self.setup_bootstrap(
+            main_policies=(newer,),
+            merge_base_sha=BASE_SHA,
+            merge_base_policies=(self.self_policy(),),
+        )
+        code, stdout, stderr = self.run_bootstrap(manifest)
+        self.assertEqual(code, 0, stderr)
+        plan = json.loads(stdout)
+        self.assertEqual(plan["bootstrap"]["skipped"], [])
+        self.assertEqual(plan["bootstrap"]["selected"]["pr"], POLICY_PR_NUMBER)
+        self.assertTrue(plan["bootstrap"]["dispatched"]["dispatched"])
+        self.assertEqual(len(self.app.posts), 1)
+        # merge-base перечитан и на pre-dispatch recheck (TOCTOU): оба
+        # вызова -- один и тот же exact-SHA compare.
+        compare_gets = [
+            path for path in self.reader.gets if "/compare/" in path
+        ]
+        self.assertTrue(compare_gets)
+        self.assertEqual(
+            set(compare_gets),
+            {f"/repos/{MANAGE_REPO}/compare/main...{HEAD_SHA}"},
+        )
+
+    def test_consistent_branch_makes_no_compare_calls(self) -> None:
+        ordinary = channel("main-channel", pr=12, head_ref="manual/main-channel")
+        manifest = self.setup_bootstrap(
+            branch_policies=(self.self_policy(), ordinary),
+            main_policies=(ordinary,),
+        )
+        code, _stdout, stderr = self.run_bootstrap(manifest)
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual(len(self.app.posts), 1)
+        self.assertFalse(
+            [path for path in self.reader.gets if "/compare/" in path]
+        )
+
+    def test_compare_error_skips_fail_closed(self) -> None:
+        # Compare API недоступен -> merge-base не проверить: missing-канал
+        # считается расхождением (fail-closed), dispatch не делается и
+        # исключение наружу не выходит.
         newer = channel("main-only", pr=11, head_ref="manual/main-only")
         manifest = self.setup_bootstrap(main_policies=(newer,))
         code, stdout, stderr = self.run_bootstrap(manifest)
@@ -7378,7 +7642,7 @@ class PolicyPrBootstrapTest(MergeTrainTestCase):
         skipped = plan["bootstrap"]["skipped"]
         self.assertEqual([item["pr"] for item in skipped], [POLICY_PR_NUMBER])
         self.assertIn("main-only", skipped[0]["reason"])
-        self.assertIn("отсутствует", skipped[0]["reason"])
+        self.assertIn("merge-base", skipped[0]["reason"])
         self.assertIn("расходится с main", skipped[0]["reason"])
 
     def test_branch_consistent_with_main_dispatches(self) -> None:
@@ -7440,6 +7704,16 @@ class PolicyPrBootstrapTest(MergeTrainTestCase):
         )
         self.reader.on_get(
             f"/repos/{MANAGE_REPO}/contents/manual-dev-channels.yml?ref=main",
+            contents_payload(policy_document(main_only)),
+        )
+        # Stale PR удалил канал, существовавший на merge-base его ветки.
+        self.reader.on_get(
+            f"/repos/{MANAGE_REPO}/compare/main...{HEAD_SHA}",
+            {"merge_base_commit": {"sha": BASE_SHA}},
+        )
+        self.reader.on_get(
+            f"/repos/{MANAGE_REPO}/contents/manual-dev-channels.yml"
+            f"?ref={BASE_SHA}",
             contents_payload(policy_document(main_only)),
         )
         self.reader.on_get(
