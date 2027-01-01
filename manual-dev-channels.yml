@@ -23411,3 +23411,35 @@ channels:
     allowed_paths:
       - manual-dev-channels.yml
       - tests/test_manual_dev_merge.py
+
+  fah-manage-settings-777:
+    # Verified head 088df2f93741226d29d02fef7ddd92f356221580; native test=success
+    # mergeable_state=clean; added 2027-01-01 for free-autonomy-harness/fah-manage-settings#777
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-manage-settings
+    base_ref: main
+    head_ref: fix/train-policy-divergence-main
+    pr: 777
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - scripts/merge_train.py
+      - tests/test_merge_train.py
+
+  fah-manage-settings-780:
+    # Self-channel for #780 auto/channel/fah-manage-settings-777-088df2f93741
+    # generated_at 2027-01-01; head/native/mergeable are validated live by the trusted merger
+    # snapshot is not authoritative
+    enabled: true
+    repository: free-autonomy-harness/fah-manage-settings
+    base_ref: main
+    head_ref: auto/channel/fah-manage-settings-777-088df2f93741
+    pr: 780
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - manual-dev-channels.yml
+      - tests/test_manual_dev_merge.py
