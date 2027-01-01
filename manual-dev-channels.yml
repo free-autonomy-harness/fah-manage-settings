@@ -23202,3 +23202,24 @@ channels:
     allowed_paths:
       - manual-dev-channels.yml
       - tests/test_manual_dev_merge.py
+
+  fah-work-219:
+    # Verified head 9ed26bf85831d23244b68c166b3fc487277ec130; native test=success
+    # mergeable_state=clean; added 2027-01-01 for free-autonomy-harness/fah-work#219
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-work
+    base_ref: main
+    head_ref: fix/testuser-429-retry-transient
+    pr: 219
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - .github/workflows/test-user.yml
+      - scripts/test_user_browser.py
+      - tests/test_actor_gate_workflow.py
+      - tests/test_audit11_work.py
+      - tests/test_test_user_browser.py
+      - tests/test_test_user_browser_retry.py
+      - tests/test_test_user_daily_wiring.py
