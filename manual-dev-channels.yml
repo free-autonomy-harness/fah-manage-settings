@@ -23916,3 +23916,36 @@ channels:
     allowed_paths:
       - manual-dev-channels.yml
       - tests/test_manual_dev_merge.py
+
+  fah-docs-79:
+    # Verified head 88a0f21a1322b93ff533efd1e4ca8014db13a2d3; native docs=success
+    # mergeable_state=clean; added 2027-01-01 for free-autonomy-harness/fah-docs#79
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-docs
+    base_ref: main
+    head_ref: docs/audit13-drift
+    pr: 79
+    native_checks: [docs]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - guides/agent-guide-connection.md
+      - guides/agent-guide-console.md
+      - guides/agent-guide-core.md
+      - runbooks/operator-runbook.md
+
+  fah-manage-settings-794:
+    # Self-channel for #794 auto/channel/fah-docs-79-88a0f21a1322; generated_at 2027-01-01
+    # head/native/mergeable are validated live by the trusted merger; snapshot is not authoritative
+    enabled: true
+    repository: free-autonomy-harness/fah-manage-settings
+    base_ref: main
+    head_ref: auto/channel/fah-docs-79-88a0f21a1322
+    pr: 794
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - manual-dev-channels.yml
+      - tests/test_manual_dev_merge.py
