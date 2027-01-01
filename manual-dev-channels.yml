@@ -23751,3 +23751,38 @@ channels:
     allowed_paths:
       - manual-dev-channels.yml
       - tests/test_manual_dev_merge.py
+
+  fah-work-224:
+    # Verified head 967d740f0ff388531710510ddd8287a352113ab6; native test=success
+    # mergeable_state=clean; added 2027-01-01 for free-autonomy-harness/fah-work#224
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-work
+    base_ref: main
+    head_ref: fix/testuser-image-503-fallback
+    pr: 224
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - fah.config.yml
+      - scripts/test_user.py
+      - tests/test_test_user.py
+      - tests/test_test_user_image_fallback.py
+      - tests/test_test_user_retry.py
+      - tests/test_test_user_review_models.py
+
+  fah-manage-settings-784:
+    # Self-channel for #784 auto/channel/fah-work-224-967d740f0ff3; generated_at 2027-01-01
+    # head/native/mergeable are validated live by the trusted merger; snapshot is not authoritative
+    enabled: true
+    repository: free-autonomy-harness/fah-manage-settings
+    base_ref: main
+    head_ref: auto/channel/fah-work-224-967d740f0ff3
+    pr: 784
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - manual-dev-channels.yml
+      - tests/test_manual_dev_merge.py
