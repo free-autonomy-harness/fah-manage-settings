@@ -24126,3 +24126,18 @@ channels:
       - tests/test_verify_pr.py
       - tests/test_wake_train.py
       - tests/test_workflows_security_audit.py
+
+  fah-manage-settings-804:
+    # Self-channel for #804 auto/channel/fah-core-537-341792f03441; generated_at 2027-01-01
+    # head/native/mergeable are validated live by the trusted merger; snapshot is not authoritative
+    enabled: true
+    repository: free-autonomy-harness/fah-manage-settings
+    base_ref: main
+    head_ref: auto/channel/fah-core-537-341792f03441
+    pr: 804
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - manual-dev-channels.yml
+      - tests/test_manual_dev_merge.py
