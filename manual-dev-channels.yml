@@ -23135,3 +23135,21 @@ channels:
     allowed_paths:
       - manual-dev-channels.yml
       - tests/test_manual_dev_merge.py
+
+  core-520:
+    # Verified head 041b56e4f313df298975b7f857b8ab9e948f7c29; native test=success
+    # mergeable_state=blocked; added 2027-01-01 for free-autonomy-harness/fah-core#520
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-core
+    base_ref: main
+    head_ref: fix/actor-gate-trusted-bots
+    pr: 520
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - .github/workflows/verify-pr.yml
+      - scripts/actor_gate.py
+      - tests/test_actor_gate.py
+      - tests/test_actor_gate_workflow.py
