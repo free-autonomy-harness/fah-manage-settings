@@ -24141,3 +24141,19 @@ channels:
     allowed_paths:
       - manual-dev-channels.yml
       - tests/test_manual_dev_merge.py
+
+  core-535:
+    # Verified head a65407d416ef8ed6104da9241187ff78d38c1dac; native test=success
+    # mergeable_state=blocked; added 2027-01-01 for free-autonomy-harness/fah-core#535
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-core
+    base_ref: main
+    head_ref: test/core-publish-pr-hardening
+    pr: 535
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - publish/pr.py
+      - tests/test_publish_pr_hardening_payloads.py
