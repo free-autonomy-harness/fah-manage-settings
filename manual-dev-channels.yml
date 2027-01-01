@@ -24034,3 +24034,18 @@ channels:
       - tests/test_memory_publish_workflow.py
       - tests/test_memory_workflow.py
       - tests/test_workflows_security_audit.py
+
+  fah-manage-settings-801:
+    # Self-channel for #801 auto/channel/fah-shell-125-d733c81814a3; generated_at 2027-01-01
+    # head/native/mergeable are validated live by the trusted merger; snapshot is not authoritative
+    enabled: true
+    repository: free-autonomy-harness/fah-manage-settings
+    base_ref: main
+    head_ref: auto/channel/fah-shell-125-d733c81814a3
+    pr: 801
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - manual-dev-channels.yml
+      - tests/test_manual_dev_merge.py
