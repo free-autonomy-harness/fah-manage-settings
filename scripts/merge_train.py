@@ -5328,6 +5328,32 @@ def policy_pr_block_reason(
     return ""
 
 
+# mergeable_state policy-PR, при котором bootstrap НЕ диспатчит merger в
+# этом тике: dirty/unknown/missing -- транзиентный ответ GitHub (пересчёт
+# mergeability после force-push/rebuild) или неполный payload.  Выровнено с
+# merger'ом (MERGEABLE_UNKNOWN_RETRIES/MERGEABLE_DIRTY_RETRIES): train не
+# тратит dispatch в окно, когда merger заведомо упадёт в «PR не mergeable».
+# clean/unstable/blocked (и прочие явные состояния) идут прежним путём --
+# все merge-гейты остаются в merger'е.
+POLICY_PR_BOOTSTRAP_TRANSIENT_STATES = frozenset({"dirty", "unknown"})
+
+
+def _policy_pr_mergeability(
+    gh_read: Any, api: "cg.ApiCache", pr: int
+) -> tuple[str, str]:
+    """(mergeable_state, problem) свежего detail-запроса PR для bootstrap.
+
+    ``problem`` непуст, если PR не читается или payload не mapping: bootstrap
+    fail-closed откладывает dispatch до следующего тика.  Пустой state при
+    отсутствии/None ``mergeable`` трактуется как missing (дефер).
+    """
+    try:
+        pull = cg.get_pull(api, MANAGE_REPO, pr)
+    except (GitHubError, cg.ChannelGenError) as exc:
+        return "", str(exc)
+    return str(pull.get("mergeable_state") or "").strip(), ""
+
+
 @dataclass(frozen=True)
 class BootstrapPlan:
     """Read-only план bootstrap'а + выбранный decision (не в JSON плана)."""
@@ -5363,8 +5389,9 @@ def plan_policy_pr_bootstrap(
     }
     if not enabled:
         return BootstrapPlan(plan)
+    api = cg.ApiCache(gh_read)
     try:
-        pulls = cg.list_open_pulls(cg.ApiCache(gh_read), MANAGE_REPO)
+        pulls = cg.list_open_pulls(api, MANAGE_REPO)
     except (GitHubError, cg.ChannelGenError) as exc:
         plan["reason"] = f"открытые PR не читаются: {exc}"
         return BootstrapPlan(plan)
@@ -5464,6 +5491,30 @@ def plan_policy_pr_bootstrap(
         block = policy_pr_block_reason(candidate, history=history, runs=runs)
         if block:
             plan["skipped"].append({"pr": number, "reason": block})
+            continue
+        # Свежая проверка mergeability policy-PR перед dispatch'ем: список
+        # открытых PR (list payload) не несёт mergeable_state, а после
+        # force-push/rebuild ветки (train lifecycle) GitHub асинхронно
+        # пересчитывает mergeability и несколько секунд отдаёт dirty/unknown.
+        # Dispatch в это окно мгновенно падает в merger'е («PR не mergeable»)
+        # и downstream заводит unconfirmed issue.  bounded: detail-запрос
+        # только для PR, уже дошедшего до выбора на dispatch.  Next tick
+        # повторит естественно; clean/unstable/blocked -- как раньше.
+        merge_state, merge_problem = _policy_pr_mergeability(
+            gh_read, api, number
+        )
+        if (
+            merge_problem
+            or not merge_state
+            or merge_state in POLICY_PR_BOOTSTRAP_TRANSIENT_STATES
+        ):
+            reason = (
+                f"mergeable_state={merge_state or 'missing'}: bootstrap "
+                "отложен до пересчёта mergeability (dirty/unknown)"
+                if not merge_problem
+                else f"PR не читается для проверки mergeability: {merge_problem}"
+            )
+            plan["skipped"].append({"pr": number, "reason": reason})
             continue
         decision = Decision(
             channel_id=candidate.channel_id,

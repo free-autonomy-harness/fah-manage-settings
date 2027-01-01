@@ -239,6 +239,13 @@ MAX_FILE_PAGES = 40
 # mergeable_state=unknown -- в «PR не mergeable» без повтора.
 API_RETRY_LIMIT = 1
 MERGEABLE_UNKNOWN_RETRIES = 1
+# mergeable_state=dirty сразу после force-push/rebuild ветки (train lifecycle)
+# -- транзиент: GitHub пересчитывает mergeability асинхронно, и несколько
+# секунд отдаёт dirty, хотя конфликта нет.  Выровнено с
+# MERGEABLE_UNKNOWN_RETRIES по механизму (backoff из RETRY_BACKOFF_ENV,
+# запись в result["mergeable_retries"], терминальный отказ после исчерпания);
+# лимит ограничен, чтобы настоящий конфликт не крутил job.
+MERGEABLE_DIRTY_RETRIES = 2
 RETRY_BACKOFF_ENV = "HARNESS_MERGER_RETRY_BACKOFF_SECONDS"
 DEFAULT_RETRY_BACKOFF_SECONDS = 30.0
 MAX_RETRY_BACKOFF_SECONDS = 300.0
@@ -1645,38 +1652,60 @@ def _get_pr_settled(
     *,
     context: str,
 ) -> dict[str, Any]:
-    """PR с посчитанным mergeability: ровно один повтор на pending.
+    """PR с посчитанным mergeability: ограниченные повторы на pending/dirty.
 
     GitHub отдаёт ``mergeable_state=unknown``/``mergeable=null`` (а иногда
     пустой state при ``mergeable=null``) пока асинхронно считает
     mergeability -- это транзиент, а не «PR не mergeable»: один повтор с
-    backoff, затем явный retryable-отказ.
+    backoff, затем явный отказ.  ``mergeable_state=dirty`` сразу после
+    force-push (rebuild ветки policy-PR) -- тоже транзиент: GitHub ещё не
+    пересчитал mergeability и отдаёт устаревший вердикт; для него отдельный
+    лимит MERGEABLE_DIRTY_RETRIES с тем же backoff-механизмом.  После
+    исчерпания любого лимита -- терминальный ManualDevMergeError как раньше.
     """
     attempt = 0
+    dirty_attempt = 0
     while True:
         pr = get_pr(gh, policy, result=result)
         state = str(pr.get("mergeable_state") or "")
         pending = state == "unknown" or (
             not state and pr.get("mergeable") is None
         )
-        if not pending:
+        dirty = state == "dirty"
+        if not pending and not dirty:
             return pr
-        if attempt >= MERGEABLE_UNKNOWN_RETRIES:
-            raise ManualDevMergeError(
-                "PR не mergeable "
-                f"(mergeable_state={state or 'missing'}, "
-                f"mergeable={pr.get('mergeable')!r}) после "
-                f"{MERGEABLE_UNKNOWN_RETRIES} повтора ({context}): GitHub не "
-                "успел посчитать mergeability"
-            )
-        attempt += 1
+        if pending:
+            if attempt >= MERGEABLE_UNKNOWN_RETRIES:
+                raise ManualDevMergeError(
+                    "PR не mergeable "
+                    f"(mergeable_state={state or 'missing'}, "
+                    f"mergeable={pr.get('mergeable')!r}) после "
+                    f"{MERGEABLE_UNKNOWN_RETRIES} повтора ({context}): GitHub не "
+                    "успел посчитать mergeability"
+                )
+            limit = MERGEABLE_UNKNOWN_RETRIES
+            attempt += 1
+            retry_number = attempt
+        else:
+            if dirty_attempt >= MERGEABLE_DIRTY_RETRIES:
+                raise ManualDevMergeError(
+                    "PR не mergeable "
+                    f"(mergeable_state={state or 'missing'}, "
+                    f"mergeable={pr.get('mergeable')!r}) после "
+                    f"{MERGEABLE_DIRTY_RETRIES} повторов ({context}): "
+                    "mergeable_state остался dirty (конфликт или GitHub не "
+                    "пересчитал состояние)"
+                )
+            limit = MERGEABLE_DIRTY_RETRIES
+            dirty_attempt += 1
+            retry_number = dirty_attempt
         delay = retry_backoff_seconds()
         result.setdefault("mergeable_retries", []).append(
             {"context": context, "state": state or "missing", "backoff_seconds": delay}
         )
         print(
             f"manual_dev_merge: mergeable_state={state or 'missing'} "
-            f"({context}) — повтор {attempt}/{MERGEABLE_UNKNOWN_RETRIES} "
+            f"({context}) — повтор {retry_number}/{limit} "
             f"через {delay:g}s",
             file=sys.stderr,
         )
