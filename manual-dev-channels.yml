@@ -23573,3 +23573,18 @@ channels:
       - tests/test_harness2_lab_workflow.py
       - tests/test_wake_train.py
       - tests/test_workflow_dispatch_ref_guards.py
+
+  fah-manage-settings-783:
+    # Self-channel for #783 auto/channel/fah-shell-123-255886b84cda; generated_at 2027-01-01
+    # head/native/mergeable are validated live by the trusted merger; snapshot is not authoritative
+    enabled: true
+    repository: free-autonomy-harness/fah-manage-settings
+    base_ref: main
+    head_ref: auto/channel/fah-shell-123-255886b84cda
+    pr: 783
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - manual-dev-channels.yml
+      - tests/test_manual_dev_merge.py
