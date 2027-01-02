@@ -1261,13 +1261,23 @@ def self_channel_policy_drift(
 
 
 def pre_dispatch_recheck(
-    gh_read: Any, policy: mdm.ChannelPolicy, decision: Decision
+    gh_read: Any,
+    policy: mdm.ChannelPolicy,
+    decision: Decision,
+    *,
+    confirmed_unconfirmed: bool = False,
 ) -> str:
     """TOCTOU непосредственно перед POST; пустая строка = можно диспатчить.
 
     Повторно читает PR и требует exact head SHA из решения: между оценкой и
     dispatch ветку могли обновить. Для self-канала дополнительно сверяет
     policy-запись ветки с main-записью.
+
+    ``confirmed_unconfirmed=True`` (только bootstrap policy-PR, у которого
+    на выборе подтверждён open confirmed unconfirmed-issue в fah-core):
+    лейбл ``harness:unconfirmed`` сам по себе не отменяет dispatch -- но
+    подтверждение перепроверяется ЖИВЫМ чтением здесь же (fail-closed:
+    нет/не читается/не confirmed -> отмена как раньше).
     """
     try:
         pr = mdm.get_pr(gh_read, policy)
@@ -1293,10 +1303,23 @@ def pre_dispatch_recheck(
             "(fail-closed)"
         )
     if labeled:
-        return (
-            f"TOCTOU recheck: PR помечен {label} -- dispatch отменён "
-            "(merge отложен до снятия)"
+        if not confirmed_unconfirmed:
+            return (
+                f"TOCTOU recheck: PR помечен {label} -- dispatch отменён "
+                "(merge отложен до снятия)"
+            )
+        # Bootstrap + подтверждённый unconfirmed-issue: лейбл не отмена,
+        # но подтверждение обязано быть живым на этот PR (не только на
+        # выборе): confirmed-ишью ищется заново; нет/сбой -> отмена.
+        number = int(getattr(policy, "pr", 0) or 0)
+        still_confirmed, still_reason = _policy_pr_confirmed_issue(
+            gh_read, number, current_sha
         )
+        if not still_confirmed:
+            return (
+                f"TOCTOU recheck: PR помечен {label}, confirmed-ишью не "
+                f"подтверждён заново ({still_reason}) -- dispatch отменён"
+            )
     if is_self_channel(policy):
         drift = self_channel_policy_drift(gh_read, policy, decision.head_sha)
         if drift:
@@ -6843,7 +6866,12 @@ def run_train(
             }
         else:
             recheck = pre_dispatch_recheck(
-                gh_read, bootstrap.policy, bootstrap.decision
+                gh_read,
+                bootstrap.policy,
+                bootstrap.decision,
+                confirmed_unconfirmed=bool(
+                    bootstrap.plan.get("unconfirmed_confirmed")
+                ),
             )
             if recheck:
                 plan["bootstrap"]["dispatched"] = {

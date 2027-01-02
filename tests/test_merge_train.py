@@ -7399,6 +7399,7 @@ class PolicyPrBootstrapTest(MergeTrainTestCase):
         sha_with_checks: str = HEAD_SHA,
         statuses: list[dict] | None = None,
         issues: list[dict] | None = None,
+        pr_labels: list[dict] | None = None,
     ) -> str:
         # Обычный канал в manifest: draft, чтобы ничего не диспатчилось само.
         ordinary = channel("ordinary", pr=2, head_ref="manual/ordinary")
@@ -7444,16 +7445,19 @@ class PolicyPrBootstrapTest(MergeTrainTestCase):
                 f"?ref={merge_base_sha}",
                 contents_payload(policy_document(*base_policies)),
             )
+        detail = {
+            "number": POLICY_PR_NUMBER,
+            "state": "open",
+            "merged": False,
+            "mergeable": True,
+            "mergeable_state": "clean",
+            "head": {"ref": POLICY_PR_BRANCH, "sha": HEAD_SHA},
+        }
+        if pr_labels is not None:
+            detail["labels"] = list(pr_labels)
         self.reader.on_get(
             f"/repos/{MANAGE_REPO}/pulls/{POLICY_PR_NUMBER}",
-            {
-                "number": POLICY_PR_NUMBER,
-                "state": "open",
-                "merged": False,
-                "mergeable": True,
-                "mergeable_state": "clean",
-                "head": {"ref": POLICY_PR_BRANCH, "sha": HEAD_SHA},
-            },
+            detail,
         )
         if runs is not None:
             self.set_runs(runs)
@@ -8236,6 +8240,58 @@ class PolicyPrBootstrapTest(MergeTrainTestCase):
         self.assertTrue(plan["bootstrap"]["dispatched"]["dispatched"])
         self.assertEqual(len(self.app.posts), 1)
         self.assertEqual(self.app.posts[0][1]["inputs"]["policy_ref"], POLICY_PR_BRANCH)
+
+    def test_confirmed_issue_live_recheck_allows_labeled_pr(self) -> None:
+        # Живой кейс 02.01 (run 53256227643): bootstrap выбрал #790 после
+        # unblock, но TOCTOU-перепроверка перед POST отменила dispatch по
+        # лейблу harness:unconfirmed.  Для bootstrap с подтверждённым
+        # confirmed-ишью лейбл не отмена: подтверждение перепроверено живым
+        # чтением issues -> dispatch проходит.
+        pull = self.policy_pull(
+            labels=[{"name": mdm.DEFAULT_PR_UNCONFIRMED_LABEL}]
+        )
+        manifest = self.setup_bootstrap(
+            pull=pull,
+            issues=[self._confirmed_issue()],
+            pr_labels=[{"name": mdm.DEFAULT_PR_UNCONFIRMED_LABEL}],
+        )
+        code, stdout, stderr = self.run_bootstrap(manifest)
+        self.assertEqual(code, 0, stderr)
+        plan = json.loads(stdout)
+        self.assertEqual(plan["bootstrap"]["selected"]["pr"], POLICY_PR_NUMBER)
+        self.assertTrue(plan["bootstrap"]["dispatched"]["dispatched"])
+        self.assertEqual(len(self.app.posts), 1)
+
+    def test_confirmed_issue_live_recheck_cancels_when_gone(self) -> None:
+        # Fail-closed: если между выбором и POST confirmed-ишью пропал
+        # (закрыт/снят лейбл), живая перепроверка отменяет dispatch по
+        # лейблу, как и раньше.
+        labeled_pull = self.policy_pull(
+            labels=[{"name": mdm.DEFAULT_PR_UNCONFIRMED_LABEL}]
+        )
+        manifest = self.setup_bootstrap(
+            pull=labeled_pull,
+            issues=[self._confirmed_issue()],
+            pr_labels=[{"name": mdm.DEFAULT_PR_UNCONFIRMED_LABEL}],
+        )
+        # После выбора список confirmed-ишью пуст (живое чтение перед POST):
+        # первый GET (выбор) видит confirmed-ишью, второй (TOCTOU) -- уже нет.
+        seen = {"count": 0}
+
+        def issue_route_then_empty(path: str):
+            seen["count"] += 1
+            if seen["count"] == 1:
+                return list(self.bootstrap_issues)
+            return []
+
+        self.reader.on_get(f"/repos/{core_repo()}/issues", issue_route_then_empty)
+        code, stdout, stderr = self.run_bootstrap(manifest)
+        self.assertEqual(code, 0, stderr)
+        plan = json.loads(stdout)
+        self.assertTrue(plan["bootstrap"]["dispatched"]["cancelled"])
+        self.assertFalse(plan["bootstrap"]["dispatched"]["dispatched"])
+        self.assertIn("TOCTOU", plan["bootstrap"]["dispatched"]["reason"])
+        self.assertEqual(self.app.posts, [])
 
     def test_confirmed_issue_with_stale_marker_head_unblocks(self) -> None:
         # Живой факт 02.01: lifecycle force-push'ит policy-PR постоянно, и у
