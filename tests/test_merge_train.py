@@ -37,7 +37,12 @@ sys.path.insert(0, str(SCRIPTS))
 
 import manual_dev_merge as mdm  # noqa: E402
 import merge_train as mt  # noqa: E402
+from fah_config import canonical_repo  # noqa: E402
 from gh import GitHubError  # noqa: E402
+
+
+def core_repo() -> str:
+    return canonical_repo("core")
 
 HEAD_SHA = "a" * 40
 OTHER_SHA = "b" * 40
@@ -7297,6 +7302,59 @@ class PolicyPrBootstrapTest(MergeTrainTestCase):
     строгая форма записи) остаются в merger'е.
     """
 
+    def setUp(self) -> None:
+        super().setUp()
+        # Общие маршруты check-runs/statuses/issues для всех bootstrap-тестов:
+        # по умолчанию required checks policy-PR success на exact head, чтобы
+        # тесты прочих гейтов шли прежним путём dispatch'а.  Тесты дефера
+        # переопределяют содержимое через set_bootstrap_checks().
+        self.bootstrap_checks: dict[str, dict[str, list[dict]]] = {
+            HEAD_SHA: self._default_bootstrap_runs(HEAD_SHA),
+            OTHER_SHA: self._default_bootstrap_runs(OTHER_SHA, run_id=11),
+        }
+        self.bootstrap_statuses: dict[str, list[dict]] = {}
+        self.bootstrap_checks_error: set[str] = set()
+        self.bootstrap_issues: list[dict] = []
+        self.bootstrap_issues_error = False
+        self.reader.on_get(
+            f"/repos/{MANAGE_REPO}/commits/",
+            self._bootstrap_commit_route,
+        )
+        self.reader.on_get(
+            f"/repos/{core_repo()}/issues",
+            self._bootstrap_issues_route,
+        )
+
+    @staticmethod
+    def _default_bootstrap_runs(sha: str, *, run_id: int = 10) -> dict[str, list[dict]]:
+        return {
+            name: [native_run(name=name, sha=sha, run_id=run_id)]
+            for name in ("test", "channel-policy")
+        }
+
+    def _bootstrap_commit_route(self, path: str):
+        parsed = urlparse(path)
+        if parsed.path.endswith("/check-runs"):
+            query = parse_qs(parsed.query)
+            name = (query.get("check_name") or [""])[0]
+            sha = parsed.path.split("/commits/", 1)[1].split("/", 1)[0]
+            if sha in self.bootstrap_checks_error:
+                raise GitHubError(500, "boom", path)
+            runs_by_name = self.bootstrap_checks.get(sha, {})
+            if name:
+                return {"check_runs": runs_by_name.get(name, [])}
+            flat = [run for runs in runs_by_name.values() for run in runs]
+            return {"check_runs": flat}
+        if parsed.path.endswith("/statuses"):
+            sha = parsed.path.split("/commits/", 1)[1].split("/", 1)[0]
+            return list(self.bootstrap_statuses.get(sha, []))
+        raise GitHubError(404, f"no fake route for {path}", path)
+
+    def _bootstrap_issues_route(self, path: str) -> list:
+        if self.bootstrap_issues_error:
+            raise GitHubError(403, "Resource not accessible by integration", path)
+        return list(self.bootstrap_issues)
+
     def self_policy(self, **overrides) -> mdm.ChannelPolicy:
         values = dict(
             channel_id=POLICY_SELF_ID,
@@ -7337,11 +7395,24 @@ class PolicyPrBootstrapTest(MergeTrainTestCase):
         merge_base_sha: str | None = None,
         merge_base_policies: tuple[mdm.ChannelPolicy, ...] | None = None,
         runs: list[dict] | None = None,
+        check_runs: dict[str, list[dict]] | None = None,
+        sha_with_checks: str = HEAD_SHA,
+        statuses: list[dict] | None = None,
+        issues: list[dict] | None = None,
     ) -> str:
         # Обычный канал в manifest: draft, чтобы ничего не диспатчилось само.
         ordinary = channel("ordinary", pr=2, head_ref="manual/ordinary")
         self.setup_channel(ordinary, draft=True)
         manifest = self.write_manifest(ordinary)
+        # Check-runs policy-PR (native 'test' + channel-policy'): по умолчанию
+        # success на exact head, чтобы существующие bootstrap-тесты проверяли
+        # прежний путь dispatch'а.  Тесты дефера переопределяют route.
+        if check_runs is not None:
+            self.bootstrap_checks[sha_with_checks] = dict(check_runs)
+        if statuses is not None:
+            self.bootstrap_statuses[sha_with_checks] = list(statuses)
+        if issues is not None:
+            self.bootstrap_issues = list(issues)
         self.reader.on_get(
             f"/repos/{MANAGE_REPO}/pulls?state=open&per_page=100&page=1",
             [self.policy_pull() if pull is None else pull],
@@ -7387,6 +7458,24 @@ class PolicyPrBootstrapTest(MergeTrainTestCase):
         if runs is not None:
             self.set_runs(runs)
         return manifest
+
+    def set_bootstrap_checks(
+        self,
+        *,
+        check_runs: dict[str, list[dict]] | None = None,
+        sha: str = HEAD_SHA,
+        statuses: list[dict] | None = None,
+        issues: list[dict] | None = None,
+        issues_error: bool = False,
+    ) -> None:
+        """Содержимое route'ов check-runs/statuses/issues для bootstrap-тестов."""
+        if check_runs is not None:
+            self.bootstrap_checks[sha] = dict(check_runs)
+        if statuses is not None:
+            self.bootstrap_statuses[sha] = list(statuses)
+        if issues is not None:
+            self.bootstrap_issues = list(issues)
+        self.bootstrap_issues_error = issues_error
 
     def run_bootstrap(self, manifest: str, *extra: str):
         with mock.patch.dict(
@@ -7957,6 +8046,279 @@ class PolicyPrBootstrapTest(MergeTrainTestCase):
         self.assertTrue(plan["bootstrap"]["dispatched"]["dispatched"])
         self.assertEqual(len(self.app.posts), 1)
 
+    def _set_policy_checks(self, **runs_by_name) -> None:
+        self.set_bootstrap_checks(
+            check_runs={name: list(runs) for name, runs in runs_by_name.items()}
+        )
+
+    def test_pending_required_check_defers_without_dispatch(self) -> None:
+        # Live-кейс: после force-push rebuild policy-PR head native check
+        # 'test' ещё in_progress/отсутствует -- merger мгновенно упал бы в
+        # «native check 'test' неуспешен (in_progress/none)» и downstream
+        # завёл unconfirmed issue.  Bootstrap откладывает dispatch на
+        # следующий тик, не тратя merger-слот.
+        for state in ("queued", "in_progress", "pending"):
+            with self.subTest(state=state):
+                manifest = self.setup_bootstrap()
+                self._set_policy_checks(
+                    **{
+                        "test": [
+                            native_run(
+                                name="test", status="in_progress", conclusion=""
+                            )
+                        ],
+                        "channel-policy": [
+                            native_run(
+                                name="channel-policy",
+                                status="completed",
+                                run_id=12,
+                            )
+                        ],
+                    }
+                )
+                code, stdout, stderr = self.run_bootstrap(manifest)
+                self.assertEqual(code, 0, stderr)
+                self.assertEqual(self.app.posts, [])
+                plan = json.loads(stdout)
+                self.assertIsNone(plan["bootstrap"]["selected"])
+                self.assertIsNone(plan["bootstrap"]["dispatched"])
+                skipped = plan["bootstrap"]["skipped"]
+                self.assertEqual([item["pr"] for item in skipped], [POLICY_PR_NUMBER])
+                self.assertIn("test (in_progress)", skipped[0]["reason"])
+                self.assertIn("отложен", skipped[0]["reason"])
+
+    def test_failure_or_missing_required_check_defers_without_dispatch(self) -> None:
+        cases = {
+            "failure": (
+                {
+                    "test": [native_run(name="test", conclusion="failure")],
+                    "channel-policy": [
+                        native_run(name="channel-policy", run_id=12)
+                    ],
+                },
+                "test (failure)",
+            ),
+            "missing": (
+                {
+                    "channel-policy": [
+                        native_run(name="channel-policy", run_id=12)
+                    ],
+                },
+                "test (missing)",
+            ),
+            "empty": ({}, "test (missing)"),
+        }
+        for name, (runs, needle) in cases.items():
+            with self.subTest(case=name):
+                manifest = self.setup_bootstrap()
+                self._set_policy_checks(**runs)
+                code, stdout, stderr = self.run_bootstrap(manifest)
+                self.assertEqual(code, 0, stderr)
+                self.assertEqual(self.app.posts, [])
+                plan = json.loads(stdout)
+                self.assertIsNone(plan["bootstrap"]["selected"])
+                skipped = plan["bootstrap"]["skipped"]
+                self.assertEqual([item["pr"] for item in skipped], [POLICY_PR_NUMBER])
+                self.assertIn(needle, skipped[0]["reason"])
+                self.assertIn("отложен", skipped[0]["reason"])
+
+    def _set_protection(self, contexts: list[str]) -> None:
+        payload = {"contexts": contexts}
+        self.protector.on_get(
+            f"/repos/{MANAGE_REPO}/branches/main/protection/required_status_checks",
+            payload,
+        )
+
+    def test_second_protection_required_check_not_success_defers(self) -> None:
+        # Required-контексты берутся из того же источника, что у branch
+        # protection-гейтов: 'test' success не достаточен, пока второй
+        # обязательный контекст ('channel-policy') не success.
+        manifest = self.setup_bootstrap()
+        self._set_protection(["test", "channel-policy"])
+        self._set_policy_checks(
+            test=[native_run(name="test")],
+            **{
+                "channel-policy": [
+                    native_run(name="channel-policy", conclusion="failure", run_id=12)
+                ]
+            },
+        )
+        code, stdout, stderr = self.run_bootstrap(manifest)
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual(self.app.posts, [])
+        plan = json.loads(stdout)
+        skipped = plan["bootstrap"]["skipped"]
+        self.assertEqual([item["pr"] for item in skipped], [POLICY_PR_NUMBER])
+        self.assertIn("channel-policy (failure)", skipped[0]["reason"])
+
+    def test_commit_status_required_context_fallback(self) -> None:
+        # Если required-контекст приходит commit-status'ом (не check-run'ом),
+        # bootstrap проверяет его тем же fail-closed правилом.
+        manifest = self.setup_bootstrap()
+        self._set_protection(["test", "harness/verify"])
+        self.set_bootstrap_checks(
+            check_runs={"test": [native_run(name="test")]},
+            statuses=[{"context": "harness/verify", "state": "pending"}],
+        )
+        code, stdout, stderr = self.run_bootstrap(manifest)
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual(self.app.posts, [])
+        plan = json.loads(stdout)
+        skipped = plan["bootstrap"]["skipped"]
+        self.assertEqual([item["pr"] for item in skipped], [POLICY_PR_NUMBER])
+        self.assertIn("harness/verify (pending)", skipped[0]["reason"])
+
+    def test_checks_unreadable_defers_fail_closed(self) -> None:
+        manifest = self.setup_bootstrap()
+        self.bootstrap_checks_error.add(HEAD_SHA)
+        code, stdout, stderr = self.run_bootstrap(manifest)
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual(self.app.posts, [])
+        plan = json.loads(stdout)
+        self.assertIsNone(plan["bootstrap"]["selected"])
+        self.assertIn("check-runs", plan["bootstrap"]["skipped"][0]["reason"])
+
+    def test_mergeable_dirty_defer_precedes_checks_defer(self) -> None:
+        # Порядок гейтов: dirty mergeable_state отсекает PR раньше проверки
+        # required checks (та же причина, что и в racefix #788).
+        manifest = self.setup_bootstrap()
+        self.set_policy_pr_mergeability("dirty", mergeable=False)
+        self._set_policy_checks(
+            test=[native_run(name="test", status="in_progress", conclusion="")]
+        )
+        code, stdout, stderr = self.run_bootstrap(manifest)
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual(self.app.posts, [])
+        plan = json.loads(stdout)
+        skipped = plan["bootstrap"]["skipped"]
+        self.assertEqual([item["pr"] for item in skipped], [POLICY_PR_NUMBER])
+        self.assertIn("mergeable_state=dirty", skipped[0]["reason"])
+        self.assertNotIn("required checks", skipped[0]["reason"])
+        # Проверка required checks после dirty-дефера не делается вовсе.
+        self.assertFalse(
+            [
+                path
+                for path in self.reader.gets
+                if "/commits/" in path and "check-runs" in path
+            ]
+        )
+
+    def _confirmed_issue(self, **overrides) -> dict:
+        body = (
+            "Unconfirmed merge failure.\n"
+            f"<!-- unconfirmed:{MANAGE_REPO}#{POLICY_PR_NUMBER}:"
+            f"{HEAD_SHA}:infra -->\n"
+        )
+        data = {
+            "number": 542,
+            "state": "open",
+            "labels": [{"name": "confirmed"}, {"name": "harness:task"}],
+            "body": body,
+        }
+        data.update(overrides)
+        return data
+
+    def test_confirmed_issue_unblocks_label_skip(self) -> None:
+        # PR с harness:unconfirmed, но в fah-core есть open confirmed issue на
+        # exact PR/head: bootstrap не скипает по лейблу PR и идёт к defers/
+        # dispatch (лейблы PR не мутируются).
+        pull = self.policy_pull(
+            labels=[{"name": mdm.DEFAULT_PR_UNCONFIRMED_LABEL}]
+        )
+        manifest = self.setup_bootstrap(
+            pull=pull, issues=[self._confirmed_issue()]
+        )
+        code, stdout, stderr = self.run_bootstrap(manifest)
+        self.assertEqual(code, 0, stderr)
+        plan = json.loads(stdout)
+        self.assertEqual(plan["bootstrap"]["selected"]["pr"], POLICY_PR_NUMBER)
+        self.assertEqual(len(plan["bootstrap"]["unconfirmed_confirmed"]), 1)
+        self.assertTrue(plan["bootstrap"]["dispatched"]["dispatched"])
+        self.assertEqual(len(self.app.posts), 1)
+        self.assertEqual(self.app.posts[0][1]["inputs"]["policy_ref"], POLICY_PR_BRANCH)
+
+    def test_confirmed_issue_unblock_still_defers_on_pending_checks(self) -> None:
+        # Confirmed-issue снимает только label-skip; mergeable/checks деферы
+        # продолжают действовать (fail-closed).
+        pull = self.policy_pull(
+            labels=[{"name": mdm.DEFAULT_PR_UNCONFIRMED_LABEL}]
+        )
+        manifest = self.setup_bootstrap(
+            pull=pull, issues=[self._confirmed_issue()]
+        )
+        self._set_policy_checks(
+            test=[native_run(name="test", status="in_progress", conclusion="")]
+        )
+        code, stdout, stderr = self.run_bootstrap(manifest)
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual(self.app.posts, [])
+        plan = json.loads(stdout)
+        self.assertIsNone(plan["bootstrap"]["selected"])
+        skipped = plan["bootstrap"]["skipped"]
+        self.assertEqual([item["pr"] for item in skipped], [POLICY_PR_NUMBER])
+        self.assertIn("required checks", skipped[0]["reason"])
+
+    def test_unconfirmed_issue_does_not_unblock_label_skip(self) -> None:
+        # Issue без лейбла confirmed (или ещё open unconfirmed / другой head /
+        # закрыт) не снимает skip по лейблу PR -- поведение как раньше.
+        cases = {
+            "no-confirmed-label": self._confirmed_issue(
+                labels=[{"name": "unconfirmed"}]
+            ),
+            "other-head": self._confirmed_issue(
+                body=(
+                    f"<!-- unconfirmed:{MANAGE_REPO}#{POLICY_PR_NUMBER}:"
+                    f"{OTHER_SHA}:infra -->"
+                )
+            ),
+            "other-pr": self._confirmed_issue(
+                body=(
+                    f"<!-- unconfirmed:{MANAGE_REPO}#999:{HEAD_SHA}:infra -->"
+                )
+            ),
+            "closed": self._confirmed_issue(state="closed"),
+            "bad-marker": self._confirmed_issue(body="<!-- unconfirmed:bad -->"),
+        }
+        for name, issue in cases.items():
+            with self.subTest(case=name):
+                pull = self.policy_pull(
+                    labels=[{"name": mdm.DEFAULT_PR_UNCONFIRMED_LABEL}]
+                )
+                manifest = self.setup_bootstrap(pull=pull, issues=[issue])
+                code, stdout, stderr = self.run_bootstrap(manifest)
+                self.assertEqual(code, 0, stderr)
+                self.assertEqual(self.app.posts, [])
+                plan = json.loads(stdout)
+                self.assertIsNone(plan["bootstrap"]["selected"])
+                skipped = plan["bootstrap"]["skipped"]
+                self.assertEqual([item["pr"] for item in skipped], [POLICY_PR_NUMBER])
+                self.assertIn("unconfirmed", skipped[0]["reason"])
+
+    def test_confirmed_issue_lookup_failure_keeps_label_skip(self) -> None:
+        # Ошибка чтения issue (403/404 чужого репо, неожиданный payload) ->
+        # прежний skip по лейблу (fail-closed).
+        pull = self.policy_pull(
+            labels=[{"name": mdm.DEFAULT_PR_UNCONFIRMED_LABEL}]
+        )
+        for mode in ("error", "non-list"):
+            with self.subTest(mode=mode):
+                manifest = self.setup_bootstrap(pull=pull)
+                if mode == "error":
+                    self.set_bootstrap_checks(issues_error=True)
+                else:
+                    self.reader.on_get(
+                        f"/repos/{core_repo()}/issues", {"message": "nope"}
+                    )
+                code, stdout, stderr = self.run_bootstrap(manifest)
+                self.assertEqual(code, 0, stderr)
+                self.assertEqual(self.app.posts, [])
+                plan = json.loads(stdout)
+                self.assertIsNone(plan["bootstrap"]["selected"])
+                skipped = plan["bootstrap"]["skipped"]
+                self.assertEqual([item["pr"] for item in skipped], [POLICY_PR_NUMBER])
+                self.assertIn("unconfirmed", skipped[0]["reason"])
+                self.assertIn("fail-closed", skipped[0]["reason"])
+
 
 # -------------------------------------------------------------------- yaml
 class UnconfirmedLabelSkipTest(MergeTrainTestCase):
@@ -8106,6 +8468,7 @@ class WorkflowTest(unittest.TestCase):
                 "checks": "read",
                 "statuses": "read",
                 "actions": "read",
+                "issues": "read",
             },
         )
         job = self.doc["jobs"]["train"]

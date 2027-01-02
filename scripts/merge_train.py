@@ -5398,6 +5398,16 @@ def policy_pr_block_reason(
 # clean/unstable/blocked (и прочие явные состояния) идут прежним путём --
 # все merge-гейты остаются в merger'е.
 POLICY_PR_BOOTSTRAP_TRANSIENT_STATES = frozenset({"dirty", "unknown"})
+# Лейбл confirmed-issue fah-core (unconfirmed.labels.confirmed в fah.core
+# конфиге; маркер issue -- ``<!-- unconfirmed:<repo>#<pr>:<head>:<class> -->``).
+POLICY_PR_BOOTSTRAP_CONFIRMED_LABEL = "confirmed"
+# Граница страниц списка confirmed-issue за один тик (bounded).
+POLICY_PR_BOOTSTRAP_CONFIRMED_ISSUE_PAGES = 3
+# Строгий разбор маркера unconfirmed-issue (формат fah-core
+# scripts/unconfirmed_issue.py: MARKER_RE).
+POLICY_PR_BOOTSTRAP_UNCONFIRMED_MARKER_RE = re.compile(
+    r"<!--\s*unconfirmed:([^\s<>]+)\s*-->"
+)
 
 
 def _policy_pr_mergeability(
@@ -5416,6 +5426,195 @@ def _policy_pr_mergeability(
     return str(pull.get("mergeable_state") or "").strip(), ""
 
 
+def _policy_pr_required_checks(
+    gh_read: Any,
+    policy: mdm.ChannelPolicy,
+    *,
+    protection_gh: Any | None,
+    protection_cache: dict[tuple[str, str], tuple[str, ...] | None],
+) -> tuple[tuple[str, ...], str]:
+    """Required-контексты policy-PR из того же источника, что у гейтов.
+
+    Live branch protection читается общим ``required_status_contexts``
+    (administration: read клиент ``protection_gh``, как в producer-гейте);
+    к ним добавляются ``policy.native_checks`` -- ровно то поле, по которому
+    merger (``native_check_verdict``) требует native check на exact SHA.
+    Недоступная protection (401/403) не выдумывает контексты: остаются
+    native_checks политики (fail-closed, без хардкода имён).
+    """
+    contexts = required_status_contexts(
+        gh_read, policy, protection_cache, protection_gh=protection_gh
+    )
+    required: list[str] = []
+    source = "native_checks"
+    if contexts:
+        for name in contexts:
+            if name and name not in required:
+                required.append(name)
+        source = "branch protection + native_checks"
+    for name in policy.native_checks:
+        if name and name not in required:
+            required.append(name)
+    return tuple(required), source
+
+
+def _policy_pr_checks_status(
+    gh_read: Any,
+    api: "cg.ApiCache",
+    policy: mdm.ChannelPolicy,
+    head_sha: str,
+    *,
+    protection_gh: Any | None,
+    protection_cache: dict[tuple[str, str], tuple[str, ...] | None],
+) -> tuple[bool, str]:
+    """(все required checks completed/success?, причина дефера).
+
+    Один список check-runs на exact head (``cg.list_check_runs``, кэш ApiCache)
+    плюс, только если часть required-контекстов не нашлась среди check-runs,
+    один запрос commit statuses (``latest_status_contexts``). Любая ошибка
+    чтения -- False (fail-closed дефер до следующего тика). Pending /
+    in_progress / failure / missing -- тоже дефер: merger упал бы на этом
+    head в native checks и downstream завёл бы unconfirmed issue.
+    """
+    try:
+        required, source = _policy_pr_required_checks(
+            gh_read,
+            policy,
+            protection_gh=protection_gh,
+            protection_cache=protection_cache,
+        )
+    except (GitHubError, MergeTrainError, mdm.ManualDevMergeError) as exc:
+        return False, f"required checks не читаются: {exc}"
+    if not required:
+        return False, "required checks пусты -- bootstrap отложен (fail-closed)"
+    try:
+        raw_runs = cg.list_check_runs(api, policy.repository, head_sha)
+    except (GitHubError, cg.ChannelGenError) as exc:
+        return False, f"check-runs policy-PR не читаются: {exc}"
+    latest = cg.latest_checks(
+        [
+            run
+            for run in raw_runs
+            if str(run.get("head_sha") or "") == head_sha
+        ]
+    )
+    statuses: dict[str, str] | None = None
+    unsatisfied: list[str] = []
+    for name in required:
+        run = latest.get(name)
+        if run is not None:
+            state = cg.check_status(run)
+            if state != "success":
+                unsatisfied.append(f"{name} ({state})")
+            continue
+        if statuses is None:
+            try:
+                statuses = latest_status_contexts(
+                    gh_read, policy.repository, head_sha
+                )
+            except (GitHubError, MergeTrainError) as exc:
+                return False, f"commit statuses policy-PR не читаются: {exc}"
+        context_state = statuses.get(name)
+        if context_state is not None:
+            if context_state.casefold() != "success":
+                unsatisfied.append(f"{name} ({context_state or 'missing'})")
+            continue
+        unsatisfied.append(f"{name} (missing)")
+    if unsatisfied:
+        shown = ", ".join(unsatisfied[:8])
+        if len(unsatisfied) > 8:
+            shown += f"; ... ещё {len(unsatisfied) - 8}"
+        return False, (
+            f"required checks не completed/success ({source}): {shown}"
+        )
+    return True, ""
+
+
+def _policy_pr_confirmed_issue(
+    gh_read: Any, pr: int, head_sha: str
+) -> tuple[bool, str]:
+    """Есть ли в fah-core open CONFIRMED unconfirmed-issue для PR на этот head.
+
+    Ищем open issue с лейблом ``confirmed`` в core-репозитории и строгим
+    маркером ``<!-- unconfirmed:<repo>#<pr>:<head>:<class> -->`` ровно на
+    текущий head PR. Любой сбой чтения (включая 403/404 чужого репо) или
+    неожиданный payload -- False: bootstrap сохраняет прежний skip по лейблу
+    (fail-closed). Лейблы PR не мутируются.
+    """
+    if not head_sha or not mdm.SHA_RE.fullmatch(head_sha):
+        return False, "head SHA не exact -- confirmed-issue не проверить"
+    if isinstance(pr, bool) or not isinstance(pr, int) or pr <= 0:
+        return False, "номер PR некорректен -- confirmed-issue не проверить"
+    core_repo = canonical_repo("core")
+    target_ref = f"{MANAGE_REPO}#{pr}"
+    listed: list[Any] = []
+    for page in range(1, POLICY_PR_BOOTSTRAP_CONFIRMED_ISSUE_PAGES + 1):
+        query = urllib.parse.urlencode(
+            {
+                "state": "open",
+                "labels": POLICY_PR_BOOTSTRAP_CONFIRMED_LABEL,
+                "per_page": "100",
+                "page": str(page),
+            }
+        )
+        try:
+            data = gh_read.get(f"/repos/{core_repo}/issues?{query}")
+        except Exception as exc:  # noqa: BLE001 -- fail-closed на любом сбое чтения
+            return (
+                False,
+                "confirmed unconfirmed-issues не читаются "
+                f"({type(exc).__name__}) -- skip по лейблу как раньше "
+                "(fail-closed)",
+            )
+        if not isinstance(data, list):
+            return (
+                False,
+                "confirmed unconfirmed-issues: неожиданный ответ API -- "
+                "skip по лейблу как раньше (fail-closed)",
+            )
+        listed.extend(data)
+        if len(data) < 100:
+            break
+    for issue in listed:
+        if not isinstance(issue, dict) or issue.get("pull_request"):
+            continue
+        if str(issue.get("state") or "").casefold() != "open":
+            continue
+        labels = mdm.pr_label_names(issue)
+        if labels is None:
+            continue
+        if not any(
+            label.casefold() == POLICY_PR_BOOTSTRAP_CONFIRMED_LABEL.casefold()
+            for label in labels
+        ):
+            continue
+        body = str(issue.get("body") or "")
+        for inner in POLICY_PR_BOOTSTRAP_UNCONFIRMED_MARKER_RE.findall(body):
+            parts = inner.split(":")
+            if len(parts) != 3:
+                continue
+            ref, marker_head, error_class = parts
+            if ref.casefold() != target_ref.casefold():
+                continue
+            if marker_head != head_sha:
+                continue
+            if not error_class.strip():
+                continue
+            number = issue.get("number")
+            issue_ref = f"#{number}" if isinstance(number, int) else "?"
+            return (
+                True,
+                f"confirmed unconfirmed-issue {issue_ref} на exact head "
+                f"{head_sha[:12]} (class={error_class.strip()}) -- "
+                "bootstrap не скипает по лейблу",
+            )
+    return (
+        False,
+        "подтверждённого unconfirmed-issue для этого PR/head нет -- "
+        "skip по лейблу как раньше (fail-closed)",
+    )
+
+
 @dataclass(frozen=True)
 class BootstrapPlan:
     """Read-only план bootstrap'а + выбранный decision (не в JSON плана)."""
@@ -5432,6 +5631,8 @@ def plan_policy_pr_bootstrap(
     runs: list[dict[str, Any]],
     lane_remaining: int,
     env: Mapping[str, str] | None = None,
+    protection_gh: Any | None = None,
+    protection_cache: dict[tuple[str, str], tuple[str, ...] | None] | None = None,
 ) -> BootstrapPlan:
     """Один готовый к dispatch policy-PR (read-only, ничего не мутирует).
 
@@ -5448,9 +5649,12 @@ def plan_policy_pr_bootstrap(
         "skipped": [],
         "selected": None,
         "dispatched": None,
+        "unconfirmed_confirmed": [],
     }
     if not enabled:
         return BootstrapPlan(plan)
+    if protection_cache is None:
+        protection_cache = {}
     api = cg.ApiCache(gh_read)
     try:
         pulls = cg.list_open_pulls(api, MANAGE_REPO)
@@ -5495,17 +5699,36 @@ def plan_policy_pr_bootstrap(
                 }
             )
             continue
+        confirmed_issue = ""
         if labeled:
-            plan["skipped"].append(
-                {
-                    "pr": number,
-                    "reason": (
-                        f"PR помечен {unconfirmed_label}: bootstrap отложен "
-                        "до снятия (unconfirmed issue)"
-                    ),
-                }
+            # Исключение из skip по лейблу: в fah-core есть open confirmed
+            # unconfirmed-issue ровно на этот PR/head -- ревьюер уже подтвердил
+            # проблему, и bootstrap не должен ждать снятия ярлыка PR (его не
+            # снимает confirm-переход). Нет/не читается -- прежний skip
+            # (fail-closed).
+            head_info = (
+                pull.get("head") if isinstance(pull.get("head"), dict) else {}
             )
-            continue
+            confirmed, confirmed_reason = _policy_pr_confirmed_issue(
+                gh_read, number, str(head_info.get("sha") or "")
+            )
+            if confirmed:
+                confirmed_issue = confirmed_reason
+                plan["unconfirmed_confirmed"].append(
+                    {"pr": number, "reason": confirmed_reason}
+                )
+            else:
+                plan["skipped"].append(
+                    {
+                        "pr": number,
+                        "reason": (
+                            f"PR помечен {unconfirmed_label}: bootstrap "
+                            "отложен до снятия (unconfirmed issue); "
+                            f"{confirmed_reason}"
+                        ),
+                    }
+                )
+                continue
         policy, branch_document, problem = policy_pr_self_channel(gh_read, pull)
         if policy is None:
             plan["skipped"].append({"pr": number, "reason": problem})
@@ -5583,13 +5806,40 @@ def plan_policy_pr_bootstrap(
             )
             plan["skipped"].append({"pr": number, "reason": reason})
             continue
+        # Required checks на exact head policy-PR: если native/required
+        # контексты ещё in_progress/pending/queued, отсутствуют или упали,
+        # merger мгновенно отклонит dispatch («native check ... неуспешен
+        # (in_progress/none)») и downstream заведёт unconfirmed issue.
+        # Bootstrap откладывает dispatch на следующий тик (fail-closed).
+        # bounded: один список check-runs (+ один запрос statuses, только
+        # если required-контекст не нашёлся среди check-runs).
+        checks_ok, checks_reason = _policy_pr_checks_status(
+            gh_read,
+            api,
+            candidate.policy,
+            candidate.head_sha,
+            protection_gh=protection_gh,
+            protection_cache=protection_cache,
+        )
+        if not checks_ok:
+            plan["skipped"].append(
+                {
+                    "pr": number,
+                    "reason": f"{checks_reason}: bootstrap отложен до "
+                    "завершения required checks",
+                }
+            )
+            continue
+        decision_reason = (
+            "policy-PR bootstrap: self-канал есть только в ветке, "
+            "main-манифест его не содержит"
+        )
+        if confirmed_issue:
+            decision_reason += f"; {confirmed_issue}"
         decision = Decision(
             channel_id=candidate.channel_id,
             action="dispatch_merger",
-            reason=(
-                "policy-PR bootstrap: self-канал есть только в ветке, "
-                "main-манифест его не содержит"
-            ),
+            reason=decision_reason,
             repository=MANAGE_REPO,
             pr=candidate.pr,
             head_sha=candidate.head_sha,
@@ -6065,6 +6315,7 @@ def run_train(
         history=history,
         runs=runs,
         lane_remaining=occupancy.remaining(MANAGE_REPO, lane_concurrency),
+        protection_gh=protection_gh,
     )
     plan["bootstrap"] = bootstrap.plan
 
