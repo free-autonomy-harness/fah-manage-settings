@@ -24335,3 +24335,34 @@ channels:
     allowed_paths:
       - manual-dev-channels.yml
       - tests/test_manual_dev_merge.py
+
+  fah-verify-119:
+    # Verified head faf3de60d2266464db399ff78ed694d514e669ce; native test=success,verify=success
+    # mergeable_state=clean; added 2027-01-02 for free-autonomy-harness/fah-verify#119
+    # Verified head is audit only: the trusted merger re-checks the live exact head before dispatch
+    enabled: true
+    repository: free-autonomy-harness/fah-verify
+    base_ref: main
+    head_ref: fix/chunker-context-only-slices
+    pr: 119
+    native_checks: [test, verify]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - scripts/meta_review.py
+      - tests/test_chunk_context_only_slices.py
+
+  fah-manage-settings-812:
+    # Self-channel for #812 auto/channel/fah-verify-119-faf3de60d226; generated_at 2027-01-02
+    # head/native/mergeable are validated live by the trusted merger; snapshot is not authoritative
+    enabled: true
+    repository: free-autonomy-harness/fah-manage-settings
+    base_ref: main
+    head_ref: auto/channel/fah-verify-119-faf3de60d226
+    pr: 812
+    native_checks: [test]
+    issue: null
+    issue_repo: null
+    allowed_paths:
+      - manual-dev-channels.yml
+      - tests/test_manual_dev_merge.py
