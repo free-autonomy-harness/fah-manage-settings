@@ -76,6 +76,10 @@ permissions:
   checks: read
   statuses: read
   actions: read
+  # Чтение confirmed unconfirmed-issue в fah-core (bootstrap unblock:
+  # open issue с лейблом confirmed и маркером PR/head). Только read;
+  # любая ошибка чтения -> fail-closed skip по лейблу PR как раньше.
+  issues: read
 
 concurrency:
   group: manage-merge-train
