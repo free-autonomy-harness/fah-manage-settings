@@ -8237,6 +8237,41 @@ class PolicyPrBootstrapTest(MergeTrainTestCase):
         self.assertEqual(len(self.app.posts), 1)
         self.assertEqual(self.app.posts[0][1]["inputs"]["policy_ref"], POLICY_PR_BRANCH)
 
+    def test_confirmed_issue_with_stale_marker_head_unblocks(self) -> None:
+        # Живой факт 02.01: lifecycle force-push'ит policy-PR постоянно, и у
+        # всех open confirmed-ишью маркер на старом head. Ревьюер подтверждает
+        # класс сбоя контура (issue open + confirmed), а не коммит -- unblock
+        # обязан работать при marker_head != live head; в reason видны оба.
+        pull = self.policy_pull(
+            labels=[{"name": mdm.DEFAULT_PR_UNCONFIRMED_LABEL}]
+        )
+        stale_marker = (
+            f"<!-- unconfirmed:{MANAGE_REPO}#{POLICY_PR_NUMBER}:"
+            f"{OTHER_SHA}:infra -->"
+        )
+        manifest = self.setup_bootstrap(
+            pull=pull,
+            issues=[self._confirmed_issue(number=533, body=stale_marker)],
+        )
+        self._set_policy_checks(
+            test=[native_run(name="test")],
+            **{"channel-policy": [native_run(name="channel-policy", run_id=12)]},
+        )
+        code, stdout, stderr = self.run_bootstrap(manifest)
+        self.assertEqual(code, 0, stderr)
+        plan = json.loads(stdout)
+        self.assertEqual(plan["bootstrap"]["selected"]["pr"], POLICY_PR_NUMBER)
+        self.assertTrue(plan["bootstrap"]["dispatched"]["dispatched"])
+        confirmed = plan["bootstrap"]["unconfirmed_confirmed"]
+        self.assertEqual(len(confirmed), 1)
+        reason = confirmed[0]["reason"]
+        self.assertIn("#533", reason)
+        self.assertIn(f"PR#{POLICY_PR_NUMBER}", reason)
+        self.assertIn(f"marker={OTHER_SHA[:8]}", reason)
+        self.assertIn(f"live={HEAD_SHA[:8]}", reason)
+        self.assertIn("class=infra", reason)
+        self.assertEqual(len(self.app.posts), 1)
+
     def test_confirmed_issue_unblock_still_defers_on_pending_checks(self) -> None:
         # Confirmed-issue снимает только label-skip; mergeable/checks деферы
         # продолжают действовать (fail-closed).
@@ -8259,25 +8294,33 @@ class PolicyPrBootstrapTest(MergeTrainTestCase):
         self.assertIn("required checks", skipped[0]["reason"])
 
     def test_unconfirmed_issue_does_not_unblock_label_skip(self) -> None:
-        # Issue без лейбла confirmed (или ещё open unconfirmed / другой head /
-        # закрыт) не снимает skip по лейблу PR -- поведение как раньше.
+        # Issue без лейбла confirmed (ещё open unconfirmed), чужой PR/репо,
+        # закрытый или с битым маркером не снимает skip по лейблу PR --
+        # поведение как раньше (fail-closed).
         cases = {
             "no-confirmed-label": self._confirmed_issue(
                 labels=[{"name": "unconfirmed"}]
-            ),
-            "other-head": self._confirmed_issue(
-                body=(
-                    f"<!-- unconfirmed:{MANAGE_REPO}#{POLICY_PR_NUMBER}:"
-                    f"{OTHER_SHA}:infra -->"
-                )
             ),
             "other-pr": self._confirmed_issue(
                 body=(
                     f"<!-- unconfirmed:{MANAGE_REPO}#999:{HEAD_SHA}:infra -->"
                 )
             ),
+            "other-repo": self._confirmed_issue(
+                body=(
+                    "<!-- unconfirmed:"
+                    f"free-autonomy-harness/fah-shell#{POLICY_PR_NUMBER}:"
+                    f"{HEAD_SHA}:infra -->"
+                )
+            ),
             "closed": self._confirmed_issue(state="closed"),
             "bad-marker": self._confirmed_issue(body="<!-- unconfirmed:bad -->"),
+            "empty-class": self._confirmed_issue(
+                body=(
+                    f"<!-- unconfirmed:{MANAGE_REPO}#{POLICY_PR_NUMBER}:"
+                    f"{HEAD_SHA}: -->"
+                )
+            ),
         }
         for name, issue in cases.items():
             with self.subTest(case=name):

@@ -5533,18 +5533,24 @@ def _policy_pr_checks_status(
 def _policy_pr_confirmed_issue(
     gh_read: Any, pr: int, head_sha: str
 ) -> tuple[bool, str]:
-    """Есть ли в fah-core open CONFIRMED unconfirmed-issue для PR на этот head.
+    """Есть ли в fah-core open CONFIRMED unconfirmed-issue для этого PR.
 
-    Ищем open issue с лейблом ``confirmed`` в core-репозитории и строгим
-    маркером ``<!-- unconfirmed:<repo>#<pr>:<head>:<class> -->`` ровно на
-    текущий head PR. Любой сбой чтения (включая 403/404 чужого репо) или
-    неожиданный payload -- False: bootstrap сохраняет прежний skip по лейблу
-    (fail-closed). Лейблы PR не мутируются.
+    Ищем open issue с лейблом ``confirmed`` в core-репозитории и валидным
+    маркером ``<!-- unconfirmed:<repo>#<pr>:<marker-head>:<class> -->`` с
+    точным совпадением ``repo#pr`` и непустым class. Совпадение ``marker-head``
+    с live head PR НЕ требуется: lifecycle auto-channel постоянно пересобирает
+    policy-PR (merge main / self-channel / rebuild = force-push), поэтому head
+    в маркере почти всегда уже устарел. Ревьюер подтверждает класс сбоя
+    контура (unconfirmed issue остаётся open с лейблом ``confirmed``), а не
+    конкретный коммит; policy-PR пересобирается автоматически. Живой факт
+    02.01: у всех open confirmed-ишью маркер на старом head, и строгое
+    равенство делало unblock мёртвым. Любой сбой чтения (включая 403/404
+    чужого репо) или неожиданный payload -- False: bootstrap сохраняет
+    прежний skip по лейблу (fail-closed). Лейблы PR не мутируются.
     """
-    if not head_sha or not mdm.SHA_RE.fullmatch(head_sha):
-        return False, "head SHA не exact -- confirmed-issue не проверить"
     if isinstance(pr, bool) or not isinstance(pr, int) or pr <= 0:
         return False, "номер PR некорректен -- confirmed-issue не проверить"
+    live_head = str(head_sha or "").strip()
     core_repo = canonical_repo("core")
     target_ref = f"{MANAGE_REPO}#{pr}"
     listed: list[Any] = []
@@ -5596,21 +5602,20 @@ def _policy_pr_confirmed_issue(
             ref, marker_head, error_class = parts
             if ref.casefold() != target_ref.casefold():
                 continue
-            if marker_head != head_sha:
-                continue
-            if not error_class.strip():
+            if not marker_head.strip() or not error_class.strip():
                 continue
             number = issue.get("number")
             issue_ref = f"#{number}" if isinstance(number, int) else "?"
             return (
                 True,
-                f"confirmed unconfirmed-issue {issue_ref} на exact head "
-                f"{head_sha[:12]} (class={error_class.strip()}) -- "
-                "bootstrap не скипает по лейблу",
+                f"confirmed unconfirmed-issue {issue_ref} для PR#{pr} "
+                f"(marker={marker_head[:8]}, live={live_head[:8] or 'missing'}"
+                f", class={error_class.strip()}) — bootstrap не скипает "
+                "по лейблу",
             )
     return (
         False,
-        "подтверждённого unconfirmed-issue для этого PR/head нет -- "
+        "подтверждённого unconfirmed-issue для этого PR нет -- "
         "skip по лейблу как раньше (fail-closed)",
     )
 
